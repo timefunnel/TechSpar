@@ -115,7 +115,6 @@ function LearningSession({ sessionId }: { sessionId: string }) {
             disabled={pending}
             onClick={() => {
               busy.current = true;
-              setSession(null);
               setError("");
               setPending(true);
               setReload((value) => value + 1);
@@ -132,13 +131,25 @@ function LearningSession({ sessionId }: { sessionId: string }) {
       )}
       {session && (
         <DrillWorkbench
-          key={session.session_id + ":" + reload}
+          key={session.session_id}
           session={session}
           pending={pending || !!error}
           onAction={perform}
-          onQuickAnswer={(input: DrillQuickAnswerInput, signal: AbortSignal) =>
-            quickAnswerDrill(session.session_id, input, signal)
-          }
+          onQuickAnswer={async (input: DrillQuickAnswerInput, signal: AbortSignal) => {
+            if (busy.current) throw new Error('训练正在更新，请稍后重试追问');
+            busy.current = true;
+            const version = revision.current;
+            const identity = getAuthToken();
+            try {
+              const result = await quickAnswerDrill(session.session_id, input, signal);
+              if (!signal.aborted && version === revision.current && identity === getAuthToken()) {
+                setSession(current => current && current.state.revision > result.session.state.revision ? current : result.session);
+              }
+              return result;
+            } finally {
+              if (version === revision.current) busy.current = false;
+            }
+          }}
           onFinish={() => {
             void run().catch(() => {
               /* visible error */

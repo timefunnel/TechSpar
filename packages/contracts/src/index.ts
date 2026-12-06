@@ -8,6 +8,7 @@ export * from './copilot-audio.ts'
 export * from './resume-advice.ts'
 export * from './resume-editor.ts'
 export * from './drill-learning.ts'
+export * from './drill-teaching.ts'
 
 const UploadedFileSchema = z.instanceof(File).meta({ type: 'string', format: 'binary' })
 
@@ -222,6 +223,7 @@ export const CopilotClientMessageSchema = z.discriminatedUnion('type', [
 ])
 
 export * from './events.ts'
+export * from './teaching-svg.ts'
 
 export type LoginRequest = z.infer<typeof LoginRequestSchema>
 export type RegisterRequest = z.infer<typeof RegisterRequestSchema>

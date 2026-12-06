@@ -85,6 +85,16 @@ bun run pack:desktop
 
 `smoke:local-embedding` 会下载一个公开的小型 ONNX 模型，验证编译后的 sidecar 确实能执行本地向量计算。`pack:desktop` 生成当前平台的未安装应用目录，不执行代码签名。
 
+带教图解的真实模型验收需显式运行，不加入 CI，也不读取生产数据：
+
+```bash
+bun run smoke:drill-teaching --config /absolute/path/provider.json --output /tmp/teaching-report.json
+```
+
+配置使用现有 `{ "llm": { ... } }` 结构。验收使用临时数据库与合成资料，覆盖四类图解、连续追问、复述模型纠错、刷新与掌握度隔离；完成后清理临时数据库，报告仅保存模型输出和验收结果，不包含凭据。单次最多 18 次请求，每次输出预算最多 16384 token（包含模型计入输出预算的思考内容）、180 秒；可用 `--case sequence|flow|state|structure|workflow` 定向复测。
+
+使用 dsh 等原生认证通道时可将 `--config` 替换为 `--bridge /absolute/path/completion.mjs`。桥接程序由 Node 执行，从 stdin 读取 `{messages, options}`，向 stdout 返回 `{text, model}` JSON；必须保留真实模型标识、遵守输出限制、禁用工具并在 SIGTERM 时取消调用，诊断信息写 stderr。测试入口不会复制或转换原生账号令牌，也不会自动换通道。
+
 ## 开发约束
 
 - 路由只做鉴权、校验、上下文组装和传输映射；业务规则下沉到 `packages/core`。

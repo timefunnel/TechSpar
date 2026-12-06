@@ -6,6 +6,7 @@ import { DrillLearningService, ProfileService, type ChatCompleteOptions, type Ch
 import { BunInterviewSessionRepository } from '@techspar/db'
 import { FileCandidateProfileRepository } from '@techspar/platform'
 import { DrillQuickAnswerResponseSchema, DrillSessionSchema, ResumeDrillPlanSchema } from '@techspar/contracts'
+import { teachingDiagrams, learnerDiagram } from './fixtures/teaching-diagrams.ts'
 import { boundaryApp, jsonHeaders } from './contracts/test-app.ts'
 
 const context: RequestContext = { userId: 'user-a', requestId: 'test', signal: new AbortController().signal }
@@ -13,7 +14,9 @@ const roots: string[] = []
 const repositories: BunInterviewSessionRepository[] = []
 afterEach(async () => { for (const repo of repositories.splice(0)) repo.close(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
 const generated = (count = 4, code = true) => JSON.stringify({ questions: Array.from({ length: count }, (_, index) => ({ question: code ? '分析消息重复处理：\n```java\nconsume(message);\n```' : '分析消息重复处理', focus_area: '消息幂等', difficulty: 2, options: count === 4 && index === 1 ? ['数据库约束', '进程内标记'] : [] })) })
-const feedback = (score = 9) => JSON.stringify({ score, correct_points: ['识别重复风险'], missing_points: score < 8 ? ['失败边界'] : [], misconceptions: [], short_answer: '核心答法示例', detailed_answer: '原理和边界的合成讲解' })
+const textTeaching = { version: 1 as const, mode: 'text' as const, terms: [], assumptions: [] }
+const feedback = (score = 9, extra: Record<string, unknown> = {}) => JSON.stringify({ teaching: textTeaching, ...extra, score, correct_points: ['识别重复风险'], missing_points: score < 8 ? ['失败边界'] : [], misconceptions: [], short_answer: '核心答法示例', detailed_answer: '原理和边界的合成讲解' })
+const recallFeedback = (quote: string) => feedback(9, { recall_review: { version: 1, statements: [{ quote, verdict: 'correct', explanation: '复述对应参考资料', model_ids: [] }], clarification: null, learner_diagram: null } })
 class FakeAi implements TextGenerationUseCases {
   calls: readonly ChatMessage[][] = []
   options: Array<ChatCompleteOptions | undefined> = []
@@ -34,13 +37,13 @@ async function fixture(replies: string[] = []) {
   const service = new DrillLearningService({ sessions, profile, ai, ids: { next() { return 'learning-' + ++counter } }, knowledge: { async context() { return knowledge } }, knowledgeStore, clock: () => date })
   return { service, sessions, repository, profile, ai, setDate(value: string) { date = new Date(value) }, setKnowledge(value: string) { knowledge = value } }
 }
-async function action(f: Awaited<ReturnType<typeof fixture>>, session: DrillSessionView, input: { action: 'hint' | 'explain' | 'answer' | 'recall' | 'variant'; question_id?: string; answer?: string; reason?: 'forgot' }) {
+async function action(f: Awaited<ReturnType<typeof fixture>>, session: DrillSessionView, input: { action: 'hint' | 'explain' | 'diagram' | 'expose' | 'answer' | 'recall' | 'variant'; question_id?: string; answer?: string; reason?: 'forgot' }) {
   return f.service.act(context, session.session_id, { revision: session.state.revision, question_id: '1', ...input })
 }
 
 describe('guided learning, canonical evidence and review schedule', () => {
   test('every JSON-mode generation, hint, explanation, grading, recall and variant explicitly requests JSON', async () => {
-    const f = await fixture([generated(), '{"hint":"提示"}', '{"short_answer":"核心答法","detailed_answer":"展开讲解"}', feedback(), feedback(), generated(1)])
+    const f = await fixture([generated(), '{"hint":"提示"}', JSON.stringify({ short_answer: '核心答法', detailed_answer: '展开讲解', teaching: textTeaching }), feedback(), recallFeedback('隐藏答案后的复述'), generated(1)])
     let s = await f.service.start(context, { topic: 'java', source: 'new' })
     s = await action(f, s, { action: 'hint', question_id: '3' })
     s = await action(f, s, { action: 'explain', question_id: '3' })
@@ -49,6 +52,8 @@ describe('guided learning, canonical evidence and review schedule', () => {
     await action(f, s, { action: 'variant', question_id: '3' })
     expect(f.ai.calls).toHaveLength(6)
     expect(f.ai.options.every(options => options?.jsonMode === true)).toBeTrue()
+    expect(f.ai.options[1]?.maxTokens).toBeUndefined()
+    for (const index of [2, 3, 4]) expect(f.ai.options[index]?.maxTokens).toBe(16384)
     expect(f.ai.calls.every(messages => messages.some(message => /json/i.test(message.content)))).toBeTrue()
   })
   test('generates all four kinds without leaking an answer; persists refresh and rejects cross-account access', async () => {
@@ -63,7 +68,7 @@ describe('guided learning, canonical evidence and review schedule', () => {
     expect((await f.service.queue({ ...context, userId: 'user-b' })).items).toEqual([])
   })
   test('quick answers are bound to disclosed feedback and never mutate grading state', async () => {
-    const redisFeedback = JSON.stringify({ score: 6, correct_points: ['识别重复风险'], missing_points: ['原子设置过期时间'], misconceptions: [], short_answer: '使用 Redis 原子命令', detailed_answer: '使用 SET key value NX EX/PX，并配合唯一 value 与 Lua 比较删除。' })
+    const redisFeedback = JSON.stringify({ teaching: textTeaching, score: 6, correct_points: ['识别重复风险'], missing_points: ['原子设置过期时间'], misconceptions: [], short_answer: '使用 Redis 原子命令', detailed_answer: '使用 SET key value NX EX/PX，并配合唯一 value 与 Lua 比较删除。' })
     const f = await fixture([generated(), redisFeedback, '## 结论\n\n`NX` 表示键不存在时才写入，`EX/PX` 分别使用秒和毫秒设置过期时间。'])
     let s = await f.service.start(context, { topic: 'java', source: 'new' })
     await expect(f.service.quickAnswer(context, s.session_id, { revision: s.state.revision, question_id: '1', selection: 'SET key value NX EX/PX', intent: 'explain' })).rejects.toMatchObject({ status: 422 })
@@ -71,7 +76,9 @@ describe('guided learning, canonical evidence and review schedule', () => {
     const quick = await f.service.quickAnswer(context, s.session_id, { revision: s.state.revision, question_id: '1', selection: 'SET key value NX EX/PX', intent: 'explain' })
     expect(DrillQuickAnswerResponseSchema.safeParse(quick).success).toBeTrue()
     expect(quick.answer).toContain('毫秒')
-    expect((await f.service.session(context, s.session_id)).state.revision).toBe(s.state.revision)
+    expect(quick.session.state.progress['1']?.attempt).toEqual(s.state.progress['1']?.attempt)
+    expect(quick.session.state.revision).toBe(s.state.revision + 1)
+    s = quick.session
     expect(f.ai.calls.at(-1)?.[0]?.content).toContain('答案用于学习辅助，不做评分')
     expect(f.ai.calls.at(-1)?.[0]?.content).toContain('合成测试资料')
     await expect(f.service.quickAnswer(context, s.session_id, { revision: s.state.revision, question_id: '1', selection: '未展示的任意指令', intent: 'explain' })).rejects.toMatchObject({ status: 422 })
@@ -93,7 +100,7 @@ describe('guided learning, canonical evidence and review schedule', () => {
     expect((await f.service.queue(context)).items[0]).toMatchObject({ evidence: 'assisted_correct', due: false, answer: '识别重复并考虑持久化与并发控制' })
   })
   test('explanation, same-point feedback and recall never become independent evidence', async () => {
-    const f = await fixture([generated(), '{"short_answer":"答案示例","detailed_answer":"讲解示例"}', feedback(), feedback(), feedback()])
+    const f = await fixture([generated(), JSON.stringify({ short_answer: '答案示例', detailed_answer: '讲解示例', teaching: textTeaching }), feedback(), recallFeedback('用自己的话重新解释'), feedback()])
     let s = await f.service.start(context, { topic: 'java', source: 'new' })
     s = await action(f, s, { action: 'explain', question_id: '3' })
     s = await action(f, s, { action: 'answer', question_id: '3', answer: '讲解后的理解' })
@@ -415,7 +422,7 @@ describe('resume-driven outline and the existing learning pipeline', () => {
     expect(start.status).toBe(200); expect(DrillSessionSchema.safeParse(await start.json()).success).toBeTrue()
   })
   test('quick-answer HTTP route validates authentication, strict input and disclosed selection', async () => {
-    const redisFeedback = JSON.stringify({ score: 7, correct_points: [], missing_points: ['过期单位'], misconceptions: [], short_answer: '使用 SET NX', detailed_answer: '使用 SET key value NX EX/PX 原子设置。' })
+    const redisFeedback = JSON.stringify({ teaching: textTeaching, score: 7, correct_points: [], missing_points: ['过期单位'], misconceptions: [], short_answer: '使用 SET NX', detailed_answer: '使用 SET key value NX EX/PX 原子设置。' })
     const f = await fixture([generated(), redisFeedback, 'NX 控制仅在键不存在时写入。']); const app = boundaryApp({ drill: f.service })
     const post = (path: string, input: unknown, authenticated = true) => app.request(path, { method: 'POST', headers: authenticated ? jsonHeaders : { 'content-type': 'application/json' }, body: JSON.stringify(input) })
     const started = DrillSessionSchema.parse(await (await post('/api/drill/start', { topic: 'java', source: 'new' })).json())
@@ -427,4 +434,147 @@ describe('resume-driven outline and the existing learning pipeline', () => {
     expect(response.status).toBe(200)
     expect(DrillQuickAnswerResponseSchema.safeParse(await response.json()).success).toBeTrue()
   })
+})
+
+const diagramTeaching = (kind: keyof typeof teachingDiagrams = 'sequence') => ({ ...textTeaching, mode: 'diagram' as const, diagram: teachingDiagrams[kind] })
+const explanation = (teaching: unknown = diagramTeaching()) => JSON.stringify({ short_answer: '先核对持有者标识，再决定是否释放锁。', detailed_answer: '讲解只依据本次资料快照。', teaching })
+
+describe('diagram learning and persistent, grounded follow-up', () => {
+  test('persists all four diagram types with their reference snapshot and reuses cached diagrams without provider calls', async () => {
+    for (const kind of Object.keys(teachingDiagrams) as Array<keyof typeof teachingDiagrams>) {
+      const f = await fixture([generated(), explanation(diagramTeaching(kind))])
+      let s = await f.service.start(context, { topic: 'java', source: 'new' })
+      s = await action(f, s, { action: 'diagram' })
+      expect(DrillSessionSchema.safeParse(s).success).toBeTrue()
+      expect(s.state.progress['1']?.explanation?.teaching).toEqual(diagramTeaching(kind))
+      expect(s.state.progress['1']?.basis?.knowledge).toContain('合成测试资料')
+      const calls = f.ai.calls.length
+      s = await action(f, s, { action: 'diagram' })
+      expect(f.ai.calls).toHaveLength(calls)
+      expect(await f.service.session(context, s.session_id)).toEqual(s)
+    }
+  })
+  test('adding a diagram retains the original grade and uses the same reference even after knowledge changes', async () => {
+    const f = await fixture([generated(), feedback(), JSON.stringify({ teaching: diagramTeaching() })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' })
+    s = await action(f, s, { action: 'answer', question_id: '4', answer: '我的独立解释与边界' })
+    const attempt = structuredClone(s.state.progress['4']!.attempt!)
+    const profile = await f.profile.get(context)
+    f.setKnowledge('替换后的另一份资料，不属于原讲解')
+    s = await action(f, s, { action: 'diagram', question_id: '4' })
+    expect(s.state.progress['4']?.attempt).toEqual({ ...attempt, feedback: { ...attempt.feedback, teaching: diagramTeaching() } })
+    expect(await f.profile.get(context)).toEqual(profile)
+    expect(f.ai.calls.at(-1)![0]!.content).toContain('合成测试资料')
+    expect(f.ai.calls.at(-1)![0]!.content).not.toContain('替换后的另一份资料')
+  })
+  test('diagram selection is bound to a saved object and follow-up history survives refresh and idempotent retries', async () => {
+    const f = await fixture([generated(), explanation(), '唯一标识用于核对锁的持有者。', '原子核对与删除避免两个操作之间被插入其他请求。'])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' }); s = await action(f, s, { action: 'explain' })
+    const request = { revision: s.state.revision, question_id: '1', selection: '锁服务：保存锁的持有者标识和有效期', intent: 'explain' as const, anchor: { source: 'explanation' as const, element_id: 'lock', step: 1 }, request_id: 'first-request' }
+    await expect(f.service.quickAnswer(context, s.session_id, { ...request, anchor: { ...request.anchor, element_id: 'notDisplayed' } })).rejects.toMatchObject({ status: 422 })
+    const first = await f.service.quickAnswer(context, s.session_id, request)
+    expect(DrillQuickAnswerResponseSchema.safeParse(first).success).toBeTrue()
+    const duplicate = await f.service.quickAnswer(context, s.session_id, request)
+    expect(duplicate).toEqual(first)
+    expect(f.ai.calls).toHaveLength(3)
+    const second = await f.service.quickAnswer(context, s.session_id, { ...request, revision: first.session.state.revision, intent: 'custom', question: '为什么核对和删除要原子执行？', thread_id: first.thread_id, request_id: 'second-request' })
+    expect(second.session.state.progress['1']?.quick_threads?.[0]?.turns).toHaveLength(2)
+    expect(f.ai.calls.at(-1)![0]!.content).toContain(first.answer)
+    expect(f.ai.calls.at(-1)![0]!.content).toContain('为什么核对和删除要原子执行')
+    expect((await f.service.session(context, s.session_id)).state).toEqual(second.session.state)
+    expect((await f.profile.get(context)).topic_mastery).toEqual({})
+    await expect(f.service.quickAnswer({ ...context, userId: 'user-b' }, s.session_id, request)).rejects.toMatchObject({ status: 404 })
+  })
+  test('reopening an ended lesson records new-day exposure without reopening the session or changing its scores', async () => {
+    const f = await fixture([generated(), feedback(), generated(), feedback(), '补充讲解'])
+    let old = await f.service.start(context, { topic: 'java', source: 'new' })
+    old = await action(f, old, { action: 'answer', question_id: '4', answer: '首次独立应用' })
+    old = await f.service.finish(context, old.session_id, old.state.revision)
+    const original = await f.sessions.get(old.session_id, 'user-a')
+    f.setDate('2026-10-14T10:00:00Z')
+    let current = await f.service.start(context, { topic: 'java', source: 'new' })
+    expect(current.state.questions[3]?.primed).toBeFalse()
+    old = await action(f, old, { action: 'expose', question_id: '4' })
+    expect(old.status).toBe('reviewed')
+    current = await action(f, current, { action: 'answer', question_id: '4', answer: '刚回看旧讲解后的回答' })
+    expect(current.state.progress['4']?.attempt?.outcome).toBe('assisted_correct')
+    const quick = await f.service.quickAnswer(context, old.session_id, { revision: old.state.revision, question_id: '4', selection: '核心答法示例', intent: 'explain' })
+    expect(quick.session.status).toBe('reviewed')
+    expect((await f.sessions.get(old.session_id, 'user-a'))?.overall).toEqual(original?.overall)
+    expect((await f.sessions.get(old.session_id, 'user-a'))?.scores).toEqual(original?.scores)
+    await expect(action(f, quick.session, { action: 'answer', question_id: '4', answer: '试图重评' })).rejects.toMatchObject({ status: 409 })
+  })
+  test('a cancelled answer is not persisted and a concurrent finish cannot be overwritten by late follow-up', async () => {
+    const f = await fixture([generated(), feedback(), '被取消的回答', '迟到的回答'])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' }); s = await action(f, s, { action: 'answer', answer: '我的回答' })
+    const request = { revision: s.state.revision, question_id: '1', selection: '核心答法示例', intent: 'explain' as const }
+    const controller = new AbortController()
+    f.ai.delay = async () => { controller.abort() }
+    await expect(f.service.quickAnswer({ ...context, signal: controller.signal }, s.session_id, request)).rejects.toMatchObject({ status: 499 })
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+    let entered!: () => void; let release!: () => void
+    const waiting = new Promise<void>(resolve => { entered = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    f.ai.delay = () => { entered(); return gate }
+    const pending = f.service.quickAnswer(context, s.session_id, request)
+    await waiting
+    s = await f.service.finish(context, s.session_id, s.state.revision)
+    release()
+    await expect(pending).rejects.toMatchObject({ status: 409 })
+    expect((await f.service.session(context, s.session_id)).state.progress['1']?.quick_threads).toBeUndefined()
+    expect((await f.service.session(context, s.session_id)).status).toBe('reviewed')
+  })
+  test('invalid diagrams and omitted teaching remain explicit provider errors, preserving the prior valid lesson', async () => {
+    const bad = structuredClone(teachingDiagrams.sequence); bad.edges[0]!.to = 'missing'
+    const f = await fixture([generated(), '{"short_answer":"只有文字","detailed_answer":"未声明表达方式"}', explanation(), JSON.stringify({ teaching: { ...diagramTeaching(), diagram: bad } })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' })
+    await expect(action(f, s, { action: 'explain' })).rejects.toMatchObject({ status: 502 })
+    expect((await f.service.session(context, s.session_id)).state.revision).toBe(0)
+    s = await action(f, s, { action: 'explain' })
+    // A separate untouched question requests a new diagram; the first stays intact.
+    await expect(action(f, s, { action: 'diagram', question_id: '2' })).rejects.toMatchObject({ status: 502 })
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+  })
+  test('recall feedback cites actual expressions, asks for clarification and retains the earlier recall on supplementation', async () => {
+    const unclear = { version: 1, statements: [{ quote: '这里会等待', verdict: 'unclear', explanation: '没有说明等待的对象', model_ids: [] }], clarification: '哪个请求在等待什么？', learner_diagram: null }
+    const clear = { version: 1, statements: [{ quote: '请求B等待锁', verdict: 'correct', explanation: '补充了等待者与等待对象', model_ids: [] }], clarification: null, learner_diagram: null }
+    const f = await fixture([generated(), feedback(), feedback(4, { recall_review: unclear }), feedback(9, { recall_review: clear }), feedback(9, { recall_review: { ...clear, statements: [{ ...clear.statements[0], quote: '用户从未说过的内容' }] } })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' }); s = await action(f, s, { action: 'answer', answer: '我还没讲清楚' })
+    s = await action(f, s, { action: 'recall', answer: '这里会等待' })
+    expect(s.state.progress['1']?.recall?.feedback.recall_review?.clarification).toBe('哪个请求在等待什么？')
+    s = await action(f, s, { action: 'recall', answer: '请求B等待锁' })
+    expect(s.state.progress['1']?.recall_history?.[0]?.answer).toBe('这里会等待')
+    expect(s.state.progress['1']?.recall?.outcome).toBe('assisted_correct')
+    expect(f.ai.calls.at(-1)![0]!.content).toContain('这里会等待')
+    expect((await f.profile.get(context)).weak_points[0]?.times_seen).toBe(1)
+    await expect(action(f, s, { action: 'recall', answer: '重复提交' })).rejects.toMatchObject({ status: 409 })
+    // A different question permits recall, but a fabricated quote still fails.
+    f.ai.replies.unshift(feedback())
+    s = await action(f, s, { action: 'answer', question_id: '2', answer: '另一个解释' })
+    await expect(action(f, s, { action: 'recall', question_id: '2', answer: '我的真实复述' })).rejects.toMatchObject({ status: 502 })
+    expect((await f.service.session(context, s.session_id)).state.progress['2']?.recall).toBeUndefined()
+  })
+})
+
+test('a clear diagram recall cannot silently omit the learner model or overwrite the previous record', async () => {
+  const review = { version: 1, statements: [{ quote: '请求会直接读取数据库', verdict: 'incorrect', explanation: '命中缓存时无需读取数据库', model_ids: [] }], clarification: null, learner_diagram: null }
+  const f = await fixture([generated(), feedback(), feedback(4, { teaching: diagramTeaching('flow'), recall_review: review })])
+  let s = await f.service.start(context, { topic: 'java', source: 'new' })
+  s = await action(f, s, { action: 'answer', answer: '原来的回答' })
+  await expect(action(f, s, { action: 'recall', answer: '请求会直接读取数据库' })).rejects.toThrow('缺少用户理解图')
+  expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+})
+
+test('a learner-model object can be questioned using its actual quoted model rather than an inferred corrected object', async () => {
+  const learner = learnerDiagram
+  const review = { version: 1, statements: [{ quote: '先发起读取请求', verdict: 'correct', explanation: '这一点准确', model_ids: ['request'] }], clarification: null, learner_diagram: learner }
+  const f = await fixture([generated(), feedback(), feedback(6, { teaching: diagramTeaching('flow'), recall_review: review }), '可以继续说明请求如何选择数据来源。'])
+  let s = await f.service.start(context, { topic: 'java', source: 'new' })
+  s = await action(f, s, { action: 'answer', answer: '原来的回答' })
+  s = await action(f, s, { action: 'recall', answer: '先发起读取请求' })
+  const result = await f.service.quickAnswer(context, s.session_id, { revision: s.state.revision, question_id: '1', selection: '读取请求：用户提到的第一步', intent: 'explain', anchor: { source: 'learner', element_id: 'request', step: 1 } })
+  expect(DrillQuickAnswerResponseSchema.safeParse(result).success).toBeTrue()
+  const modelLine = f.ai.calls.at(-1)![0]!.content.split('\n').find(line => line.startsWith('当前图形模型（包含关系与连线端点）：'))!
+  expect(JSON.parse(modelLine.slice(modelLine.indexOf('：') + 1))).toEqual(learner)
+  expect(result.session.state.progress['1']?.recall?.answer).toBe('先发起读取请求')
 })

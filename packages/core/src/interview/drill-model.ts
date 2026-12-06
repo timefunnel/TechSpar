@@ -1,5 +1,6 @@
 import type { CandidateProfile } from '../profile/model.ts'
 import type { RequestContext } from '../kernel/context.ts'
+import type { DrillTeaching, DrillRecallReview, DrillLearningBasis, DrillQuickAnchor, DrillQuickThread } from '@techspar/contracts'
 
 export const DRILL_KINDS = ['judgment', 'choice', 'code', 'scenario'] as const
 export type DrillKind = typeof DRILL_KINDS[number]
@@ -26,6 +27,8 @@ export type DrillFeedback = {
   misconceptions: string[]
   short_answer: string
   detailed_answer: string
+  teaching?: DrillTeaching
+  recall_review?: DrillRecallReview
 }
 export type DrillAttempt = {
   id: string
@@ -39,9 +42,12 @@ export type DrillAttempt = {
 export type DrillProgress = {
   hints: string[]
   exposure_at?: string
-  explanation?: { short_answer: string; detailed_answer: string }
+  basis?: DrillLearningBasis
+  quick_threads?: DrillQuickThread[]
+  explanation?: { short_answer: string; detailed_answer: string; teaching?: DrillTeaching }
   attempt?: DrillAttempt
   recall?: DrillAttempt
+  recall_history?: DrillAttempt[]
 }
 export type DrillState = {
   version: 1
@@ -51,9 +57,10 @@ export type DrillState = {
   progress: Record<string, DrillProgress>
 }
 export type DrillQuickAnswerIntent = 'explain' | 'compare' | 'current' | 'interview' | 'custom'
-export type DrillQuickAnswerInput = { revision: number; question_id: string; selection: string; intent: DrillQuickAnswerIntent; question?: string }
-export type DrillQuickAnswerResult = { selection: string; intent: DrillQuickAnswerIntent; answer: string }
-export type DrillSessionView = { session_id: string; topic: string; status: 'ongoing' | 'reviewed'; state: DrillState }
+export type DrillQuickAnswerInput = { revision: number; question_id: string; selection: string; intent: DrillQuickAnswerIntent; question?: string; thread_id?: string; request_id?: string; anchor?: DrillQuickAnchor }
+export type DrillQuickAnswerResult = { selection: string; intent: DrillQuickAnswerIntent; answer: string; thread_id: string; session: DrillSessionView }
+export type DrillActionInput = { revision: number; question_id: string; action: 'hint' | 'explain' | 'diagram' | 'expose' | 'answer' | 'recall' | 'variant'; answer?: string; reason?: DrillAttempt['reason'] }
+export type DrillSessionView = { session_id: string; topic: string; status: 'ongoing' | 'reviewed'; today: string; state: DrillState }
 export type DrillReviewItem = {
   axis?: 'performance'
   point: string
@@ -89,6 +96,6 @@ export interface DrillUseCases {
   start(context: RequestContext, input: { topic: string; source: DrillState['source']; points?: string[] }): Promise<DrillSessionView>
   session(context: RequestContext, sessionId: string): Promise<DrillSessionView>
   quickAnswer(context: RequestContext, sessionId: string, input: DrillQuickAnswerInput): Promise<DrillQuickAnswerResult>
-  act(context: RequestContext, sessionId: string, input: { revision: number; question_id: string; action: 'hint' | 'explain' | 'answer' | 'recall' | 'variant'; answer?: string; reason?: DrillAttempt['reason'] }): Promise<DrillSessionView>
+  act(context: RequestContext, sessionId: string, input: DrillActionInput): Promise<DrillSessionView>
   finish(context: RequestContext, sessionId: string, revision: number): Promise<DrillSessionView>
 }

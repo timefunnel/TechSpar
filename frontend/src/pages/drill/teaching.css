@@ -1,0 +1,20 @@
+.teaching-diagram { display: flex; min-width: 0; flex-direction: column; gap: 16px; margin: 0; padding: 16px 0; }
+.teaching-stage { min-width: 0; width: 100%; overflow-x: auto; scrollbar-color: var(--muted-foreground) var(--secondary); scrollbar-width: thin; }
+.teaching-stage:focus-visible, .teaching-object-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.teaching-svg { display: block; margin: 0 auto; height: auto; fill: var(--foreground); font-family: inherit; --teaching-ink: var(--foreground); --teaching-muted: var(--muted-foreground); --teaching-line: var(--muted-foreground); --teaching-surface: var(--card); --teaching-accent: color-mix(in srgb, var(--primary) 70%, var(--foreground)); --teaching-accent-soft: color-mix(in srgb, var(--primary) 12%, var(--card)); --teaching-warning: color-mix(in srgb, var(--warning) 70%, var(--foreground)); --teaching-error: var(--destructive); }
+.teaching-svg-object { cursor: pointer; }
+.teaching-svg-object:hover, .teaching-svg-object:focus-visible, .teaching-svg-object.is-selected { outline: 2px solid var(--ring); outline-offset: 3px; }
+.teaching-svg-object.is-current > :is(rect,circle,ellipse,path,line,polyline,polygon) { stroke-width: 2.5; }
+.teaching-said { fill: var(--muted-foreground); }
+.teaching-saying { fill: var(--foreground); }
+.teaching-mark-incorrect > :is(rect,circle,ellipse,path,line,polyline,polygon) { stroke: var(--destructive); }
+.teaching-mark-incorrect > text { fill: var(--destructive); }
+.teaching-mark-added > :is(rect,circle,ellipse,path,line,polyline,polygon), .teaching-mark-unclear > :is(rect,circle,ellipse,path,line,polyline,polygon) { stroke: var(--primary); stroke-dasharray: 5 3; }
+.teaching-caption { border-top: 1px solid var(--border); padding-top: 16px; color: var(--foreground); line-height: 1.8; overflow-wrap: anywhere; }
+.teaching-selection { display: flex; flex-wrap: wrap; gap: 12px; align-items: start; padding: 12px; background: var(--secondary); border-radius: 10px; line-height: 1.8; overflow-wrap: anywhere; }
+.teaching-object-button { min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.teaching-object-button[aria-pressed=true] { background: var(--secondary); }
+@media (min-width: 800px) { .teaching-pan-hint { display: none; } }
+
+.teaching-navigation { position: sticky; top: 0; z-index: 2; background: var(--card); display: grid; grid-template-columns: 1fr 1.15fr 1fr; gap: 8px; padding-top: 4px; }
+.teaching-navigation button { min-width: 0; padding-inline: 4px; gap: 4px; font-size: 12px; }

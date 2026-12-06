@@ -150,6 +150,7 @@ async function mount() {
         session_id: "session-a",
         topic: "java",
         status: "ongoing",
+        today: "2026-10-13",
         state: {
           version: 1,
           revision: 0,

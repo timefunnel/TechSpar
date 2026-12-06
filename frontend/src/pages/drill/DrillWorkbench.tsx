@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import ReactMarkdown from "react-markdown";
-import { Lightbulb, BookOpen, ArrowRight, RotateCcw, MessageCircleQuestion } from "lucide-react";
+import { Lightbulb, BookOpen, ArrowRight, RotateCcw, MessageCircleQuestion, Network } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import type { DrillAction, DrillQuickAnswer, DrillQuickAnswerInput, DrillSession } from "../../api/drill";
+import type { DrillQuickAnchor } from '@techspar/contracts';
+import { TeachingContent } from './TeachingContent';
+import { RecallFeedback } from './RecallFeedback';
 import { QuickAnswerPanel } from "./QuickAnswerPanel";
 
 const kinds = {
@@ -51,7 +54,6 @@ export function DrillWorkbench({
   const [selection, setSelection] = useState("");
   const [reason, setReason] = useState<DrillAction["reason"]>(null);
   const [recalling, setRecalling] = useState(false);
-  const [detail, setDetail] = useState(false);
   const [quickMenu, setQuickMenu] = useState<{
     text: string;
     x: number;
@@ -65,6 +67,13 @@ export function DrillWorkbench({
   }>({ intent: "explain" });
   const [quickPending, setQuickPending] = useState(false);
   const [quickError, setQuickError] = useState("");
+  const [quickThreadId, setQuickThreadId] = useState<string | undefined>();
+  const [quickAnchor, setQuickAnchor] = useState<DrillQuickAnchor | undefined>();
+  const quickLast = useRef<DrillQuickAnswerInput | null>(null);
+  const quickTrigger = useRef<HTMLElement | null>(null);
+  const answerField = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { if (recalling) answerField.current?.focus(); }, [recalling]);
+  const exposureRequest = useRef<string | null>(null);
   const quickController = useRef<AbortController | null>(null);
   useEffect(() => () => quickController.current?.abort(), []);
   useEffect(() => {
@@ -88,8 +97,19 @@ export function DrillWorkbench({
     };
   }, [quickMenu]);
   const question = session.state.questions[index];
-  if (!question) return null;
-  const progress = session.state.progress[question.id]!;
+  const progress = question ? session.state.progress[question.id] : undefined;
+  const hasTeaching = !!(progress?.explanation || progress?.attempt || progress?.recall || progress?.hints.length || progress?.quick_threads?.length);
+  const today = session.today;
+  const exposureFresh = [progress?.exposure_at, progress?.attempt?.at].some(value => value?.slice(0, 10) === today);
+  const hideTeaching = hasTeaching && !exposureFresh;
+  useEffect(() => {
+    if (!question || !hideTeaching || recalling || pending) return;
+    const key = question.id + ':' + session.state.revision;
+    if (exposureRequest.current === key) return;
+    exposureRequest.current = key;
+    void onAction({ action: 'expose', question_id: question.id, revision: session.state.revision }).then(accepted => { if (!accepted) exposureRequest.current = null; });
+  }, [question, hideTeaching, recalling, pending, session.state.revision, onAction]);
+  if (!question || !progress) return null;
   const answered = Object.values(session.state.progress).filter(
     (item) => item.attempt,
   ).length;
@@ -105,6 +125,8 @@ export function DrillWorkbench({
     setQuickMenu(null);
     setQuickSelection("");
     setQuickResult(null);
+    setQuickThreadId(undefined);
+    setQuickAnchor(undefined);
     setQuickRequest({ intent: "explain" });
     setQuickError("");
     setQuickPending(false);
@@ -113,7 +135,6 @@ export function DrillWorkbench({
     setSelection("");
     setReason(null);
     setRecalling(false);
-    setDetail(false);
   };
   const showQuickMenu = (event: MouseEvent<HTMLElement>) => {
     const selected = window.getSelection();
@@ -130,7 +151,7 @@ export function DrillWorkbench({
       text.length < 2
     )
       return;
-    event.preventDefault();
+    if (event.type === 'contextmenu') event.preventDefault();
     const width = window.innerWidth || event.clientX + 180;
     const height = window.innerHeight || event.clientY + 52;
     setQuickMenu({
@@ -139,55 +160,53 @@ export function DrillWorkbench({
       y: Math.max(8, Math.min(event.clientY, height - 48)),
     });
   };
-  const askQuick = async (
-    selection: string,
-    intent: DrillQuickAnswerInput["intent"],
-    customQuestion?: string,
-  ) => {
+  const askQuick = async (request: Omit<DrillQuickAnswerInput, 'revision' | 'question_id'>, retry = false) => {
     quickController.current?.abort();
     const controller = new AbortController();
     quickController.current = controller;
-    setQuickRequest({
-      intent,
-      ...(customQuestion ? { question: customQuestion } : {}),
-    });
+    const input: DrillQuickAnswerInput = {
+      ...(retry && quickLast.current ? quickLast.current : { ...request, request_id: crypto.randomUUID() }),
+      revision: session.state.revision,
+      question_id: question.id,
+    };
+    quickLast.current = input;
+    setQuickRequest({ intent: input.intent, ...(input.question ? { question: input.question } : {}) });
     setQuickPending(true);
-    setQuickError("");
+    setQuickError('');
     try {
-      const result = await onQuickAnswer(
-        {
-          revision: session.state.revision,
-          question_id: question.id,
-          selection,
-          intent,
-          ...(customQuestion ? { question: customQuestion } : {}),
-        },
-        controller.signal,
-      );
-      if (!controller.signal.aborted) setQuickResult(result);
+      const result = await onQuickAnswer(input, controller.signal);
+      if (!controller.signal.aborted) { setQuickResult(result); setQuickThreadId(result.thread_id); }
     } catch (error) {
-      if (!controller.signal.aborted)
-        setQuickError(error instanceof Error ? error.message : String(error));
+      if (!controller.signal.aborted) setQuickError(error instanceof Error ? error.message : String(error));
     } finally {
       if (!controller.signal.aborted) setQuickPending(false);
     }
   };
-  const openQuick = (selection: string) => {
+  const openQuick = (selection: string, anchor?: DrillQuickAnchor) => {
+    quickTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuickMenu(null);
     setQuickSelection(selection);
     setQuickResult(null);
-    setQuickRequest({ intent: "explain" });
-    setQuickError("");
-    void askQuick(selection, "explain");
+    setQuickThreadId(undefined);
+    setQuickAnchor(anchor);
+    setQuickError('');
+    void askQuick({ selection, intent: 'explain', ...(anchor ? { anchor } : {}) });
   };
   const closeQuick = () => {
     quickController.current?.abort();
-    setQuickSelection("");
+    setQuickMenu(null);
+    setQuickSelection('');
     setQuickResult(null);
-    setQuickRequest({ intent: "explain" });
-    setQuickError("");
+    setQuickThreadId(undefined);
+    setQuickAnchor(undefined);
+    setQuickRequest({ intent: 'explain' });
+    setQuickError('');
     setQuickPending(false);
+    if (quickTrigger.current?.isConnected) quickTrigger.current.focus();
   };
+  const threads = quickResult && quickResult.session.state.revision > session.state.revision
+    ? quickResult.session.state.progress[question.id]?.quick_threads ?? [] : progress.quick_threads ?? [];
+  const activeThread = threads.find(thread => thread.id === quickThreadId);
   const submit = async () => {
     const text = [recalling ? "" : selection, answer.trim()]
       .filter(Boolean)
@@ -222,6 +241,7 @@ export function DrillWorkbench({
           结束并保存回顾
         </Button>
       </div>
+      {pending && <p role="status" className="text-sm text-dim">正在更新训练内容…</p>}
       <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
         <nav
           aria-label="本轮题目"
@@ -316,7 +336,7 @@ export function DrillWorkbench({
                     ))}
                   </div>
                 )}
-                {progress.hints.length > 0 && (
+                {progress.hints.length > 0 && !hideTeaching && (
                   <section
                     aria-label="已使用提示"
                     className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm"
@@ -328,29 +348,15 @@ export function DrillWorkbench({
                     ))}
                   </section>
                 )}
-                {progress.explanation && (
-                  <section aria-label="学习讲解" onContextMenu={showQuickMenu} className="cursor-text space-y-2 text-sm">
-                    <p className="font-medium">30 秒核心答法</p>
-                    <ReactMarkdown>
-                      {progress.explanation.short_answer}
-                    </ReactMarkdown>
-                    <details>
-                      <summary className="cursor-pointer text-primary">
-                        展开原理、边界与例子
-                      </summary>
-                      <div className="md-content mt-2">
-                        <ReactMarkdown>
-                          {progress.explanation.detailed_answer}
-                        </ReactMarkdown>
-                      </div>
-                    </details>
-                    <p className="text-xs text-dim">选中不懂的内容，右键可打开快捷答疑。</p>
+                {progress.explanation && !hideTeaching && (
+                  <section aria-label="学习讲解" onContextMenu={showQuickMenu} onMouseUp={showQuickMenu} className="cursor-text space-y-2 text-sm">
+                    <TeachingContent content={progress.explanation} basis={progress.basis} source="explanation" onAsk={openQuick} pending={pending || quickPending} />
                   </section>
                 )}
               </>
             )}
-            {progress.attempt && !recalling && (
-              <section aria-label="即时反馈" onContextMenu={showQuickMenu} className="cursor-text space-y-3 text-sm">
+            {progress.attempt && !recalling && !hideTeaching && (
+              <section aria-label="即时反馈" onContextMenu={showQuickMenu} onMouseUp={showQuickMenu} className="cursor-text space-y-3 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <strong>
                     {question.resume_context?.stage === 'expression' ? '项目表达 · ' : '技术练习 · '}
@@ -389,48 +395,18 @@ export function DrillWorkbench({
                     )}
                   </div>
                 ))}
-                <div className="rounded-lg border border-border bg-secondary/30 p-3">
-                  <p className="mb-2 font-medium">30 秒核心答法</p>
-                  <div className="md-content">
-                    <ReactMarkdown>
-                      {progress.attempt.feedback.short_answer}
-                    </ReactMarkdown>
-                  </div>
-                  <button
-                    className="mt-3 text-primary underline"
-                    onClick={() => setDetail(!detail)}
-                    aria-expanded={detail}
-                  >
-                    展开／收起 2 分钟讲解
-                  </button>
-                  {detail && (
-                    <div className="md-content mt-3">
-                      <ReactMarkdown>
-                        {progress.attempt.feedback.detailed_answer}
-                      </ReactMarkdown>
-                    </div>
-                  )}
-                </div>
-                {progress.recall && (
-                  <div>
-                    <strong>
-                      复述：{progress.recall.feedback.score}/10（辅助后巩固）
-                    </strong>
-                    <p className="mt-1 text-dim">{progress.recall.answer}</p>
-                    <p>
-                      {[
-                        ...progress.recall.feedback.missing_points,
-                        ...progress.recall.feedback.misconceptions,
-                      ].join("；") || "本次未指出遗漏或错误。"}
-                    </p>
-                  </div>
-                )}
+                {progress.recall ? <>
+                  <RecallFeedback key={progress.recall.id} recall={progress.recall} history={progress.recall_history} basis={progress.basis} onAsk={openQuick} pending={pending || quickPending} />
+                  {!progress.recall.feedback.recall_review?.learner_diagram && <TeachingContent content={progress.recall.feedback} basis={progress.basis} source="recall" onAsk={openQuick} pending={pending || quickPending} />}
+                </> : <TeachingContent content={progress.attempt.feedback} basis={progress.basis} source="attempt" onAsk={openQuick} pending={pending || quickPending} />}
                 <p className="text-xs text-dim">
                   练习分不是掌握度。项目表达不影响技术掌握度；看过提示、讲解、反馈或同日变式后答对，都不作为延迟独立掌握证据。
                 </p>
                 <p className="text-xs text-dim">选中讲解中的概念，右键可打开快捷答疑。</p>
               </section>
             )}
+            {!recalling && hideTeaching && <p role="status" className="text-sm text-dim">正在同步学习记录…</p>}
+            {!recalling && !hideTeaching && !!threads.length && <section aria-label="本题已有追问" className="space-y-2 border-t border-border pt-4"><p className="text-sm font-medium">本题已有追问</p>{threads.map(thread => <button key={thread.id} type="button" disabled={pending || quickPending} className="block min-h-11 w-full break-words py-2 text-left text-sm text-primary underline underline-offset-4" onClick={() => { quickTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setQuickSelection(thread.selection); setQuickThreadId(thread.id); setQuickAnchor(thread.anchor); setQuickError(''); }}>{thread.selection} · {thread.turns.length} 次</button>)}</section>}
             {recalling && (
               <p className="rounded-lg border border-border bg-secondary/30 p-3 text-sm">
                 参考答案已隐藏。用自己的话解释核心结论、原理与边界；复述用于巩固，不算独立答对。
@@ -445,6 +421,7 @@ export function DrillWorkbench({
                   {recalling ? "我的复述" : "我的回答／解释"}
                 </label>
                 <textarea
+                  ref={answerField}
                   id="drill-answer"
                   disabled={pending}
                   value={answer}
@@ -452,7 +429,7 @@ export function DrillWorkbench({
                   onChange={(event) => setAnswer(event.target.value)}
                   placeholder="先说你知道的；选择或判断后，也需要解释理由。"
                   rows={4}
-                  className="w-full resize-y rounded-xl border border-border bg-input px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  className="w-full resize-y rounded-xl border border-border bg-input px-3 py-2 text-base md:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 />
                 <div className="flex flex-wrap gap-2">
                   {reasonOptions.map((option) => (
@@ -480,7 +457,7 @@ export function DrillWorkbench({
                   size="sm"
                   variant="outline"
                   disabled={
-                    pending ||
+                    pending || quickPending ||
                     progress.hints.length >= 2 ||
                     !!progress.explanation
                   }
@@ -492,7 +469,7 @@ export function DrillWorkbench({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending || !!progress.explanation}
+                  disabled={pending || quickPending || !!progress.explanation}
                   onClick={() => void act("explain")}
                 >
                   <BookOpen size={14} />
@@ -500,10 +477,11 @@ export function DrillWorkbench({
                 </Button>
               </>
             )}
+            {!recalling && !hideTeaching && <Button type="button" size="sm" variant="outline" disabled={pending || quickPending} onClick={() => { closeQuick(); void act('diagram'); }}><Network size={14} />用图讲讲</Button>}
             {(!progress.attempt || recalling) && !finished && (
               <Button
                 className="ml-auto"
-                disabled={pending || (!answer.trim() && !selection && !reason)}
+                disabled={pending || quickPending || (!answer.trim() && !selection && !reason)}
                 onClick={() => void submit()}
               >
                 {pending
@@ -518,8 +496,9 @@ export function DrillWorkbench({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending || !!progress.recall}
+                  disabled={pending || !!progress.recall && !progress.recall.feedback.recall_review?.clarification}
                   onClick={() => {
+                    closeQuick();
                     setRecalling(true);
                     setAnswer("");
                     setSelection("");
@@ -527,12 +506,12 @@ export function DrillWorkbench({
                   }}
                 >
                   <RotateCcw size={14} />
-                  隐藏答案并复述
+                  {progress.recall?.feedback.recall_review?.clarification ? '补充说明' : '隐藏答案并复述'}
                 </Button>
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending || session.state.questions.length >= 8}
+                  disabled={pending || quickPending || session.state.questions.length >= 8}
                   onClick={() => void act("variant")}
                 >
                   练一道变式
@@ -565,13 +544,13 @@ export function DrillWorkbench({
         </Card>
         <span className="sr-only" aria-live="polite">
           {feedback && !recalling
-            ? outcomes[feedback.outcome]
+            ? feedback.feedback.recall_review?.clarification ? '复述待澄清' : outcomes[feedback.outcome]
             : pending
               ? "正在处理"
               : ""}
         </span>
       </div>
-      {quickMenu && (
+      {quickMenu && !recalling && (
         <div
           data-quick-menu
           role="menu"
@@ -589,17 +568,16 @@ export function DrillWorkbench({
           </button>
         </div>
       )}
-      {quickSelection && (
+      {quickSelection && !recalling && (
         <QuickAnswerPanel
           key={quickSelection}
           selection={quickSelection}
-          result={quickResult}
+          thread={activeThread}
           request={quickRequest}
           pending={quickPending}
           error={quickError}
-          onAsk={(intent, customQuestion) =>
-            void askQuick(quickSelection, intent, customQuestion)
-          }
+          onAsk={(intent, customQuestion) => void askQuick({ selection: quickSelection, intent, ...(customQuestion ? { question: customQuestion } : {}), ...(quickThreadId ? { thread_id: quickThreadId } : {}), ...(quickAnchor ? { anchor: quickAnchor } : {}) })}
+          onRetry={() => { if (quickLast.current) void askQuick(quickLast.current, true); }}
           onClose={closeQuick}
         />
       )}

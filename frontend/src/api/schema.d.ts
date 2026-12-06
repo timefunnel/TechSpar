@@ -3059,6 +3059,8 @@ export interface paths {
                             topic: string;
                             /** @enum {string} */
                             status: "ongoing" | "reviewed";
+                            /** Format: date */
+                            today: string;
                             state: {
                                 /** @enum {number} */
                                 version: 1;
@@ -3090,10 +3092,85 @@ export interface paths {
                                 progress: {
                                     [key: string]: {
                                         exposure_at?: string;
+                                        basis?: {
+                                            knowledge: string;
+                                            /** Format: date-time */
+                                            captured_at: string;
+                                        };
+                                        quick_threads?: {
+                                            id: string;
+                                            selection: string;
+                                            anchor?: {
+                                                /** @enum {string} */
+                                                source: "explanation" | "attempt" | "recall" | "learner";
+                                                element_id?: string;
+                                                step?: number;
+                                            };
+                                            turns: {
+                                                id: string;
+                                                request_id: string;
+                                                /** Format: date-time */
+                                                at: string;
+                                                /** @enum {string} */
+                                                intent: "explain" | "compare" | "current" | "interview" | "custom";
+                                                question: string;
+                                                answer: string;
+                                            }[];
+                                        }[];
                                         hints: string[];
                                         explanation?: {
                                             short_answer: string;
                                             detailed_answer: string;
+                                            teaching?: {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "text";
+                                            } | {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "diagram";
+                                                diagram: {
+                                                    /** @enum {string} */
+                                                    kind: "sequence" | "flow" | "state" | "structure";
+                                                    title: string;
+                                                    svg: string;
+                                                    nodes: {
+                                                        id: string;
+                                                        label: string;
+                                                        description: string;
+                                                        step: number;
+                                                        parent_id?: string;
+                                                    }[];
+                                                    edges: {
+                                                        id: string;
+                                                        from: string;
+                                                        to: string;
+                                                        label: string;
+                                                        step: number;
+                                                    }[];
+                                                    steps: {
+                                                        title: string;
+                                                        explanation: string;
+                                                        focus: string[];
+                                                        prediction?: {
+                                                            question: string;
+                                                            answer: string;
+                                                        };
+                                                    }[];
+                                                };
+                                            };
                                         };
                                         attempt?: {
                                             id: string;
@@ -3112,6 +3189,97 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
                                         recall?: {
@@ -3131,8 +3299,209 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
+                                        recall_history?: {
+                                            id: string;
+                                            answer: string;
+                                            /** @enum {string|null} */
+                                            reason: "forgot" | "unclear" | "expression" | null;
+                                            at: string;
+                                            /** @enum {string} */
+                                            assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                            /** @enum {string} */
+                                            outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                            feedback: {
+                                                score: number;
+                                                correct_points: string[];
+                                                missing_points: string[];
+                                                misconceptions: string[];
+                                                short_answer: string;
+                                                detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
+                                            };
+                                        }[];
                                     };
                                 };
                             };
@@ -3278,6 +3647,8 @@ export interface paths {
                             topic: string;
                             /** @enum {string} */
                             status: "ongoing" | "reviewed";
+                            /** Format: date */
+                            today: string;
                             state: {
                                 /** @enum {number} */
                                 version: 1;
@@ -3309,10 +3680,85 @@ export interface paths {
                                 progress: {
                                     [key: string]: {
                                         exposure_at?: string;
+                                        basis?: {
+                                            knowledge: string;
+                                            /** Format: date-time */
+                                            captured_at: string;
+                                        };
+                                        quick_threads?: {
+                                            id: string;
+                                            selection: string;
+                                            anchor?: {
+                                                /** @enum {string} */
+                                                source: "explanation" | "attempt" | "recall" | "learner";
+                                                element_id?: string;
+                                                step?: number;
+                                            };
+                                            turns: {
+                                                id: string;
+                                                request_id: string;
+                                                /** Format: date-time */
+                                                at: string;
+                                                /** @enum {string} */
+                                                intent: "explain" | "compare" | "current" | "interview" | "custom";
+                                                question: string;
+                                                answer: string;
+                                            }[];
+                                        }[];
                                         hints: string[];
                                         explanation?: {
                                             short_answer: string;
                                             detailed_answer: string;
+                                            teaching?: {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "text";
+                                            } | {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "diagram";
+                                                diagram: {
+                                                    /** @enum {string} */
+                                                    kind: "sequence" | "flow" | "state" | "structure";
+                                                    title: string;
+                                                    svg: string;
+                                                    nodes: {
+                                                        id: string;
+                                                        label: string;
+                                                        description: string;
+                                                        step: number;
+                                                        parent_id?: string;
+                                                    }[];
+                                                    edges: {
+                                                        id: string;
+                                                        from: string;
+                                                        to: string;
+                                                        label: string;
+                                                        step: number;
+                                                    }[];
+                                                    steps: {
+                                                        title: string;
+                                                        explanation: string;
+                                                        focus: string[];
+                                                        prediction?: {
+                                                            question: string;
+                                                            answer: string;
+                                                        };
+                                                    }[];
+                                                };
+                                            };
                                         };
                                         attempt?: {
                                             id: string;
@@ -3331,6 +3777,97 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
                                         recall?: {
@@ -3350,8 +3887,209 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
+                                        recall_history?: {
+                                            id: string;
+                                            answer: string;
+                                            /** @enum {string|null} */
+                                            reason: "forgot" | "unclear" | "expression" | null;
+                                            at: string;
+                                            /** @enum {string} */
+                                            assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                            /** @enum {string} */
+                                            outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                            feedback: {
+                                                score: number;
+                                                correct_points: string[];
+                                                missing_points: string[];
+                                                misconceptions: string[];
+                                                short_answer: string;
+                                                detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
+                                            };
+                                        }[];
                                     };
                                 };
                             };
@@ -3404,6 +4142,8 @@ export interface paths {
                             topic: string;
                             /** @enum {string} */
                             status: "ongoing" | "reviewed";
+                            /** Format: date */
+                            today: string;
                             state: {
                                 /** @enum {number} */
                                 version: 1;
@@ -3435,10 +4175,85 @@ export interface paths {
                                 progress: {
                                     [key: string]: {
                                         exposure_at?: string;
+                                        basis?: {
+                                            knowledge: string;
+                                            /** Format: date-time */
+                                            captured_at: string;
+                                        };
+                                        quick_threads?: {
+                                            id: string;
+                                            selection: string;
+                                            anchor?: {
+                                                /** @enum {string} */
+                                                source: "explanation" | "attempt" | "recall" | "learner";
+                                                element_id?: string;
+                                                step?: number;
+                                            };
+                                            turns: {
+                                                id: string;
+                                                request_id: string;
+                                                /** Format: date-time */
+                                                at: string;
+                                                /** @enum {string} */
+                                                intent: "explain" | "compare" | "current" | "interview" | "custom";
+                                                question: string;
+                                                answer: string;
+                                            }[];
+                                        }[];
                                         hints: string[];
                                         explanation?: {
                                             short_answer: string;
                                             detailed_answer: string;
+                                            teaching?: {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "text";
+                                            } | {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "diagram";
+                                                diagram: {
+                                                    /** @enum {string} */
+                                                    kind: "sequence" | "flow" | "state" | "structure";
+                                                    title: string;
+                                                    svg: string;
+                                                    nodes: {
+                                                        id: string;
+                                                        label: string;
+                                                        description: string;
+                                                        step: number;
+                                                        parent_id?: string;
+                                                    }[];
+                                                    edges: {
+                                                        id: string;
+                                                        from: string;
+                                                        to: string;
+                                                        label: string;
+                                                        step: number;
+                                                    }[];
+                                                    steps: {
+                                                        title: string;
+                                                        explanation: string;
+                                                        focus: string[];
+                                                        prediction?: {
+                                                            question: string;
+                                                            answer: string;
+                                                        };
+                                                    }[];
+                                                };
+                                            };
                                         };
                                         attempt?: {
                                             id: string;
@@ -3457,6 +4272,97 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
                                         recall?: {
@@ -3476,8 +4382,209 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
+                                        recall_history?: {
+                                            id: string;
+                                            answer: string;
+                                            /** @enum {string|null} */
+                                            reason: "forgot" | "unclear" | "expression" | null;
+                                            at: string;
+                                            /** @enum {string} */
+                                            assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                            /** @enum {string} */
+                                            outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                            feedback: {
+                                                score: number;
+                                                correct_points: string[];
+                                                missing_points: string[];
+                                                misconceptions: string[];
+                                                short_answer: string;
+                                                detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
+                                            };
+                                        }[];
                                     };
                                 };
                             };
@@ -3527,7 +4634,7 @@ export interface paths {
                         revision: number;
                         question_id: string;
                         /** @enum {string} */
-                        action: "hint" | "explain" | "answer" | "recall" | "variant";
+                        action: "hint" | "explain" | "diagram" | "expose" | "answer" | "recall" | "variant";
                         answer?: string;
                         /** @enum {string|null} */
                         reason?: "forgot" | "unclear" | "expression" | null;
@@ -3546,6 +4653,8 @@ export interface paths {
                             topic: string;
                             /** @enum {string} */
                             status: "ongoing" | "reviewed";
+                            /** Format: date */
+                            today: string;
                             state: {
                                 /** @enum {number} */
                                 version: 1;
@@ -3577,10 +4686,85 @@ export interface paths {
                                 progress: {
                                     [key: string]: {
                                         exposure_at?: string;
+                                        basis?: {
+                                            knowledge: string;
+                                            /** Format: date-time */
+                                            captured_at: string;
+                                        };
+                                        quick_threads?: {
+                                            id: string;
+                                            selection: string;
+                                            anchor?: {
+                                                /** @enum {string} */
+                                                source: "explanation" | "attempt" | "recall" | "learner";
+                                                element_id?: string;
+                                                step?: number;
+                                            };
+                                            turns: {
+                                                id: string;
+                                                request_id: string;
+                                                /** Format: date-time */
+                                                at: string;
+                                                /** @enum {string} */
+                                                intent: "explain" | "compare" | "current" | "interview" | "custom";
+                                                question: string;
+                                                answer: string;
+                                            }[];
+                                        }[];
                                         hints: string[];
                                         explanation?: {
                                             short_answer: string;
                                             detailed_answer: string;
+                                            teaching?: {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "text";
+                                            } | {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "diagram";
+                                                diagram: {
+                                                    /** @enum {string} */
+                                                    kind: "sequence" | "flow" | "state" | "structure";
+                                                    title: string;
+                                                    svg: string;
+                                                    nodes: {
+                                                        id: string;
+                                                        label: string;
+                                                        description: string;
+                                                        step: number;
+                                                        parent_id?: string;
+                                                    }[];
+                                                    edges: {
+                                                        id: string;
+                                                        from: string;
+                                                        to: string;
+                                                        label: string;
+                                                        step: number;
+                                                    }[];
+                                                    steps: {
+                                                        title: string;
+                                                        explanation: string;
+                                                        focus: string[];
+                                                        prediction?: {
+                                                            question: string;
+                                                            answer: string;
+                                                        };
+                                                    }[];
+                                                };
+                                            };
                                         };
                                         attempt?: {
                                             id: string;
@@ -3599,6 +4783,97 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
                                         recall?: {
@@ -3618,8 +4893,209 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
+                                        recall_history?: {
+                                            id: string;
+                                            answer: string;
+                                            /** @enum {string|null} */
+                                            reason: "forgot" | "unclear" | "expression" | null;
+                                            at: string;
+                                            /** @enum {string} */
+                                            assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                            /** @enum {string} */
+                                            outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                            feedback: {
+                                                score: number;
+                                                correct_points: string[];
+                                                missing_points: string[];
+                                                misconceptions: string[];
+                                                short_answer: string;
+                                                detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
+                                            };
+                                        }[];
                                     };
                                 };
                             };
@@ -3670,6 +5146,14 @@ export interface paths {
                         /** @enum {string} */
                         intent: "explain" | "compare" | "current" | "interview" | "custom";
                         question?: string;
+                        thread_id?: string;
+                        request_id?: string;
+                        anchor?: {
+                            /** @enum {string} */
+                            source: "explanation" | "attempt" | "recall" | "learner";
+                            element_id?: string;
+                            step?: number;
+                        };
                     };
                 };
             };
@@ -3685,6 +5169,459 @@ export interface paths {
                             /** @enum {string} */
                             intent: "explain" | "compare" | "current" | "interview" | "custom";
                             answer: string;
+                            thread_id: string;
+                            session: {
+                                session_id: string;
+                                topic: string;
+                                /** @enum {string} */
+                                status: "ongoing" | "reviewed";
+                                /** Format: date */
+                                today: string;
+                                state: {
+                                    /** @enum {number} */
+                                    version: 1;
+                                    revision: number;
+                                    /** @enum {string} */
+                                    source: "new" | "due" | "mistakes";
+                                    questions: {
+                                        id: string;
+                                        question: string;
+                                        focus_area: string;
+                                        difficulty: number;
+                                        /** @enum {string} */
+                                        kind: "judgment" | "choice" | "code" | "scenario";
+                                        options: string[];
+                                        review_point: string;
+                                        primed: boolean;
+                                        resume_context?: {
+                                            plan_id: string;
+                                            source_id: string;
+                                            source_title: string;
+                                            point_id: string;
+                                            project: string;
+                                            evidence: string;
+                                            pending_facts: string[];
+                                            /** @enum {string} */
+                                            stage: "foundation" | "application" | "expression";
+                                        };
+                                    }[];
+                                    progress: {
+                                        [key: string]: {
+                                            exposure_at?: string;
+                                            basis?: {
+                                                knowledge: string;
+                                                /** Format: date-time */
+                                                captured_at: string;
+                                            };
+                                            quick_threads?: {
+                                                id: string;
+                                                selection: string;
+                                                anchor?: {
+                                                    /** @enum {string} */
+                                                    source: "explanation" | "attempt" | "recall" | "learner";
+                                                    element_id?: string;
+                                                    step?: number;
+                                                };
+                                                turns: {
+                                                    id: string;
+                                                    request_id: string;
+                                                    /** Format: date-time */
+                                                    at: string;
+                                                    /** @enum {string} */
+                                                    intent: "explain" | "compare" | "current" | "interview" | "custom";
+                                                    question: string;
+                                                    answer: string;
+                                                }[];
+                                            }[];
+                                            hints: string[];
+                                            explanation?: {
+                                                short_answer: string;
+                                                detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                            };
+                                            attempt?: {
+                                                id: string;
+                                                answer: string;
+                                                /** @enum {string|null} */
+                                                reason: "forgot" | "unclear" | "expression" | null;
+                                                at: string;
+                                                /** @enum {string} */
+                                                assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                                /** @enum {string} */
+                                                outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                                feedback: {
+                                                    score: number;
+                                                    correct_points: string[];
+                                                    missing_points: string[];
+                                                    misconceptions: string[];
+                                                    short_answer: string;
+                                                    detailed_answer: string;
+                                                    teaching?: {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        terms: {
+                                                            name: string;
+                                                            meaning: string;
+                                                        }[];
+                                                        assumptions: string[];
+                                                        /** @enum {string} */
+                                                        mode: "text";
+                                                    } | {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        terms: {
+                                                            name: string;
+                                                            meaning: string;
+                                                        }[];
+                                                        assumptions: string[];
+                                                        /** @enum {string} */
+                                                        mode: "diagram";
+                                                        diagram: {
+                                                            /** @enum {string} */
+                                                            kind: "sequence" | "flow" | "state" | "structure";
+                                                            title: string;
+                                                            svg: string;
+                                                            nodes: {
+                                                                id: string;
+                                                                label: string;
+                                                                description: string;
+                                                                step: number;
+                                                                parent_id?: string;
+                                                            }[];
+                                                            edges: {
+                                                                id: string;
+                                                                from: string;
+                                                                to: string;
+                                                                label: string;
+                                                                step: number;
+                                                            }[];
+                                                            steps: {
+                                                                title: string;
+                                                                explanation: string;
+                                                                focus: string[];
+                                                                prediction?: {
+                                                                    question: string;
+                                                                    answer: string;
+                                                                };
+                                                            }[];
+                                                        };
+                                                    };
+                                                    recall_review?: {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        statements: {
+                                                            quote: string;
+                                                            /** @enum {string} */
+                                                            verdict: "correct" | "incorrect" | "unclear";
+                                                            explanation: string;
+                                                            model_ids: string[];
+                                                        }[];
+                                                        clarification: string | null;
+                                                        learner_diagram: {
+                                                            /** @enum {string} */
+                                                            kind: "sequence" | "flow" | "state" | "structure";
+                                                            title: string;
+                                                            svg: string;
+                                                            nodes: {
+                                                                id: string;
+                                                                label: string;
+                                                                description: string;
+                                                                step: number;
+                                                                parent_id?: string;
+                                                            }[];
+                                                            edges: {
+                                                                id: string;
+                                                                from: string;
+                                                                to: string;
+                                                                label: string;
+                                                                step: number;
+                                                            }[];
+                                                            steps: {
+                                                                title: string;
+                                                                explanation: string;
+                                                                focus: string[];
+                                                                prediction?: {
+                                                                    question: string;
+                                                                    answer: string;
+                                                                };
+                                                            }[];
+                                                        } | null;
+                                                    };
+                                                };
+                                            };
+                                            recall?: {
+                                                id: string;
+                                                answer: string;
+                                                /** @enum {string|null} */
+                                                reason: "forgot" | "unclear" | "expression" | null;
+                                                at: string;
+                                                /** @enum {string} */
+                                                assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                                /** @enum {string} */
+                                                outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                                feedback: {
+                                                    score: number;
+                                                    correct_points: string[];
+                                                    missing_points: string[];
+                                                    misconceptions: string[];
+                                                    short_answer: string;
+                                                    detailed_answer: string;
+                                                    teaching?: {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        terms: {
+                                                            name: string;
+                                                            meaning: string;
+                                                        }[];
+                                                        assumptions: string[];
+                                                        /** @enum {string} */
+                                                        mode: "text";
+                                                    } | {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        terms: {
+                                                            name: string;
+                                                            meaning: string;
+                                                        }[];
+                                                        assumptions: string[];
+                                                        /** @enum {string} */
+                                                        mode: "diagram";
+                                                        diagram: {
+                                                            /** @enum {string} */
+                                                            kind: "sequence" | "flow" | "state" | "structure";
+                                                            title: string;
+                                                            svg: string;
+                                                            nodes: {
+                                                                id: string;
+                                                                label: string;
+                                                                description: string;
+                                                                step: number;
+                                                                parent_id?: string;
+                                                            }[];
+                                                            edges: {
+                                                                id: string;
+                                                                from: string;
+                                                                to: string;
+                                                                label: string;
+                                                                step: number;
+                                                            }[];
+                                                            steps: {
+                                                                title: string;
+                                                                explanation: string;
+                                                                focus: string[];
+                                                                prediction?: {
+                                                                    question: string;
+                                                                    answer: string;
+                                                                };
+                                                            }[];
+                                                        };
+                                                    };
+                                                    recall_review?: {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        statements: {
+                                                            quote: string;
+                                                            /** @enum {string} */
+                                                            verdict: "correct" | "incorrect" | "unclear";
+                                                            explanation: string;
+                                                            model_ids: string[];
+                                                        }[];
+                                                        clarification: string | null;
+                                                        learner_diagram: {
+                                                            /** @enum {string} */
+                                                            kind: "sequence" | "flow" | "state" | "structure";
+                                                            title: string;
+                                                            svg: string;
+                                                            nodes: {
+                                                                id: string;
+                                                                label: string;
+                                                                description: string;
+                                                                step: number;
+                                                                parent_id?: string;
+                                                            }[];
+                                                            edges: {
+                                                                id: string;
+                                                                from: string;
+                                                                to: string;
+                                                                label: string;
+                                                                step: number;
+                                                            }[];
+                                                            steps: {
+                                                                title: string;
+                                                                explanation: string;
+                                                                focus: string[];
+                                                                prediction?: {
+                                                                    question: string;
+                                                                    answer: string;
+                                                                };
+                                                            }[];
+                                                        } | null;
+                                                    };
+                                                };
+                                            };
+                                            recall_history?: {
+                                                id: string;
+                                                answer: string;
+                                                /** @enum {string|null} */
+                                                reason: "forgot" | "unclear" | "expression" | null;
+                                                at: string;
+                                                /** @enum {string} */
+                                                assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                                /** @enum {string} */
+                                                outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                                feedback: {
+                                                    score: number;
+                                                    correct_points: string[];
+                                                    missing_points: string[];
+                                                    misconceptions: string[];
+                                                    short_answer: string;
+                                                    detailed_answer: string;
+                                                    teaching?: {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        terms: {
+                                                            name: string;
+                                                            meaning: string;
+                                                        }[];
+                                                        assumptions: string[];
+                                                        /** @enum {string} */
+                                                        mode: "text";
+                                                    } | {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        terms: {
+                                                            name: string;
+                                                            meaning: string;
+                                                        }[];
+                                                        assumptions: string[];
+                                                        /** @enum {string} */
+                                                        mode: "diagram";
+                                                        diagram: {
+                                                            /** @enum {string} */
+                                                            kind: "sequence" | "flow" | "state" | "structure";
+                                                            title: string;
+                                                            svg: string;
+                                                            nodes: {
+                                                                id: string;
+                                                                label: string;
+                                                                description: string;
+                                                                step: number;
+                                                                parent_id?: string;
+                                                            }[];
+                                                            edges: {
+                                                                id: string;
+                                                                from: string;
+                                                                to: string;
+                                                                label: string;
+                                                                step: number;
+                                                            }[];
+                                                            steps: {
+                                                                title: string;
+                                                                explanation: string;
+                                                                focus: string[];
+                                                                prediction?: {
+                                                                    question: string;
+                                                                    answer: string;
+                                                                };
+                                                            }[];
+                                                        };
+                                                    };
+                                                    recall_review?: {
+                                                        /** @enum {number} */
+                                                        version: 1;
+                                                        statements: {
+                                                            quote: string;
+                                                            /** @enum {string} */
+                                                            verdict: "correct" | "incorrect" | "unclear";
+                                                            explanation: string;
+                                                            model_ids: string[];
+                                                        }[];
+                                                        clarification: string | null;
+                                                        learner_diagram: {
+                                                            /** @enum {string} */
+                                                            kind: "sequence" | "flow" | "state" | "structure";
+                                                            title: string;
+                                                            svg: string;
+                                                            nodes: {
+                                                                id: string;
+                                                                label: string;
+                                                                description: string;
+                                                                step: number;
+                                                                parent_id?: string;
+                                                            }[];
+                                                            edges: {
+                                                                id: string;
+                                                                from: string;
+                                                                to: string;
+                                                                label: string;
+                                                                step: number;
+                                                            }[];
+                                                            steps: {
+                                                                title: string;
+                                                                explanation: string;
+                                                                focus: string[];
+                                                                prediction?: {
+                                                                    question: string;
+                                                                    answer: string;
+                                                                };
+                                                            }[];
+                                                        } | null;
+                                                    };
+                                                };
+                                            }[];
+                                        };
+                                    };
+                                };
+                            };
                         };
                     };
                 };
@@ -3742,6 +5679,8 @@ export interface paths {
                             topic: string;
                             /** @enum {string} */
                             status: "ongoing" | "reviewed";
+                            /** Format: date */
+                            today: string;
                             state: {
                                 /** @enum {number} */
                                 version: 1;
@@ -3773,10 +5712,85 @@ export interface paths {
                                 progress: {
                                     [key: string]: {
                                         exposure_at?: string;
+                                        basis?: {
+                                            knowledge: string;
+                                            /** Format: date-time */
+                                            captured_at: string;
+                                        };
+                                        quick_threads?: {
+                                            id: string;
+                                            selection: string;
+                                            anchor?: {
+                                                /** @enum {string} */
+                                                source: "explanation" | "attempt" | "recall" | "learner";
+                                                element_id?: string;
+                                                step?: number;
+                                            };
+                                            turns: {
+                                                id: string;
+                                                request_id: string;
+                                                /** Format: date-time */
+                                                at: string;
+                                                /** @enum {string} */
+                                                intent: "explain" | "compare" | "current" | "interview" | "custom";
+                                                question: string;
+                                                answer: string;
+                                            }[];
+                                        }[];
                                         hints: string[];
                                         explanation?: {
                                             short_answer: string;
                                             detailed_answer: string;
+                                            teaching?: {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "text";
+                                            } | {
+                                                /** @enum {number} */
+                                                version: 1;
+                                                terms: {
+                                                    name: string;
+                                                    meaning: string;
+                                                }[];
+                                                assumptions: string[];
+                                                /** @enum {string} */
+                                                mode: "diagram";
+                                                diagram: {
+                                                    /** @enum {string} */
+                                                    kind: "sequence" | "flow" | "state" | "structure";
+                                                    title: string;
+                                                    svg: string;
+                                                    nodes: {
+                                                        id: string;
+                                                        label: string;
+                                                        description: string;
+                                                        step: number;
+                                                        parent_id?: string;
+                                                    }[];
+                                                    edges: {
+                                                        id: string;
+                                                        from: string;
+                                                        to: string;
+                                                        label: string;
+                                                        step: number;
+                                                    }[];
+                                                    steps: {
+                                                        title: string;
+                                                        explanation: string;
+                                                        focus: string[];
+                                                        prediction?: {
+                                                            question: string;
+                                                            answer: string;
+                                                        };
+                                                    }[];
+                                                };
+                                            };
                                         };
                                         attempt?: {
                                             id: string;
@@ -3795,6 +5809,97 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
                                         recall?: {
@@ -3814,8 +5919,209 @@ export interface paths {
                                                 misconceptions: string[];
                                                 short_answer: string;
                                                 detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
                                             };
                                         };
+                                        recall_history?: {
+                                            id: string;
+                                            answer: string;
+                                            /** @enum {string|null} */
+                                            reason: "forgot" | "unclear" | "expression" | null;
+                                            at: string;
+                                            /** @enum {string} */
+                                            assistance: "independent" | "hinted" | "explained" | "after_feedback";
+                                            /** @enum {string} */
+                                            outcome: "independent_correct" | "assisted_correct" | "needs_review";
+                                            feedback: {
+                                                score: number;
+                                                correct_points: string[];
+                                                missing_points: string[];
+                                                misconceptions: string[];
+                                                short_answer: string;
+                                                detailed_answer: string;
+                                                teaching?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "text";
+                                                } | {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    terms: {
+                                                        name: string;
+                                                        meaning: string;
+                                                    }[];
+                                                    assumptions: string[];
+                                                    /** @enum {string} */
+                                                    mode: "diagram";
+                                                    diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    };
+                                                };
+                                                recall_review?: {
+                                                    /** @enum {number} */
+                                                    version: 1;
+                                                    statements: {
+                                                        quote: string;
+                                                        /** @enum {string} */
+                                                        verdict: "correct" | "incorrect" | "unclear";
+                                                        explanation: string;
+                                                        model_ids: string[];
+                                                    }[];
+                                                    clarification: string | null;
+                                                    learner_diagram: {
+                                                        /** @enum {string} */
+                                                        kind: "sequence" | "flow" | "state" | "structure";
+                                                        title: string;
+                                                        svg: string;
+                                                        nodes: {
+                                                            id: string;
+                                                            label: string;
+                                                            description: string;
+                                                            step: number;
+                                                            parent_id?: string;
+                                                        }[];
+                                                        edges: {
+                                                            id: string;
+                                                            from: string;
+                                                            to: string;
+                                                            label: string;
+                                                            step: number;
+                                                        }[];
+                                                        steps: {
+                                                            title: string;
+                                                            explanation: string;
+                                                            focus: string[];
+                                                            prediction?: {
+                                                                question: string;
+                                                                answer: string;
+                                                            };
+                                                        }[];
+                                                    } | null;
+                                                };
+                                            };
+                                        }[];
                                     };
                                 };
                             };

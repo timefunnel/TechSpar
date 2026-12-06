@@ -195,7 +195,7 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
   async saveDrillState(input: { sessionId: string; userId: string; expectedRevision: number; state: DrillState; finished?: { review: string; scores: Array<Record<string, unknown>>; overall: Record<string, unknown>; transcript: import('@techspar/core').InterviewMessage[] } }): Promise<boolean> {
     return this.sqlite.transaction(() => {
       const row = this.sqlite.query<SessionRow, [string, string]>('SELECT * FROM sessions WHERE session_id = ? AND user_id = ?').get(input.sessionId, input.userId)
-      if (!row || row.mode !== 'topic_drill' || row.status !== 'ongoing') return false
+      if (!row || row.mode !== 'topic_drill' || (row.status !== 'ongoing' && row.status !== 'reviewed') || row.status === 'reviewed' && input.finished) return false
       const meta = json<Record<string, unknown>>(row.meta, {})
       const state = meta.drill_learning as DrillState | undefined
       if (state?.version !== 1 || state.revision !== input.expectedRevision || input.state.revision !== input.expectedRevision + 1) return false
@@ -210,7 +210,7 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
       this.sqlite.query(`UPDATE sessions SET meta = ?, questions = ?, transcript = ?, scores = ?, overall = ?, review = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE session_id = ? AND user_id = ?`).run(
         JSON.stringify(meta), JSON.stringify(input.state.questions), JSON.stringify(final ? final.transcript : transcript),
         final ? JSON.stringify(final.scores) : row.scores, final ? JSON.stringify(final.overall) : row.overall,
-        final ? final.review : row.review, final ? 'reviewed' : 'ongoing', input.sessionId, input.userId,
+        final ? final.review : row.review, final ? 'reviewed' : row.status, input.sessionId, input.userId,
       )
       return true
     }).immediate()

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DrillTeachingSchema, DrillRecallReviewSchema, DrillLearningBasisSchema, DrillQuickThreadSchema, DrillQuickAnchorSchema } from './drill-teaching.ts'
 
 export const ResumeDrillSourceSchema = z.strictObject({ id: z.string().trim().min(1).max(200), title: z.string().trim().min(1).max(200), text: z.string().trim().min(40).max(20000) })
 export const ResumeDrillStageSchema = z.enum(['foundation', 'application', 'expression'])
@@ -26,6 +27,7 @@ export const DrillQuestionSchema = z.strictObject({
 export const DrillFeedbackSchema = z.strictObject({
   score: z.number().min(0).max(10), correct_points: z.array(z.string()), missing_points: z.array(z.string()),
   misconceptions: z.array(z.string()), short_answer: z.string(), detailed_answer: z.string(),
+  teaching: DrillTeachingSchema.optional(), recall_review: DrillRecallReviewSchema.optional(),
 })
 export const DrillAttemptSchema = z.strictObject({
   id: z.string(), answer: z.string(), reason: z.enum(['forgot', 'unclear', 'expression']).nullable(), at: z.string(),
@@ -34,21 +36,22 @@ export const DrillAttemptSchema = z.strictObject({
 })
 export const DrillProgressSchema = z.strictObject({
   exposure_at: z.string().optional(),
-  hints: z.array(z.string()), explanation: z.strictObject({ short_answer: z.string(), detailed_answer: z.string() }).optional(),
-  attempt: DrillAttemptSchema.optional(), recall: DrillAttemptSchema.optional(),
+  basis: DrillLearningBasisSchema.optional(), quick_threads: z.array(DrillQuickThreadSchema).max(12).optional(),
+  hints: z.array(z.string()), explanation: z.strictObject({ short_answer: z.string(), detailed_answer: z.string(), teaching: DrillTeachingSchema.optional() }).optional(),
+  attempt: DrillAttemptSchema.optional(), recall: DrillAttemptSchema.optional(), recall_history: z.array(DrillAttemptSchema).max(3).optional(),
 })
 export const DrillStateSchema = z.strictObject({
   version: z.literal(1), revision: z.number().int().nonnegative(), source: z.enum(['new', 'due', 'mistakes']),
   questions: z.array(DrillQuestionSchema), progress: z.record(z.string(), DrillProgressSchema),
 })
-export const DrillSessionSchema = z.strictObject({ session_id: z.string(), topic: z.string(), status: z.enum(['ongoing', 'reviewed']), state: DrillStateSchema })
+export const DrillSessionSchema = z.strictObject({ session_id: z.string(), topic: z.string(), status: z.enum(['ongoing', 'reviewed']), today: z.iso.date(), state: DrillStateSchema })
 export const DrillStartSchema = z.strictObject({
   topic: z.string().trim().min(1).max(200), source: z.enum(['new', 'due', 'mistakes']).default('new'),
   points: z.array(z.string().trim().min(1).max(4000)).min(1).max(4).optional(),
 })
 export const DrillActionSchema = z.strictObject({
   revision: z.number().int().nonnegative(), question_id: z.string().min(1).max(200),
-  action: z.enum(['hint', 'explain', 'answer', 'recall', 'variant']),
+  action: z.enum(['hint', 'explain', 'diagram', 'expose', 'answer', 'recall', 'variant']),
   answer: z.string().trim().min(1).max(12000).optional(), reason: z.enum(['forgot', 'unclear', 'expression']).nullable().optional(),
 }).refine(input => !['answer', 'recall'].includes(input.action) || !!input.answer || !!input.reason, { message: '请回答或选择不会的原因' })
 export const DrillQuickAnswerIntentSchema = z.enum(['explain', 'compare', 'current', 'interview', 'custom'])
@@ -56,9 +59,15 @@ export const DrillQuickAnswerRequestSchema = z.strictObject({
   revision: z.number().int().nonnegative(), question_id: z.string().min(1).max(200),
   selection: z.string().trim().min(2).max(500), intent: DrillQuickAnswerIntentSchema,
   question: z.string().trim().min(1).max(1000).optional(),
+  thread_id: z.string().min(1).max(200).optional(), request_id: z.string().min(1).max(200).optional(),
+  anchor: DrillQuickAnchorSchema.optional(),
 }).refine(input => input.intent !== 'custom' || !!input.question, { message: '请输入追问内容' })
 export const DrillQuickAnswerResponseSchema = z.strictObject({
   selection: z.string(), intent: DrillQuickAnswerIntentSchema, answer: z.string().min(1).max(12000),
+  thread_id: z.string(), session: DrillSessionSchema,
+}).superRefine((result, context) => {
+  const thread = Object.values(result.session.state.progress).flatMap(progress => progress.quick_threads ?? []).find(thread => thread.id === result.thread_id)
+  if (!thread || thread.selection !== result.selection || !thread.turns.some(turn => turn.answer === result.answer && turn.intent === result.intent)) context.addIssue({ code: 'custom', message: '答疑结果未关联已保存的追问记录' })
 })
 export const DrillFinishSchema = z.strictObject({ revision: z.number().int().nonnegative() })
 export const DrillQueueSchema = z.strictObject({
