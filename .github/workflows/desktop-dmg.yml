@@ -1,0 +1,84 @@
+name: Build community macOS desktop dmg
+
+# 社区版自建安装包，只作为工作流产物保存，不创建 GitHub Release，也不覆盖官方安装包。
+# 官方桌面安装包由私有 CI 构建，见 docs/editions.md。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "desktop/*"
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    name: macOS arm64 dmg
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate exact source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'invalid source SHA: %s\n' "$GITHUB_SHA" >&2
+            exit 1
+          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build web frontend
+        run: bun run build:web
+
+      - name: Build Electron main and preload
+        run: bun run build:desktop:main
+
+      - name: Compile desktop backend sidecar
+        run: bun scripts/build-desktop-backend.ts --platform=darwin --arch=arm64
+
+      - name: Package unsigned dmg and zip
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: bun run --cwd apps/desktop dist:mac-arm64
+
+      - name: Verify dmg contents and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$(ls dist/desktop/*.dmg | head -n 1)"
+          test -f "$dmg"
+          hdiutil verify "$dmg"
+          mountpoint="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "$dmg" >/dev/null
+          test -f "$mountpoint/TechSpar.app/Contents/Resources/web/index.html"
+          test -x "$mountpoint/TechSpar.app/Contents/Resources/backend/techspar-api"
+          ls "$mountpoint"/TechSpar.app/Contents/Resources/backend/onnxruntime/libonnxruntime.*.dylib >/dev/null
+          hdiutil detach "$mountpoint" >/dev/null
+          shasum -a 256 "$dmg" | tee dist/desktop/SHA256SUMS.txt
+          ls -l dist/desktop
+
+      - name: Upload dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: techspar-desktop-mac-arm64-${{ github.sha }}
+          path: |
+            dist/desktop/*.dmg
+            dist/desktop/*.zip
+            dist/desktop/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Record artifact reference
+        shell: bash
+        run: |
+          dmg="$(ls dist/desktop/*.dmg | head -n 1)"
+          printf '### community dmg\n\n`%s`\n\nSHA256 written to SHA256SUMS.txt\n' "$dmg" >> "$GITHUB_STEP_SUMMARY"
