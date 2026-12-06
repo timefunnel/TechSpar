@@ -350,7 +350,7 @@ export function DrillWorkbench({
                 )}
                 {progress.explanation && !hideTeaching && (
                   <section aria-label="学习讲解" onContextMenu={showQuickMenu} onMouseUp={showQuickMenu} className="cursor-text space-y-2 text-sm">
-                    <TeachingContent content={progress.explanation} basis={progress.basis} source="explanation" onAsk={openQuick} pending={pending || quickPending} />
+                    <TeachingContent content={progress.explanation} basis={progress.basis} source="explanation" onAsk={openQuick} onRedraw={() => void act('redraw')} pending={pending || quickPending} />
                   </section>
                 )}
               </>
@@ -396,9 +396,9 @@ export function DrillWorkbench({
                   </div>
                 ))}
                 {progress.recall ? <>
-                  <RecallFeedback key={progress.recall.id} recall={progress.recall} history={progress.recall_history} basis={progress.basis} onAsk={openQuick} pending={pending || quickPending} />
-                  {!progress.recall.feedback.recall_review?.learner_diagram && <TeachingContent content={progress.recall.feedback} basis={progress.basis} source="recall" onAsk={openQuick} pending={pending || quickPending} />}
-                </> : <TeachingContent content={progress.attempt.feedback} basis={progress.basis} source="attempt" onAsk={openQuick} pending={pending || quickPending} />}
+                  <RecallFeedback key={progress.recall.id} recall={progress.recall} history={progress.recall_history} basis={progress.basis} onAsk={openQuick} onRedraw={() => void act('redraw')} pending={pending || quickPending} />
+                  {!progress.recall.feedback.recall_review?.learner_diagram && <TeachingContent content={progress.recall.feedback} basis={progress.basis} source="recall" onAsk={openQuick} onRedraw={() => void act('redraw')} pending={pending || quickPending} />}
+                </> : <TeachingContent content={progress.attempt.feedback} basis={progress.basis} source="attempt" onAsk={openQuick} onRedraw={() => void act('redraw')} pending={pending || quickPending} />}
                 <p className="text-xs text-dim">
                   练习分不是掌握度。项目表达不影响技术掌握度；看过提示、讲解、反馈或同日变式后答对，都不作为延迟独立掌握证据。
                 </p>

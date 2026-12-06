@@ -37,7 +37,7 @@ async function fixture(replies: string[] = []) {
   const service = new DrillLearningService({ sessions, profile, ai, ids: { next() { return 'learning-' + ++counter } }, knowledge: { async context() { return knowledge } }, knowledgeStore, clock: () => date })
   return { service, sessions, repository, profile, ai, setDate(value: string) { date = new Date(value) }, setKnowledge(value: string) { knowledge = value } }
 }
-async function action(f: Awaited<ReturnType<typeof fixture>>, session: DrillSessionView, input: { action: 'hint' | 'explain' | 'diagram' | 'expose' | 'answer' | 'recall' | 'variant'; question_id?: string; answer?: string; reason?: 'forgot' }) {
+async function action(f: Awaited<ReturnType<typeof fixture>>, session: DrillSessionView, input: { action: 'hint' | 'explain' | 'diagram' | 'redraw' | 'expose' | 'answer' | 'recall' | 'variant'; question_id?: string; answer?: string; reason?: 'forgot' }) {
   return f.service.act(context, session.session_id, { revision: session.state.revision, question_id: '1', ...input })
 }
 
@@ -440,6 +440,67 @@ const diagramTeaching = (kind: keyof typeof teachingDiagrams = 'sequence') => ({
 const explanation = (teaching: unknown = diagramTeaching()) => JSON.stringify({ short_answer: '先核对持有者标识，再决定是否释放锁。', detailed_answer: '讲解只依据本次资料快照。', teaching })
 
 describe('diagram learning and persistent, grounded follow-up', () => {
+  test('unrenderable generated diagrams are rejected before saving and an explicit retry calls the model again', async () => {
+    const tiny = structuredClone(learnerDiagram)
+    tiny.svg = tiny.svg.replace('height="70"', 'height="10"').replace('y="82"', 'y="45"')
+    const f = await fixture([generated(), explanation({ ...diagramTeaching('flow'), diagram: tiny }), explanation(diagramTeaching('flow'))])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' })
+    await expect(action(f, s, { action: 'diagram' })).rejects.toThrow('文字区域过小')
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+    s = await action(f, s, { action: 'diagram' })
+    expect(s.state.progress['1']?.explanation?.teaching?.mode).toBe('diagram')
+    expect(f.ai.calls).toHaveLength(3)
+  })
+  test('explicit redraw bypasses the cache without changing grades, reference, diagram objects or reviewed status', async () => {
+    const f = await fixture([generated(), feedback(6, { teaching: diagramTeaching('flow') }), JSON.stringify({ svg: teachingDiagrams.flow.svg }), JSON.stringify({ svg: '<svg/>' })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' })
+    s = await action(f, s, { action: 'answer', answer: '独立回答' })
+    s = await f.service.finish(context, s.session_id, s.state.revision)
+    const original = structuredClone(s.state.progress['1']); const record = await f.sessions.get(s.session_id, 'user-a'); const profile = await f.profile.get(context)
+    f.setKnowledge('后来变更的资料')
+    s = await action(f, s, { action: 'redraw' })
+    expect(f.ai.calls).toHaveLength(3)
+    expect(s.status).toBe('reviewed')
+    expect(s.state.progress['1']).toEqual({ ...original, exposure_at: '2026-10-13T10:00:00.000Z' })
+    expect(await f.profile.get(context)).toEqual(profile)
+    expect((await f.sessions.get(s.session_id, 'user-a'))?.scores).toEqual(record?.scores)
+    expect(f.ai.calls.at(-1)![0]!.content).not.toContain('后来变更的资料')
+    await expect(action(f, s, { action: 'redraw' })).rejects.toMatchObject({ status: 502 })
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+  })
+  test('redrawing a saved learner model preserves its original judgments and only replaces the model bindings and drawings', async () => {
+    const review = { version: 1, statements: [{ quote: '先发起读取请求', verdict: 'incorrect', explanation: '还未说出分支条件', model_ids: ['request'] }], clarification: null, learner_diagram: learnerDiagram }
+    const f = await fixture([generated(), feedback(), feedback(4, { teaching: diagramTeaching('flow'), recall_review: review }), JSON.stringify({ svg: teachingDiagrams.flow.svg, learner_diagram: learnerDiagram, statement_models: [['request']] }), JSON.stringify({ svg: teachingDiagrams.flow.svg, learner_diagram: { ...learnerDiagram, nodes: [{ ...learnerDiagram.nodes[0], label: 'SET NX PX A-ID' }] }, statement_models: [['request']] })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' })
+    s = await action(f, s, { action: 'answer', answer: '原回答' }); s = await action(f, s, { action: 'recall', answer: '先发起读取请求' })
+    const original = structuredClone(s.state.progress['1'])
+    s = await action(f, s, { action: 'redraw' })
+    expect(s.state.progress['1']).toEqual(original)
+    await expect(action(f, s, { action: 'redraw' })).rejects.toThrow('原句之外')
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+  })
+  test('fabricated learner concepts are rejected even when their model IDs link to a real quote', async () => {
+    const learner = structuredClone(learnerDiagram); learner.nodes[0]!.label = 'SET NX PX A-ID'
+    const review = { version: 1, statements: [{ quote: '先发起读取请求', verdict: 'incorrect', explanation: '原句判定', model_ids: ['request'] }], clarification: null, learner_diagram: learner }
+    const f = await fixture([generated(), feedback(), feedback(4, { teaching: diagramTeaching('flow'), recall_review: review })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' }); s = await action(f, s, { action: 'answer', answer: '原回答' })
+    await expect(action(f, s, { action: 'recall', answer: '先发起读取请求' })).rejects.toThrow('原句之外')
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+  })
+  test('cancelled or stale redraws never replace the saved diagram', async () => {
+    const f = await fixture([generated(), explanation(diagramTeaching('flow')), JSON.stringify({ svg: teachingDiagrams.flow.svg }), JSON.stringify({ svg: teachingDiagrams.flow.svg })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' }); s = await action(f, s, { action: 'diagram' })
+    const controller = new AbortController(); f.ai.delay = async () => { controller.abort() }
+    await expect(f.service.act({ ...context, signal: controller.signal }, s.session_id, { action: 'redraw', revision: s.state.revision, question_id: '1' })).rejects.toMatchObject({ status: 499 })
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+    let entered!: () => void; let release!: () => void
+    const waiting = new Promise<void>(resolve => { entered = resolve }); const gate = new Promise<void>(resolve => { release = resolve })
+    f.ai.delay = () => { entered(); return gate }
+    const pending = action(f, s, { action: 'redraw' }); await waiting
+    f.setDate('2026-10-14T10:00:00Z'); s = await action(f, s, { action: 'expose' }); release()
+    await expect(pending).rejects.toMatchObject({ status: 409 })
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+  })
   test('persists all four diagram types with their reference snapshot and reuses cached diagrams without provider calls', async () => {
     for (const kind of Object.keys(teachingDiagrams) as Array<keyof typeof teachingDiagrams>) {
       const f = await fixture([generated(), explanation(diagramTeaching(kind))])
@@ -572,7 +633,7 @@ test('a learner-model object can be questioned using its actual quoted model rat
   let s = await f.service.start(context, { topic: 'java', source: 'new' })
   s = await action(f, s, { action: 'answer', answer: '原来的回答' })
   s = await action(f, s, { action: 'recall', answer: '先发起读取请求' })
-  const result = await f.service.quickAnswer(context, s.session_id, { revision: s.state.revision, question_id: '1', selection: '读取请求：用户提到的第一步', intent: 'explain', anchor: { source: 'learner', element_id: 'request', step: 1 } })
+  const result = await f.service.quickAnswer(context, s.session_id, { revision: s.state.revision, question_id: '1', selection: '读取请求：先发起读取请求', intent: 'explain', anchor: { source: 'learner', element_id: 'request', step: 1 } })
   expect(DrillQuickAnswerResponseSchema.safeParse(result).success).toBeTrue()
   const modelLine = f.ai.calls.at(-1)![0]!.content.split('\n').find(line => line.startsWith('当前图形模型（包含关系与连线端点）：'))!
   expect(JSON.parse(modelLine.slice(modelLine.indexOf('：') + 1))).toEqual(learner)

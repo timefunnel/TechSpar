@@ -91,7 +91,7 @@ bun run pack:desktop
 bun run smoke:drill-teaching --config /absolute/path/provider.json --output /tmp/teaching-report.json
 ```
 
-配置使用现有 `{ "llm": { ... } }` 结构。验收使用临时数据库与合成资料，覆盖四类图解、连续追问、复述模型纠错、刷新与掌握度隔离；完成后清理临时数据库，报告仅保存模型输出和验收结果，不包含凭据。单次最多 18 次请求，每次输出预算最多 16384 token（包含模型计入输出预算的思考内容）、180 秒；可用 `--case sequence|flow|state|structure|workflow` 定向复测。
+配置使用现有 `{ "llm": { ... } }` 结构。验收使用临时数据库与合成资料，覆盖四类图解、连续追问、复述原句提取、显式重绘、刷新与掌握度隔离；完成后清理临时数据库，报告仅保存模型输出和验收结果，不包含凭据。单次最多 18 次请求，每次输出预算最多 16384 token（包含模型计入输出预算的思考内容）、180 秒；可用 `--case sequence|flow|state|structure|workflow` 定向复测。生成结果需通过共用文字布局检查，报告中的最终用户图与修正图还应在真实浏览器中验收明暗主题、移动端及完整画面的文字重叠和边界，不能只以 JSON 校验通过作为显示验收。
 
 使用 dsh 等原生认证通道时可将 `--config` 替换为 `--bridge /absolute/path/completion.mjs`。桥接程序由 Node 执行，从 stdin 读取 `{messages, options}`，向 stdout 返回 `{text, model}` JSON；必须保留真实模型标识、遵守输出限制、禁用工具并在 SIGTERM 时取消调用，诊断信息写 stderr。测试入口不会复制或转换原生账号令牌，也不会自动换通道。
 

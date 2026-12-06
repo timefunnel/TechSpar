@@ -91,7 +91,7 @@ const fail = (error: unknown) => {
   console.error('MODEL_SMOKE_FAILED', failure)
   process.exitCode = 1
 }
-const act = async (session: DrillSessionView, action: 'diagram' | 'answer' | 'recall' | 'explain', answer?: string) => {
+const act = async (session: DrillSessionView, action: 'diagram' | 'redraw' | 'answer' | 'recall' | 'explain', answer?: string) => {
   const result = await service.act(context, session.session_id, { revision: session.state.revision, question_id: 'q', action, ...(answer ? { answer } : {}) })
   DrillSessionSchema.parse(result)
   assert.deepEqual(await service.session(context, result.session_id), result, '刷新后记录必须一致')
@@ -159,6 +159,19 @@ try {
     assert.deepEqual(await profile.get(context), before, '追问和复述不得增加独立掌握证据')
     report.sessions.workflow = session
     pass('真实模型引用原句纠错、模型对照、原评分与掌握度保持不变')
+    stage = 'explicit-redraw'
+    const originalRecall = structuredClone(session.state.progress.q!.recall!)
+    const diagram = originalRecall.feedback.teaching!
+    session = await act(session, 'redraw')
+    const redrawn = session.state.progress.q!.recall!
+    assert.equal(redrawn.feedback.score, originalRecall.feedback.score)
+    assert.deepEqual(redrawn.feedback.recall_review!.statements.map(({ model_ids: _ids, ...statement }) => statement), review.statements.map(({ model_ids: _ids, ...statement }) => statement))
+    assert(diagram.mode === 'diagram' && redrawn.feedback.teaching!.mode === 'diagram')
+    if (diagram.mode === 'diagram' && redrawn.feedback.teaching!.mode === 'diagram') assert.deepEqual({ ...redrawn.feedback.teaching!.diagram, svg: '' }, { ...diagram.diagram, svg: '' }, '重绘不得修改修正模型的关系或文案')
+    assert.deepEqual(session.state.progress.q!.attempt, originalAttempt)
+    assert.deepEqual(await profile.get(context), before)
+    report.sessions.workflow = session
+    pass('真实模型显式重绘、原句提取与原评分隔离')
   }
 } catch (error) {
   fail(error)

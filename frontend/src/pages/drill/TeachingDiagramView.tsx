@@ -1,12 +1,11 @@
 import { createElement, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Layers, MessageCircleQuestion } from 'lucide-react';
-import { TeachingDiagramSchema, parseTeachingSvg, teachingSvgStep, type TeachingDiagram, type TeachingSvgNode } from '@techspar/contracts';
+import { TeachingDiagramSchema, prepareTeachingSvg, wrapTeachingText, teachingSvgStep, type TeachingDiagram, type TeachingSvgNode } from '@techspar/contracts';
 import { Button } from '@/components/ui/button';
-import { fitTeachingLabels, wrapTeachingText } from './teaching-svg-text';
 import './teaching.css';
 
 type ModelMarks = Record<string, 'correct' | 'incorrect' | 'unclear' | 'added'>;
-type Props = { diagram: TeachingDiagram; onAsk?: (selection: string, elementId?: string, step?: number) => void; marks?: ModelMarks; pending?: boolean };
+type Props = { diagram: TeachingDiagram; onAsk?: (selection: string, elementId?: string, step?: number) => void; onRedraw?: () => void; marks?: ModelMarks; pending?: boolean };
 const kindLabels = { sequence: '时序', flow: '流程', state: '状态', structure: '结构' };
 const markLabels = { correct: '说对了', incorrect: '需要纠正', unclear: '待澄清', added: '补充' };
 const reactAttributes: Record<string, string> = { 'stroke-width': 'strokeWidth', 'stroke-dasharray': 'strokeDasharray', 'stroke-dashoffset': 'strokeDashoffset', 'stroke-linecap': 'strokeLinecap', 'stroke-linejoin': 'strokeLinejoin', 'marker-end': 'markerEnd', 'marker-start': 'markerStart', 'font-family': 'fontFamily', 'font-size': 'fontSize', 'font-weight': 'fontWeight', 'text-anchor': 'textAnchor' };
@@ -15,18 +14,23 @@ export function TeachingDiagramView(props: Props) {
   const parsed = useMemo(() => {
     const result = TeachingDiagramSchema.safeParse(props.diagram);
     if (!result.success) return { error: result.error.issues.map(issue => issue.message).join('；') };
-    try { const picture = parseTeachingSvg(props.diagram.svg); fitTeachingLabels(picture, props.diagram); return { picture }; }
+    try { return { picture: prepareTeachingSvg(props.diagram) }; }
     catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }, [props.diagram]);
-  if (parsed.error) return <p role="alert" className="py-4 text-destructive">图解无法显示：{parsed.error}。请重新生成图解。</p>;
+  if (parsed.error) return <DiagramError message={parsed.error} onRedraw={props.onRedraw} pending={props.pending} />;
   return <TeachingDiagramPlayer key={props.diagram.svg} {...props} picture={parsed.picture!} />;
 }
 
-function TeachingDiagramPlayer({ diagram, onAsk, marks = {}, pending = false, picture }: Props & { picture: TeachingSvgNode }) {
+function DiagramError({ message, onRedraw, pending }: { message: string; onRedraw?: () => void; pending?: boolean }) {
+  return <div role="alert" className="space-y-3 py-4"><p className="text-destructive">图解无法显示：{message}。</p>{onRedraw && <Button type="button" variant="outline" disabled={pending} onClick={onRedraw}>重新生成图解</Button>}</div>;
+}
+
+function TeachingDiagramPlayer({ diagram, onAsk, onRedraw, marks = {}, pending = false, picture }: Props & { picture: TeachingSvgNode }) {
   const [step, setStep] = useState(1);
   const [whole, setWhole] = useState(false);
   const [revealed, setRevealed] = useState<number[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [layoutError, setLayoutError] = useState('');
   const stage = useRef<HTMLDivElement>(null);
   const navigated = useRef(false);
   const prefix = 'teaching-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
@@ -43,6 +47,20 @@ function TeachingDiagramPlayer({ diagram, onAsk, marks = {}, pending = false, pi
   useLayoutEffect(() => {
     const svg = stage.current?.querySelector('svg');
     if (svg) {
+      // Browser geometry also covers paths, markers and the actual font metrics.
+      // It supplements the shared, deterministic checks used before saving.
+      if (typeof svg.getBBox === 'function') {
+        try {
+          const [, , canvasWidth, canvasHeight] = picture.attributes.viewBox!.split(/[\s,]+/).map(Number);
+          const drawn = svg.getBBox();
+          if (drawn.x < -1 || drawn.y < -1 || drawn.x+drawn.width > canvasWidth!+1 || drawn.y+drawn.height > canvasHeight!+1) throw new Error('图形超出画布，请重新安排位置');
+          const texts = [...svg.querySelectorAll('text')].map(node => ({ text: node.textContent, box: node.getBoundingClientRect() }));
+          for (let i = 0; i < texts.length; i++) for (let j = i+1; j < texts.length; j++) {
+            const a = texts[i]!; const b = texts[j]!;
+            if (Math.min(a.box.right, b.box.right)-Math.max(a.box.left, b.box.left) > 2 && Math.min(a.box.bottom, b.box.bottom)-Math.max(a.box.top, b.box.top) > 2) throw new Error('“'+a.text+'”与“'+b.text+'”重叠');
+          }
+        } catch (error) { setLayoutError(error instanceof Error ? error.message : String(error)); return; }
+      }
       const bounds = svg.getBoundingClientRect();
       const [, , width, height] = picture.attributes.viewBox!.split(/[\s,]+/).map(Number);
       if (bounds.width > 0) {
@@ -56,6 +74,8 @@ function TeachingDiagramPlayer({ diagram, onAsk, marks = {}, pending = false, pi
     const rect = target?.getBoundingClientRect();
     if (rect && (whole || rect.top < 0 || rect.bottom > window.innerHeight)) target?.scrollIntoView({ block: whole ? 'start' : 'nearest' });
   }, [step, whole, shownStep, picture, revealed.length]);
+
+  if (layoutError) return <DiagramError message={layoutError} onRedraw={onRedraw} pending={pending} />;
 
   const render = (node: TeachingSvgNode, key: string): React.ReactNode => {
     const attrs = node.attributes;

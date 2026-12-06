@@ -59,7 +59,7 @@ export type DrillState = {
 export type DrillQuickAnswerIntent = 'explain' | 'compare' | 'current' | 'interview' | 'custom'
 export type DrillQuickAnswerInput = { revision: number; question_id: string; selection: string; intent: DrillQuickAnswerIntent; question?: string; thread_id?: string; request_id?: string; anchor?: DrillQuickAnchor }
 export type DrillQuickAnswerResult = { selection: string; intent: DrillQuickAnswerIntent; answer: string; thread_id: string; session: DrillSessionView }
-export type DrillActionInput = { revision: number; question_id: string; action: 'hint' | 'explain' | 'diagram' | 'expose' | 'answer' | 'recall' | 'variant'; answer?: string; reason?: DrillAttempt['reason'] }
+export type DrillActionInput = { revision: number; question_id: string; action: 'hint' | 'explain' | 'diagram' | 'redraw' | 'expose' | 'answer' | 'recall' | 'variant'; answer?: string; reason?: DrillAttempt['reason'] }
 export type DrillSessionView = { session_id: string; topic: string; status: 'ongoing' | 'reviewed'; today: string; state: DrillState }
 export type DrillReviewItem = {
   axis?: 'performance'

@@ -448,3 +448,27 @@ test('long node labels fit the existing shape without moving its geometry', asyn
   await act(async () => root!.render(<TeachingDiagramView diagram={invalid}/>));
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('文字区域过小');
 });
+
+test('a persisted bad diagram offers an explicit redraw action instead of serving the same cache', async () => {
+  const s = sample(); const diagram = structuredClone(learnerDiagram);
+  diagram.svg = diagram.svg.replace('height="70"', 'height="10"').replace('y="82"', 'y="45"');
+  s.state.progress['1']!.exposure_at = '2026-10-13T00:00:00Z';
+  s.state.progress['1']!.explanation = { short_answer: '核心答法', detailed_answer: '详细讲解', teaching: { version: 1, mode: 'diagram', terms: [], assumptions: [], diagram } };
+  const calls: DrillAction[] = [];
+  await mount(s, async input => { calls.push(input); return false; });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('文字区域过小');
+  await click('重新生成图解');
+  expect(calls[0]).toMatchObject({ action: 'redraw', revision: 0, question_id: '1' });
+});
+
+test('a saved learner model with invented words is withheld and can be explicitly regenerated', async () => {
+  const s = sample(); const learner = structuredClone(learnerDiagram); learner.nodes[0]!.label = 'SET NX PX A-ID';
+  s.state.progress['1']!.attempt = { id: 'attempt', answer: '原回答', at: '2026-10-13T00:00:00Z', reason: null, assistance: 'independent', outcome: 'needs_review', feedback };
+  s.state.progress['1']!.recall = { ...s.state.progress['1']!.attempt!, id: 'recall', answer: '先发起读取请求', feedback: { ...feedback, teaching: { version: 1, mode: 'diagram', terms: [], assumptions: [], diagram: teachingDiagrams.flow }, recall_review: { version: 1, statements: [{ quote: '先发起读取请求', verdict: 'incorrect', explanation: '原句判定', model_ids: ['request'] }], clarification: null, learner_diagram: learner } } };
+  const calls: DrillAction[] = [];
+  await mount(s, async input => { calls.push(input); return false; });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('原句之外');
+  expect(document.querySelector('[data-label="request"]')).toBeNull();
+  await click('重新生成图解');
+  expect(calls[0]?.action).toBe('redraw');
+});

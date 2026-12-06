@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DrillTeachingSchema, TeachingDiagramSchema, DrillRecallReviewSchema, parseTeachingSvg } from '@techspar/contracts'
+import { DrillTeachingSchema, TeachingDiagramSchema, DrillRecallReviewSchema, parseTeachingSvg, prepareTeachingSvg, assertLearnerDiagramEvidence } from '@techspar/contracts'
 import { teachingDiagrams, learnerDiagram } from './fixtures/teaching-diagrams.ts'
 
 describe('semantic teaching contracts', () => {
@@ -66,5 +66,27 @@ describe('semantic teaching contracts', () => {
     const narration = sample.svg.match(/<text data-say="1"[^>]*\/>/)![0]
     const trapped = sample.svg.replace(narration, '').replace('<g data-element="database">', '<g data-element="database">' + narration)
     expect(TeachingDiagramSchema.safeParse({ ...sample, svg: trapped }).success).toBeFalse()
+  })
+  test('checks fitted text, narration collisions and transformed shape bounds with the same layout as the renderer', () => {
+    for (const diagram of Object.values(teachingDiagrams)) expect(() => prepareTeachingSvg(diagram)).not.toThrow()
+    const tiny = structuredClone(learnerDiagram)
+    tiny.svg = tiny.svg.replace('height="70"', 'height="10"').replace('y="82"', 'y="45"')
+    expect(() => prepareTeachingSvg(tiny)).toThrow('文字区域过小')
+    const overlap = structuredClone(teachingDiagrams.flow)
+    overlap.svg = overlap.svg.replace('data-say="2" x="370" y="300"', 'data-say="2" x="370" y="60"')
+    expect(() => prepareTeachingSvg(overlap)).toThrow('重叠')
+    const clipped = structuredClone(learnerDiagram)
+    clipped.svg = clipped.svg.replace('data-element="request"', 'data-element="request" transform="translate(500,0)"')
+    expect(() => prepareTeachingSvg(clipped)).toThrow('超出图解画布')
+  })
+  test('requires every learner label and narration to be an extract from its linked quote, including older saved models', () => {
+    const review = DrillRecallReviewSchema.parse({ version: 1, statements: [{ quote: '先发起读取请求', verdict: 'correct', explanation: '这一点正确', model_ids: ['request'] }], clarification: null, learner_diagram: learnerDiagram })
+    expect(() => assertLearnerDiagramEvidence(review)).not.toThrow()
+    const fabricated = structuredClone(review)
+    fabricated.learner_diagram!.nodes[0]!.description = '使用 SET NX PX A-ID'
+    expect(() => assertLearnerDiagramEvidence(fabricated)).toThrow('原句之外')
+    const narration = structuredClone(review)
+    narration.learner_diagram!.steps[0]!.explanation = '接着访问数据库'
+    expect(() => assertLearnerDiagramEvidence(narration)).toThrow('原句之外')
   })
 })

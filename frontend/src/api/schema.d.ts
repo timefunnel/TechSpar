@@ -4634,7 +4634,7 @@ export interface paths {
                         revision: number;
                         question_id: string;
                         /** @enum {string} */
-                        action: "hint" | "explain" | "diagram" | "expose" | "answer" | "recall" | "variant";
+                        action: "hint" | "explain" | "diagram" | "redraw" | "expose" | "answer" | "recall" | "variant";
                         answer?: string;
                         /** @enum {string|null} */
                         reason?: "forgot" | "unclear" | "expression" | null;

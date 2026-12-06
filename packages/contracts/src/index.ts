@@ -224,6 +224,8 @@ export const CopilotClientMessageSchema = z.discriminatedUnion('type', [
 
 export * from './events.ts'
 export * from './teaching-svg.ts'
+export * from './teaching-layout.ts'
+export * from './learner-evidence.ts'
 
 export type LoginRequest = z.infer<typeof LoginRequestSchema>
 export type RegisterRequest = z.infer<typeof RegisterRequestSchema>

@@ -51,7 +51,7 @@ export const DrillStartSchema = z.strictObject({
 })
 export const DrillActionSchema = z.strictObject({
   revision: z.number().int().nonnegative(), question_id: z.string().min(1).max(200),
-  action: z.enum(['hint', 'explain', 'diagram', 'expose', 'answer', 'recall', 'variant']),
+  action: z.enum(['hint', 'explain', 'diagram', 'redraw', 'expose', 'answer', 'recall', 'variant']),
   answer: z.string().trim().min(1).max(12000).optional(), reason: z.enum(['forgot', 'unclear', 'expression']).nullable().optional(),
 }).refine(input => !['answer', 'recall'].includes(input.action) || !!input.answer || !!input.reason, { message: '请回答或选择不会的原因' })
 export const DrillQuickAnswerIntentSchema = z.enum(['explain', 'compare', 'current', 'interview', 'custom'])

@@ -118,8 +118,8 @@ export const teachingDiagrams: Record<TeachingDiagram['kind'], TeachingDiagram> 
 ) as Record<TeachingDiagram['kind'], TeachingDiagram>
 
 export const learnerDiagram: TeachingDiagram = {
-  kind: 'flow', title: '你讲的模型',
-  nodes: [{ id: 'request', label: '读取请求', description: '用户提到的第一步', step: 1 }], edges: [],
-  steps: [{ title: '开始读取', explanation: '只说到了读取请求。', focus: ['request'] }],
+  kind: 'flow', title: '我的理解',
+  nodes: [{ id: 'request', label: '读取请求', description: '先发起读取请求', step: 1 }], edges: [],
+  steps: [{ title: '先发起读取请求', explanation: '先发起读取请求', focus: ['request'] }],
   svg: svg(170, element('request', box(30, 40, 220, 70), 140, 82, 200) + say(1, 300, 65, 260)),
 }
