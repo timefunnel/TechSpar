@@ -1,0 +1,119 @@
+{
+  "kind": "sequence",
+  "title": "Redis锁到期后释放必须核对唯一标识",
+  "svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 840'><defs><marker id='arrowT' markerWidth='10' markerHeight='10' refX='8' refY='3' orient='auto'><path d='M0,0 L8,3 L0,6' fill='var(--teaching-ink)'/></marker></defs><g data-element='a'><rect x='30' y='30' width='120' height='56' rx='8' fill='var(--teaching-surface)' stroke='var(--teaching-line)'/><text data-label='a' x='90' y='63' data-width='108' font-size='15' text-anchor='middle'/></g><g data-element='r'><rect x='240' y='30' width='140' height='56' rx='8' fill='var(--teaching-surface)' stroke='var(--teaching-line)'/><text data-label='r' x='310' y='63' data-width='128' font-size='15' text-anchor='middle'/></g><g data-element='b'><rect x='450' y='30' width='120' height='56' rx='8' fill='var(--teaching-surface)' stroke='var(--teaching-line)'/><text data-label='b' x='510' y='63' data-width='108' font-size='15' text-anchor='middle'/></g><g data-element='e1'><path d='M150,120 L232,120' fill='none' stroke='var(--teaching-ink)' stroke-width='2' marker-end='url(#arrowT)'/><text data-label='e1' x='195' y='112' data-width='180' font-size='14' text-anchor='middle'/></g><g data-element='e2'><path d='M310,140 C390,120 390,180 318,165' fill='none' stroke='var(--teaching-ink)' stroke-width='2' marker-end='url(#arrowT)'/><text data-label='e2' x='470' y='150' data-width='150' font-size='14' text-anchor='middle'/></g><g data-element='e3'><path d='M450,210 L388,210' fill='none' stroke='var(--teaching-ink)' stroke-width='2' marker-end='url(#arrowT)'/><text data-label='e3' x='415' y='202' data-width='190' font-size='14' text-anchor='middle'/></g><g data-element='e4'><path d='M150,260 L232,260' fill='none' stroke='var(--teaching-error)' stroke-width='2' marker-end='url(#arrowT)'/><text data-label='e4' x='195' y='252' data-width='200' font-size='14' text-anchor='middle'/></g><g data-element='e5'><path d='M150,310 L232,310' fill='none' stroke='var(--teaching-accent)' stroke-width='2' marker-end='url(#arrowT)'/><text data-label='e5' x='195' y='302' data-width='220' font-size='14' text-anchor='middle'/></g><g data-element='e6'><path d='M232,360 L158,360' fill='none' stroke='var(--teaching-accent)' stroke-width='2' marker-end='url(#arrowT)'/><text data-label='e6' x='195' y='352' data-width='220' font-size='14' text-anchor='middle'/></g><text data-say='1' x='30' y='420' data-width='540' font-size='16'/><text data-say='2' x='30' y='480' data-width='540' font-size='16'/><text data-say='3' x='30' y='540' data-width='540' font-size='16'/><text data-say='4' x='30' y='600' data-width='540' font-size='16'/><text data-say='5' x='30' y='660' data-width='540' font-size='16'/><text data-say='6' x='30' y='720' data-width='540' font-size='16'/></svg>",
+  "nodes": [
+    {
+      "id": "a",
+      "label": "旧持有者 A",
+      "description": "旧持有者，可能因执行过慢导致租约到期后仍在执行业务。",
+      "step": 1
+    },
+    {
+      "id": "r",
+      "label": "Redis单实例",
+      "description": "单实例Redis，保存锁key与唯一持有者标识。",
+      "step": 1
+    },
+    {
+      "id": "b",
+      "label": "新持有者 B",
+      "description": "新持有者，在A租约到期后可用NX获得锁。",
+      "step": 1
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "a",
+      "to": "r",
+      "label": "SET key A-ID NX PX",
+      "step": 1
+    },
+    {
+      "id": "e2",
+      "from": "r",
+      "to": "r",
+      "label": "租约到期，key被删除",
+      "step": 2
+    },
+    {
+      "id": "e3",
+      "from": "b",
+      "to": "r",
+      "label": "SET key B-ID NX PX 成功",
+      "step": 3
+    },
+    {
+      "id": "e4",
+      "from": "a",
+      "to": "r",
+      "label": "错误：直接DEL key",
+      "step": 4
+    },
+    {
+      "id": "e5",
+      "from": "a",
+      "to": "r",
+      "label": "正确：Lua比较值=A才DEL",
+      "step": 5
+    },
+    {
+      "id": "e6",
+      "from": "r",
+      "to": "a",
+      "label": "返回不匹配，不删除",
+      "step": 6
+    }
+  ],
+  "steps": [
+    {
+      "title": "A原子加锁",
+      "explanation": "A用SET key A-ID NX PX写入唯一值，获得带租约的锁。",
+      "focus": [
+        "a",
+        "e1"
+      ]
+    },
+    {
+      "title": "租约到期",
+      "explanation": "A执行过慢，租约到期，Redis自动删除该key。",
+      "focus": [
+        "r",
+        "e2"
+      ]
+    },
+    {
+      "title": "B获得新锁",
+      "explanation": "B用NX成功写入自己的唯一值B-ID，获得新锁。",
+      "focus": [
+        "b",
+        "e3"
+      ]
+    },
+    {
+      "title": "直接DEL的风险",
+      "explanation": "若A结束后直接DEL key，会误删B持有的锁。",
+      "focus": [
+        "a",
+        "e4"
+      ]
+    },
+    {
+      "title": "正确比较释放",
+      "explanation": "正确做法：Lua原子比较值仍为A-ID，匹配才DEL。",
+      "focus": [
+        "a",
+        "e5"
+      ]
+    },
+    {
+      "title": "值不匹配不删",
+      "explanation": "Redis发现当前值为B-ID，脚本不删除，B的锁保留。",
+      "focus": [
+        "r",
+        "e6"
+      ]
+    }
+  ]
+}

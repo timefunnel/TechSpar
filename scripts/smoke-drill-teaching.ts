@@ -11,7 +11,9 @@ import { OpenAiChatDriverFactory } from '@techspar/providers'
 
 // Opt-in, paid integration test. Never runs as part of CI. The config is an
 // existing provider.json containing { llm: ... }; no production data is loaded.
-const args = parseArgs({ options: { config: { type: 'string' }, bridge: { type: 'string' }, output: { type: 'string' }, case: { type: 'string', default: 'all' } } }).values
+const args = parseArgs({ options: { config: { type: 'string' }, bridge: { type: 'string' }, output: { type: 'string' }, case: { type: 'string', default: 'all' }, retries: { type: 'string', default: '0' } } }).values
+const retries = Number(args.retries)
+if (![0, 1].includes(retries)) throw new Error('--retries 只接受 0 或 1；重试仍计入 18 次请求上限')
 if ((!args.config === !args.bridge) || !args.output) throw new Error('用法：bun run smoke:drill-teaching (--config <私有provider.json> | --bridge <本机Node模型桥接.mjs>) --output <临时报告.json> [--case all|sequence|flow|state|structure|workflow]')
 const config = args.config ? LlmSettingsSchema.parse(JSON.parse(await readFile(resolve(args.config), 'utf8')).llm) : undefined
 if (config && (!config.api_base || !config.api_key || !config.model || config.use_platform)) throw new Error('测试配置必须显式填写 api_base、api_key、model，并使用自己的测试凭据')
@@ -40,7 +42,7 @@ const root = await mkdtemp(join(tmpdir(), 'techspar-model-smoke-'))
 const sessions = new BunInterviewSessionRepository(join(root, 'test.db'))
 sessions.initialize()
 const context: RequestContext = { userId: 'model-smoke', requestId: 'real-model-smoke', signal: new AbortController().signal }
-const report: { model: string; provider?: string; transport: string; started_at: string; passed: string[]; calls: Array<Record<string, unknown>>; sessions: Record<string, DrillSessionView>; error?: string; finished_at?: string } = { model: config?.model ?? 'native-bridge', transport: config ? 'openai-compatible' : 'native-bridge', started_at: new Date().toISOString(), passed: [], calls: [], sessions: {} }
+const report: { model: string; provider?: string; transport: string; started_at: string; passed: string[]; calls: Array<Record<string, unknown>>; attempt_failures: Array<{ stage: string; attempt: number; error: string }>; sessions: Record<string, DrillSessionView>; error?: string; finished_at?: string } = { model: config?.model ?? 'native-bridge', transport: config ? 'openai-compatible' : 'native-bridge', started_at: new Date().toISOString(), passed: [], calls: [], attempt_failures: [], sessions: {} }
 let stage = 'initialization'; let requests = 0
 const countedFetch: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
   if (++requests > 18) throw new Error('达到本次验收的 18 次网络请求上限')
@@ -84,6 +86,20 @@ const knowledgeStore: ProfileDependencies['knowledgeStore'] = {
 }
 const service = new DrillLearningService({ sessions, profile, ai, ids: { next: () => crypto.randomUUID() }, knowledge: { async context() { return reference } }, knowledgeStore })
 const pass = (name: string) => { report.passed.push(name); console.log('PASS', name) }
+// Explicitly opt-in to simulating the user's retry after a visible failure.
+// Never repair a response, replace the channel, or erase the failed attempt.
+async function perform<T>(operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await operation() }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      report.attempt_failures.push({ stage, attempt: attempt+1, error: config ? message.replaceAll(config.api_key, '[REDACTED]') : message })
+      await writeFile(resolve(args.output!), JSON.stringify(report, null, 2), { mode: 0o600 })
+      if (attempt >= retries) throw error
+      console.error('MODEL_EXPLICIT_RETRY', stage, 'after=' + message)
+    }
+  }
+}
 const fail = (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error)
   const failure = stage + '：' + (config ? message.replaceAll(config.api_key, '[REDACTED]') : message)
@@ -92,7 +108,10 @@ const fail = (error: unknown) => {
   process.exitCode = 1
 }
 const act = async (session: DrillSessionView, action: 'diagram' | 'redraw' | 'answer' | 'recall' | 'explain', answer?: string) => {
-  const result = await service.act(context, session.session_id, { revision: session.state.revision, question_id: 'q', action, ...(answer ? { answer } : {}) })
+  const result = await perform(async () => {
+    try { return await service.act(context, session.session_id, { revision: session.state.revision, question_id: 'q', action, ...(answer ? { answer } : {}) }) }
+    catch (error) { assert.deepEqual((await service.session(context, session.session_id)).state, session.state, '失败不得修改原记录'); throw error }
+  })
   DrillSessionSchema.parse(result)
   assert.deepEqual(await service.session(context, result.session_id), result, '刷新后记录必须一致')
   return result
@@ -125,7 +144,7 @@ try {
     assert(report.sessions.sequence, '连续学习验收需要已通过的时序图解')
     reference = cases.sequence.reference
     stage = 'generate-questions'
-    const generated = await service.start(context, { topic: 'java', source: 'new' })
+    const generated = await perform(() => service.start(context, { topic: 'java', source: 'new' }))
     DrillSessionSchema.parse(generated)
     assert.deepEqual(generated.state.questions.map(question => question.kind), ['judgment', 'choice', 'code', 'scenario'])
     pass('真实模型生成四类训练题')
@@ -141,10 +160,10 @@ try {
     const selection = element.label + '：' + element.description
     const anchor = { source: 'explanation' as const, element_id: element.id, step: element.step }
     stage = 'follow-up-first'
-    const first = await service.quickAnswer(context, session.session_id, { revision: session.state.revision, question_id: 'q', selection, intent: 'explain', anchor, request_id: crypto.randomUUID() })
+    const first = await perform(() => service.quickAnswer(context, session.session_id, { revision: session.state.revision, question_id: 'q', selection, intent: 'explain', anchor, request_id: crypto.randomUUID() }))
     DrillQuickAnswerResponseSchema.parse(first)
     stage = 'follow-up-continuation'
-    const second = await service.quickAnswer(context, session.session_id, { revision: first.session.state.revision, question_id: 'q', selection, intent: 'custom', question: '结合刚才的解释，为什么核对 value 和删除锁必须是原子操作？', thread_id: first.thread_id, anchor, request_id: crypto.randomUUID() })
+    const second = await perform(() => service.quickAnswer(context, session.session_id, { revision: first.session.state.revision, question_id: 'q', selection, intent: 'custom', question: '结合刚才的解释，为什么核对 value 和删除锁必须是原子操作？', thread_id: first.thread_id, anchor, request_id: crypto.randomUUID() }))
     DrillQuickAnswerResponseSchema.parse(second)
     assert.equal(second.session.state.progress.q!.quick_threads![0]!.turns.length, 2)
     session = second.session

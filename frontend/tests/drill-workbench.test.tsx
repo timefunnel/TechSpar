@@ -328,6 +328,17 @@ test('all four diagrams render and steps reveal changes without exposing predict
   }
 });
 
+test('floating messages in a saved diagram show an error and offer redraw', async () => {
+  const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const diagram = { ...teachingDiagrams.sequence, svg: teachingDiagrams.sequence.svg.replace('M60 170H180', 'M110 170H130') };
+  let redrawn = 0;
+  await act(async () => root!.render(<TeachingDiagramView diagram={diagram} onRedraw={() => redrawn++} />));
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('没有连接到参与者');
+  expect(document.querySelector('svg')).toBeNull();
+  await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent === '重新生成图解')!.click());
+  expect(redrawn).toBe(1);
+});
+
 test('diagram objects open a follow-up bound to the exact source, object and current step', async () => {
   const s = sample();
   s.state.progress['1']!.exposure_at = '2026-10-13T10:00:00Z';

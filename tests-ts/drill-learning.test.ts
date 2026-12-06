@@ -440,6 +440,16 @@ const diagramTeaching = (kind: keyof typeof teachingDiagrams = 'sequence') => ({
 const explanation = (teaching: unknown = diagramTeaching()) => JSON.stringify({ short_answer: '先核对持有者标识，再决定是否释放锁。', detailed_answer: '讲解只依据本次资料快照。', teaching })
 
 describe('diagram learning and persistent, grounded follow-up', () => {
+  test('floating connectors are rejected on generation and redraw without replacing saved content', async () => {
+    const bad = { ...teachingDiagrams.flow, svg: teachingDiagrams.flow.svg.replace('M140 84V170', 'M140 95V155') }
+    const f = await fixture([generated(), explanation({ ...diagramTeaching('flow'), diagram: bad }), explanation(diagramTeaching('flow')), JSON.stringify({ svg: bad.svg })])
+    let s = await f.service.start(context, { topic: 'java', source: 'new' })
+    await expect(action(f, s, { action: 'diagram' })).rejects.toThrow('起终点未接到')
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+    s = await action(f, s, { action: 'diagram' })
+    await expect(action(f, s, { action: 'redraw' })).rejects.toThrow('起终点未接到')
+    expect((await f.service.session(context, s.session_id)).state).toEqual(s.state)
+  })
   test('unrenderable generated diagrams are rejected before saving and an explicit retry calls the model again', async () => {
     const tiny = structuredClone(learnerDiagram)
     tiny.svg = tiny.svg.replace('height="70"', 'height="10"').replace('y="82"', 'y="45"')

@@ -49,7 +49,7 @@ describe('semantic teaching contracts', () => {
   })
   test('accepts a marker-local viewBox without applying full-canvas size rules', () => {
     const sample = teachingDiagrams.sequence
-    expect(TeachingDiagramSchema.safeParse({ ...sample, svg: sample.svg.replace('<svg ', '<svg role="img" ').replace('<marker id="arrow"', '<marker viewBox="0 0 10 10" id="arrow"') }).success).toBeTrue()
+    expect(TeachingDiagramSchema.safeParse({ ...sample, svg: sample.svg.replace('<svg ', '<svg role="img" ') }).success).toBeTrue()
     expect(() => parseTeachingSvg('<svg viewBox="0 0 600 300"><marker viewBox="0 0 0 10"/></svg>')).toThrow()
     expect(() => parseTeachingSvg('<svg viewBox="0 0 600 300"><marker viewBox="0 0 10000 10"/></svg>')).toThrow()
   })

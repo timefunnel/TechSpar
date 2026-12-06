@@ -77,18 +77,18 @@ const models: Record<TeachingDiagram['kind'], Omit<TeachingDiagram, 'svg'>> = {
 // uses a different spatial arrangement to exercise model-designed pictures.
 const box = (x: number, y: number, width: number, height: number, radius = 10) => `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${radius}" fill="var(--teaching-surface)" stroke="var(--teaching-line)"/>`
 const path = (d: string) => `<path d="${d}" fill="none" stroke="var(--teaching-ink)" stroke-width="1.5" marker-end="url(#arrow)"/>`
-const element = (id: string, geometry: string, x: number, y: number, width: number) => `<g data-element="${id}">${geometry}<text data-label="${id}" x="${x}" y="${y}" data-width="${width}" font-size="15" text-anchor="middle"/></g>`
+const nodeIds = new Set(Object.values(models).flatMap(model => model.nodes.map(node => node.id)));
+const element = (id: string, geometry: string, x: number, y: number, width: number) => `<g data-element="${id}">${geometry.replace(/<(rect|polygon|circle|ellipse|path|polyline)/, `<$1 ${nodeIds.has(id) ? 'data-body' : 'data-connector'}="${id}"`)}<text data-label="${id}" x="${x}" y="${y}" data-width="${width}" font-size="15" text-anchor="middle"/></g>`
 const say = (step: number, x: number, y: number, width = 220) => `<text data-say="${step}" x="${x}" y="${y}" data-width="${width}" font-size="16"/>`
-const svg = (height: number, body: string) => `<svg viewBox="0 0 600 ${height}"><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8" fill="var(--teaching-ink)"/></marker></defs>${body}</svg>`
+const svg = (height: number, body: string) => `<svg viewBox="0 0 600 ${height}"><defs><marker id="arrow" viewBox="0 0 10 10" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="var(--teaching-ink)"/></marker></defs>${body}</svg>`
 
 const drawings = {
   sequence: svg(770,
-    '<g data-step="1"><path d="M60 90V740M180 90V740M300 90V740" fill="none" stroke="var(--teaching-line)" stroke-dasharray="5 5"/></g>' +
-    element('clientA', box(10, 20, 100, 60), 60, 55, 90) + element('lock', box(130, 20, 100, 60), 180, 55, 90) + element('clientB', box(250, 20, 100, 60), 300, 55, 90) +
-    element('acquireA', path('M60 170H180'), 160, 125, 300) + say(1, 370, 125, 210) +
-    element('expire', path('M180 310H220V340H180'), 175, 280, 300) + say(2, 370, 280, 210) +
-    element('acquireB', path('M300 475H180'), 175, 435, 300) + say(3, 370, 435, 210) +
-    element('releaseA', path('M60 650H180'), 175, 605, 300) + say(4, 370, 605, 210)),
+    element('clientA', '<line data-lifeline="clientA" x1="60" y1="80" x2="60" y2="740" stroke="var(--teaching-line)" stroke-dasharray="5 5"/>' + box(10, 20, 100, 60), 60, 55, 90) + element('lock', '<line data-lifeline="lock" x1="180" y1="80" x2="180" y2="740" stroke="var(--teaching-line)" stroke-dasharray="5 5"/>' + box(130, 20, 100, 60), 180, 55, 90) + element('clientB', '<line data-lifeline="clientB" x1="300" y1="80" x2="300" y2="740" stroke="var(--teaching-line)" stroke-dasharray="5 5"/>' + box(250, 20, 100, 60), 300, 55, 90) +
+    element('acquireA', path('M60 170H180'), 120, 105, 100) + say(1, 370, 125, 210) +
+    element('expire', path('M180 310H220V340H180'), 120, 270, 100) + say(2, 370, 280, 210) +
+    element('acquireB', path('M300 475H180'), 240, 405, 100) + say(3, 370, 435, 210) +
+    element('releaseA', path('M60 650H180'), 120, 580, 100) + say(4, 370, 605, 210)),
   flow: svg(680,
     element('request', box(50, 20, 180, 64), 140, 58, 160) +
     element('cache', '<polygon points="140,170 250,225 140,280 30,225" fill="var(--teaching-accent-soft)" stroke="var(--teaching-ink)"/>', 140, 230, 140) +
@@ -101,8 +101,8 @@ const drawings = {
   state: svg(680,
     element('runnable', box(60, 40, 220, 70, 30), 170, 82, 200) +
     element('blocked', box(60, 300, 220, 70, 30), 170, 342, 200) +
-    element('contend', path('M260 110V300'), 165, 180, 160) +
-    element('resume', path('M75 300V110'), 165, 250, 160) + say(1, 365, 65, 215) +
+    element('contend', path('M280 75H300V335H280'), 165, 180, 160) +
+    element('resume', path('M60 335H40V75H60'), 165, 250, 160) + say(1, 365, 65, 215) +
     element('terminated', box(60, 550, 220, 70, 30), 170, 592, 200) +
     element('finish', path('M280 75H330V585H280'), 210, 465, 200) + say(2, 365, 460, 215)),
   structure: svg(610,
@@ -110,7 +110,7 @@ const drawings = {
     element('heap', box(32, 90, 282, 245), 173, 128, 260) + say(1, 365, 60, 215) +
     element('object', box(100, 200, 146, 70), 173, 242, 125) +
     element('stack', box(48, 470, 250, 80), 173, 507, 230) +
-    element('reference', path('M173 470V435M173 360V270'), 172, 385, 280) + say(2, 365, 385, 215)),
+    element('reference', path('M173 470V270'), 75, 365, 100) + say(2, 365, 385, 215)),
 }
 
 export const teachingDiagrams: Record<TeachingDiagram['kind'], TeachingDiagram> = Object.fromEntries(

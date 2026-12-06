@@ -57,6 +57,9 @@ export function parseTeachingSvg(source: string): TeachingSvgNode {
       else if (name === 'fill' || name === 'stroke') valid = paint.test(value)
       else if (name === 'id') { valid = identifier.test(value); if (ids.has(value)) invalid('ID 重复'); ids.add(value) }
       else if (name === 'data-element' || name === 'data-label') valid = identifier.test(value) && (name === 'data-element' ? tag === 'g' : tag === 'text')
+      else if (name === 'data-body') valid = identifier.test(value) && ['rect', 'circle', 'ellipse', 'polygon'].includes(tag)
+      else if (name === 'data-lifeline') valid = identifier.test(value) && tag === 'line'
+      else if (name === 'data-connector') valid = identifier.test(value) && ['line', 'path', 'polyline'].includes(tag)
       else if (name === 'data-step') valid = /^(?:[1-7])(?:-[1-7])?$/.test(value) && (!value.includes('-') || Number(value[0]) <= Number(value[2]))
       else if (name === 'data-say') valid = tag === 'text' && /^[1-7]$/.test(value)
       else if (name === 'font-size') valid = number.test(value) && Number(value) >= 12 && Number(value) <= 32
