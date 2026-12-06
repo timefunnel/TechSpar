@@ -14,7 +14,8 @@ permissions:
 jobs:
   dmg:
     name: macOS arm64 dmg
-    runs-on: macos-14
+    # macos-latest 是 GitHub 当前提供的 arm64 镜像；旧的 macos-14 标签已不可用。
+    runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
