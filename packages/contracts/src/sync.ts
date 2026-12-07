@@ -78,7 +78,30 @@ export const SyncHttpCommandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('snapshot'), epoch: z.string().uuid(), snapshot_id: z.string().uuid().optional(), offset: z.number().int().nonnegative().optional() }),
   z.strictObject({ kind: z.literal('ack'), epoch: z.string().uuid(), cursor: SyncCounterSchema }),
 ])
-export const SyncBridgeRequestSchema = z.strictObject({ local_account_id: z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/), command: SyncHttpCommandSchema })
+export const SyncAccountIdSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/)
+export const SyncBindingIdentitySchema = z.strictObject({
+  localAccountId: SyncAccountIdSchema, cloudAccountId: SyncAccountIdSchema,
+  origin: z.string().max(2048).refine(value => { try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value && !url.username && !url.password } catch { return false } }, 'An exact HTTPS origin is required'),
+  serverInstanceId: z.string().uuid(), deviceId: z.string().uuid(), epoch: z.string().uuid(), generation: SyncCounterSchema,
+})
+export const SyncBridgeRequestSchema = z.strictObject({ identity: SyncBindingIdentitySchema, command: SyncHttpCommandSchema })
+export const SyncWorkspaceCommandSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('synchronize'), identity: SyncBindingIdentitySchema }),
+  z.strictObject({ kind: z.literal('status'), account_id: SyncAccountIdSchema }),
+  z.strictObject({ kind: z.literal('cancel_alignment'), account_id: SyncAccountIdSchema }),
+])
+export const SyncWorkspaceStatusSchema = z.strictObject({
+  phase: z.enum(['unbound', 'aligning', 'bound']), accountId: SyncAccountIdSchema,
+  edits: z.number().int().nonnegative(), conflicts: z.number().int().nonnegative(), recovery: z.number().int().nonnegative(),
+  localSequence: SyncCounterSchema, cursor: SyncCounterSchema.nullable(),
+  alignment: z.strictObject({ snapshotId: z.string().uuid(), nextOffset: z.number().int().nonnegative(), complete: z.boolean() }).nullable(),
+})
+export const SyncDesktopStatusSchema = z.strictObject({
+  phase: z.enum(['disconnected', 'authorizing', 'aligning', 'synchronizing', 'synced', 'offline', 'paused', 'conflict']),
+  identity: SyncBindingIdentitySchema.optional(), edits: z.number().int().nonnegative(), conflicts: z.number().int().nonnegative(), recovery: z.number().int().nonnegative(),
+  lastConfirmedAt: z.number().int().nonnegative().optional(), cursor: SyncCounterSchema.nullable().optional(),
+  error: z.strictObject({ code: z.string().max(200), message: z.string().max(2000) }).optional(),
+})
 export type SyncValue = z.infer<typeof SyncValueSchema>
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>
 export type SyncEntityKey = z.infer<typeof SyncEntityKeySchema>
@@ -92,3 +115,7 @@ export type SyncChange = z.infer<typeof SyncChangeSchema>
 export type SyncChangesPage = z.infer<typeof SyncChangesPageSchema>
 export type SyncSnapshotPage = z.infer<typeof SyncSnapshotPageSchema>
 export type SyncHttpCommand = z.infer<typeof SyncHttpCommandSchema>
+export type SyncBindingIdentity = z.infer<typeof SyncBindingIdentitySchema>
+export type SyncWorkspaceCommand = z.infer<typeof SyncWorkspaceCommandSchema>
+export type SyncWorkspaceStatus = z.infer<typeof SyncWorkspaceStatusSchema>
+export type SyncDesktopStatus = z.infer<typeof SyncDesktopStatusSchema>

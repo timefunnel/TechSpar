@@ -1,0 +1,130 @@
+import { afterEach, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { randomBytes } from 'node:crypto'
+import { AuthService, WebSessionService, SettingsService, SourcedProviderSettingsRepository, SyncWorkspaceService,
+  type AuthUseCases, type KnowledgeUseCases, type QuotaUseCases, type ResumeUseCases, type SettingsUseCases } from '@techspar/core'
+import { BunSyncRepository, BunTrainingPreferencesRepository, trainingPreferencesSource, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository } from '@techspar/db'
+import { AsyncSourceMutationScope, FileProviderSettingsRepository, NativeOAuthProtocol, JoseDeviceProofVerifier, AesGcmSyncSecretCodec, SidecarSyncTransport } from '@techspar/platform'
+import { NativeAuthHost } from '../../apps/desktop/src/sync/native-auth.ts'
+import { NativeHttpError, type NativeNetwork } from '../../apps/desktop/src/sync/native-oauth-client.ts'
+import type { NativeCredential, NativeCredentialStore } from '../../apps/desktop/src/sync/credential-store.ts'
+import { startProtectedSidecarBridge } from '../../apps/desktop/src/sync/sidecar-bridge.ts'
+import { SyncSidecarClient } from '../../apps/desktop/src/sync/sidecar-client.ts'
+import { createApp } from '../../apps/api/src/app.ts'
+import { sourceWriterResolver } from '../../apps/api/src/http/source-writer.ts'
+import { backupAlignmentSources } from '../../apps/api/src/boot/sync-alignment-backup.ts'
+
+const cleanup: Array<() => Promise<void>> = []
+afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
+class Credentials implements NativeCredentialStore {
+  value?: NativeCredential
+  load() { return this.value ? structuredClone(this.value) : undefined }
+  save(value: NativeCredential) { this.value = structuredClone(value) }
+  clear() { this.value = undefined }
+}
+const origin = 'https://sync.example.test'
+const passwords = { async hash(value: string) { return `synthetic:${value}` }, async verify(value: string, encoded: string) { return encoded === `synthetic:${value}` } }
+async function source(mode: 'replica' | 'server', accountId: string) {
+  const directory = await mkdtemp(join(tmpdir(), 'techspar-sync-host-')), database = new Database(join(directory, 'source.sqlite'), { create: true })
+  cleanup.push(async () => { database.close(); await rm(directory, { recursive: true }) })
+  const users = new BunUserRepository(database, `${accountId}@example.test`); users.initialize()
+  await users.create({ id: accountId, email: `${accountId}@example.test`, name: '合成账户', password: 'synthetic:password' })
+  const scope = new AsyncSourceMutationScope(id => users.authorizationVersion(id))
+  const training = new BunTrainingPreferencesRepository(database, { run: (account, keys, action) => sync.sourceTransaction(account, keys, action) })
+  let grants: BunNativeGrantRepository
+  const sync = new BunSyncRepository(database, [trainingPreferencesSource], mode === 'replica' ? { mode, authorizeSource: account => scope.permits(account) }
+    : { mode, authorizeSource: account => scope.permits(account), authorize: principal => grants.validPrincipal(principal) })
+  grants = new BunNativeGrantRepository(database, new AesGcmSyncSecretCodec(randomBytes(32).toString('base64url')), () => sync.info())
+  training.activateLegacy({ records: [], manifest: [], backupPath: '' }, () => sync.seed(accountId))
+  const save = (num_questions: number, divergence: number) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600000, guard: () => true },
+    () => training.saveTraining(accountId, { num_questions, divergence }))
+  return { directory, database, users, scope, training, sync, grants, save }
+}
+async function cloud() {
+  const f = await source('server', 'server-owner'), sessions = new WebSessionService(f.users, new BunWebSessionRepository(f.database))
+  const settings = new SettingsService(new SourcedProviderSettingsRepository(new FileProviderSettingsRepository(f.directory, 'disabled'), f.training), f.users,
+    { async invalidateUser() {}, resetEmbeddingClient() {} }, { llm: { api_base: '', api_key: '', model: '' }, embedding: { api_base: '', api_key: '', api_model: '' },
+      dailyCallLimit: 0, tokenLimit: 0, tokenWindow: 'day' }, { allowRegistration: false })
+  const app = createApp({ auth: new AuthService(f.users, passwords, sessions, { next: () => crypto.randomUUID() }, { allowRegistration: false }), registration: { allowRegistration: false },
+    tokens: sessions, browserAuthentication: { sessions, origin }, nativeAuthorization: new NativeOAuthProtocol(f.grants, new JoseDeviceProofVerifier(), origin),
+    syncServer: f.sync, sourceMutation: { scope: f.scope, writer: sourceWriterResolver({ mode: 'cookie', sessions }) }, settings,
+    knowledge: {} as KnowledgeUseCases, resume: {} as ResumeUseCases, quota: {} as QuotaUseCases })
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: app.fetch }); cleanup.push(async () => { await server.stop(true) })
+  let online = true
+  // Explicit test network maps the approved synthetic HTTPS issuer to this real local HTTP server.
+  // The production host has no such mapping or TLS bypass.
+  const network: NativeNetwork = async (input, init) => {
+    if (!online) throw new TypeError('synthetic connection refused')
+    const url = new URL(String(input)); if (url.origin !== origin) throw new Error('Test cloud origin mismatch')
+    const headers = new Headers(init?.headers); headers.set('host', new URL(origin).host)
+    return fetch(`http://127.0.0.1:${server.port}${url.pathname}${url.search}`, { ...init, headers })
+  }
+  const login = await network(`${origin}/api/auth/login`, { method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'server-owner@example.test', password: 'password' }) })
+  expect(login.status).toBe(200)
+  const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]!, csrf = (await login.json()).csrf_token
+  const browser = (path: string, method = 'GET', body?: unknown) => network(`${origin}${path}`, { method,
+    headers: { cookie, origin, 'x-csrf-token': csrf, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual' })
+  return { ...f, network, browser, online: (value: boolean) => { online = value } }
+}
+async function desktop(c: Awaited<ReturnType<typeof cloud>>, accountId: string) {
+  const f = await source('replica', accountId), credentials = new Credentials()
+  const auth = new NativeAuthHost(credentials, async url => {
+    const authorization = new URL(url), begun = await c.browser(`${authorization.pathname}${authorization.search}`)
+    expect(begun.status).toBe(302)
+    const request = new URL(begun.headers.get('location')!, origin).searchParams.get('request')!
+    const approval = await c.browser(`/api/auth/requests/${request}/approve`, 'POST'), callback = (await approval.json()).redirect_uri
+    expect(approval.status).toBe(200); expect((await fetch(callback)).status).toBe(200)
+  }, c.network)
+  const identity = await auth.connect({ origin, localAccountId: accountId, deviceName: '合成桌面' })
+  const bridge = await startProtectedSidecarBridge(auth, c.network); cleanup.push(() => bridge.stop())
+  const workspace = new SyncWorkspaceService(f.sync, input => new SidecarSyncTransport(bridge, input), async input => { backupAlignmentSources(f.database, f.directory, input) })
+  let port = 0
+  const app = createApp({ auth: {} as AuthUseCases, registration: { allowRegistration: false }, tokens: { async create() { return '' }, async decode() { return undefined } },
+    settings: {} as SettingsUseCases, quota: {} as QuotaUseCases, knowledge: {} as KnowledgeUseCases, resume: {} as ResumeUseCases,
+    privateSync: { workspace, capability: bridge.capability, expectedHost: () => `127.0.0.1:${port}` } })
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: app.fetch }); port = server.port!; cleanup.push(async () => { await server.stop(true) })
+  const client = new SyncSidecarClient(`http://127.0.0.1:${port}`, bridge.capability)
+  return { ...f, auth, identity, credentials, bridge, workspace, client, origin: `http://127.0.0.1:${port}` }
+}
+test('web settings and two native desktops synchronize through the constrained main/sidecar hosts and retain offline edits', async () => {
+  const c = await cloud(); await c.save(10, 3)
+  const d1 = await desktop(c, 'desktop-one'), d2 = await desktop(c, 'desktop-two')
+  const run = (d: typeof d1) => d.client.execute({ kind: 'synchronize', identity: d.identity })
+  expect(await run(d1)).toMatchObject({ phase: 'bound', edits: 0 }); await run(d2)
+  expect(await d1.training.loadTraining('desktop-one')).toEqual({ num_questions: 10, divergence: 3 })
+  c.online(false); await d1.save(10, 5)
+  await expect(run(d1)).rejects.toThrow('network is unavailable')
+  expect(d1.sync.pending('desktop-one')).toEqual({ edits: 1, conflicts: 0 })
+  expect(await d1.training.loadTraining('desktop-one')).toEqual({ num_questions: 10, divergence: 5 })
+  c.online(true)
+  const view = await (await c.browser('/api/settings')).json()
+  expect((await c.browser('/api/settings', 'PUT', { ...view, training: { num_questions: 15, divergence: 3 } })).status).toBe(200)
+  expect(await run(d1)).toMatchObject({ phase: 'bound', edits: 0, conflicts: 0 }); await run(d2)
+  for (const [f, account] of [[c, 'server-owner'], [d1, 'desktop-one'], [d2, 'desktop-two']] as const)
+    expect(await f.training.loadTraining(account)).toEqual({ num_questions: 15, divergence: 5 })
+  const publicStatus = JSON.stringify(await d1.client.execute({ kind: 'status', account_id: 'desktop-one' }))
+  expect(publicStatus).not.toContain(d1.credentials.value!.tokens!.refresh_token); expect(publicStatus).not.toContain(d1.credentials.value!.key.d)
+  const ack = c.database.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM sync_device_cursors').get()!
+  expect(ack.count).toBe(2)
+  await d1.save(20, 5); expect((await c.browser(`/api/auth/devices/${d1.identity.deviceId}`, 'DELETE')).status).toBe(200)
+  const failed = await run(d1).then(() => undefined, error => error)
+  expect(failed).toBeInstanceOf(NativeHttpError); expect(failed.code).toBe('device_revoked')
+  expect(d1.sync.pending('desktop-one').edits).toBe(1)
+}, 15000)
+test('the sidecar control rejects browser requests, wrong launch capabilities and untyped commands before source access', async () => {
+  const c = await cloud(), d = await desktop(c, 'desktop-one')
+  const request = (body: unknown, extra: HeadersInit = {}) => fetch(`${d.origin}/private/sync/workspace`, { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-techspar-sync-capability': d.bridge.capability, ...extra }, body: JSON.stringify(body) })
+  const command = { kind: 'status', account_id: 'desktop-one' }
+  const denied: HeadersInit[] = [{ origin: 'https://attacker.example' }, { cookie: 'stolen-browser' }, { authorization: 'Bearer synthetic' },
+    { 'x-techspar-sync-capability': randomBytes(32).toString('base64url') }, { host: 'attacker.example' }]
+  for (const headers of denied) expect((await request(command, headers)).status).toBe(401)
+  expect((await request({ kind: 'fetch', url: 'http://127.0.0.1/' })).status).toBe(422)
+  expect((await request({ ...command, headers: { authorization: 'synthetic' } })).status).toBe(422)
+  expect(d.sync.binding('desktop-one')).toBeUndefined()
+  expect((await fetch(`${d.origin}/private/sync/workspace`)).status).toBe(401)
+}, 15000)

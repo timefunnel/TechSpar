@@ -5,6 +5,7 @@ import {
   AuthService,
   WebSessionService,
   SourcedProviderSettingsRepository,
+  SyncWorkspaceService,
   ensureDefaultAccount,
   AiService,
   EmbeddingService,
@@ -48,6 +49,7 @@ import {
   JoseDeviceProofVerifier,
   AesGcmSyncSecretCodec,
   AsyncSourceMutationScope,
+  SidecarSyncTransport,
 } from '@techspar/platform'
 import { DashScopeLongAsrDriver, QwenStreamingAsrFactory, DashScopeShortAsrDriver, OpenAiChatDriverFactory, OpenAiEmbeddingDriverFactory, TavilyWebSearchDriver, TencentVoiceprintDriverFactory } from '@techspar/providers'
 import { createBunWebSocket, type BunWebSocketData } from 'hono/bun'
@@ -56,6 +58,7 @@ import { loadExtensions } from './extensions.ts'
 import { withLongRequestTimeout } from './server-options.ts'
 import { activateTrainingSource } from './boot/training-source.ts'
 import { sourceWriterResolver } from './http/source-writer.ts'
+import { backupAlignmentSources } from './boot/sync-alignment-backup.ts'
 
 const config = loadConfig()
 mkdirSync(dirname(config.dbPath), { recursive: true })
@@ -89,6 +92,10 @@ if (config.webAuthentication) nativeGrants = new BunNativeGrantRepository(databa
 const nativeAuthorization = config.webAuthentication
   ? new NativeOAuthProtocol(nativeGrants!, new JoseDeviceProofVerifier(), config.webAuthentication.origin) : undefined
 await activateTrainingSource({ dataDir: config.dataDir, repository: trainingPreferences, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
+const desktop = process.env.TECHSPAR_DESKTOP_MODE === '1'
+const workspace = desktop ? new SyncWorkspaceService(syncHost, identity => new SidecarSyncTransport({
+  origin: process.env.TECHSPAR_SYNC_HOST_ORIGIN ?? '', capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '',
+}, identity), async identity => { backupAlignmentSources(database, config.dataDir, identity) }) : undefined
 const auth = new AuthService(
   users,
   passwordHasher,
@@ -167,7 +174,8 @@ taskQueue.register('retrospective', (task) => profile.runRetrospectiveTask(task)
 await taskQueue.start()
 const { upgradeWebSocket, websocket } = createBunWebSocket()
 const app = createApp({ auth, registration, settings, settingsOperations, quota, tokens, knowledge, resume, interview, drill, profile, personalAgent, migration, recording, copilotPrep, copilotRealtime, websocketUpgrade: upgradeWebSocket, voiceprint,
-  ...(webSessions ? { browserAuthentication: { sessions: webSessions, origin: config.webAuthentication!.origin }, nativeAuthorization } : {}),
+  ...(webSessions ? { browserAuthentication: { sessions: webSessions, origin: config.webAuthentication!.origin }, nativeAuthorization, syncServer: syncHost } : {}),
+  ...(workspace ? { privateSync: { workspace, capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '', expectedHost: () => `${config.host}:${server.port}` } } : {}),
   sourceMutation: { scope: sourceScope, writer: sourceWriterResolver(webSessions ? { mode: 'cookie', sessions: webSessions } : { mode: 'bearer', tokens: localTokens! }) },
   extendRoutes: (instance) => extensions.routes?.(instance, extensionContext), webDir: config.webDir })
 

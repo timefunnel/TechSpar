@@ -108,7 +108,11 @@ export class NativeOAuthClient {
       : command.kind === 'push' ? SyncPushResultSchema : command.kind === 'snapshot' ? SyncSnapshotPageSchema : undefined
     if (responseSchema) {
       const parsed = responseSchema.safeParse(result)
-      if (!parsed.success) throw new NativeHttpError(502, 'invalid_sync_response', 'Cloud sync response failed contract validation')
+      if (!parsed.success) {
+        if (command.kind === 'capabilities' && result && typeof result === 'object' && typeof (result as { protocolVersion?: unknown }).protocolVersion === 'number' && (result as { protocolVersion: number }).protocolVersion !== 1)
+          throw new NativeHttpError(409, 'upgrade_required', 'Cloud sync protocol requires a compatible desktop client')
+        throw new NativeHttpError(502, 'invalid_sync_response', 'Cloud sync response failed contract validation')
+      }
       return parsed.data
     }
     switch (command.kind) {

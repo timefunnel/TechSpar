@@ -19,8 +19,10 @@ interface Window {
     getRuntimeInfo(): Promise<TechSparDesktopRuntimeInfo>
     bootstrapSession(): Promise<TechSparDesktopBootstrapSession>
     openAudioSettings?(kind: 'microphone' | 'system'): Promise<void>
-    getSyncStatus(): Promise<{ phase: 'disconnected' | 'connected'; identity?: TechSparDesktopSyncIdentity }>
+    getSyncStatus(): Promise<import('@techspar/contracts').SyncDesktopStatus>
     connectSync(request: { origin: string; device_name: string; local_account_id: string }): Promise<TechSparDesktopSyncIdentity>
     cancelSyncAuthorization(): Promise<void>
+    synchronizeNow(): Promise<void>
+    onSyncStatus(listener: (state: import('@techspar/contracts').SyncDesktopStatus) => void): () => void
   }
 }

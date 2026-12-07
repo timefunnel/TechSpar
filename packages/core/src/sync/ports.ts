@@ -1,4 +1,4 @@
-import type { SyncChangesPage, SyncEntityKey, SyncOperation, SyncPush, SyncReceipt, SyncSnapshotPage } from '@techspar/contracts'
+import type { SyncBindingIdentity, SyncChangesPage, SyncEntityKey, SyncOperation, SyncPush, SyncReceipt, SyncSnapshotPage, SyncWorkspaceStatus } from '@techspar/contracts'
 
 export type SyncBinding = {
   localAccountId: string; cloudAccountId: string; serverInstanceId: string; origin: string;
@@ -23,6 +23,19 @@ export interface SyncTransport {
 }
 export interface SyncSnapshotTransport {
   snapshot(snapshotId?: string, offset?: number): Promise<SyncSnapshotPage>
+  ensureSnapshotAttachments(page: SyncSnapshotPage): Promise<void>
+}
+export interface SyncWorkspaceStore extends SyncReplicaStore {
+  bootstrapState(accountId: string): { binding: SyncBinding; snapshotId: string; nextOffset: number; complete: boolean } | undefined
+  stageBootstrap(binding: SyncBinding, page: SyncSnapshotPage): void
+  activateBootstrap(accountId: string): void
+  cancelBootstrap(accountId: string): void
+  workspaceStatus(accountId: string): SyncWorkspaceStatus
+}
+export interface SyncWorkspaceUseCases {
+  synchronize(identity: SyncBindingIdentity): Promise<SyncWorkspaceStatus>
+  status(accountId: string): SyncWorkspaceStatus
+  cancelAlignment(accountId: string): SyncWorkspaceStatus
 }
 export type SyncSourceMutation = { key: SyncEntityKey; deleted: boolean }
 

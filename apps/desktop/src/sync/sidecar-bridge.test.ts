@@ -4,8 +4,10 @@ import { randomBytes } from 'node:crypto'
 import { startProtectedSidecarBridge, type ProtectedSidecarBridge } from './sidecar-bridge.ts'
 import type { NativeCredential } from './credential-store.ts'
 import type { NativeNetwork } from './native-oauth-client.ts'
+import type { SyncBindingIdentity } from '@techspar/contracts'
 
 const running: ProtectedSidecarBridge[] = []
+const identities = new Map<ProtectedSidecarBridge, SyncBindingIdentity>()
 afterEach(async () => { for (const bridge of running.splice(0)) await bridge.stop() })
 async function fixture() {
   const pair = await oauth.generateKeyPair('ES256', { extractable: true }), jwk = await crypto.subtle.exportKey('jwk', pair.privateKey)
@@ -21,13 +23,17 @@ async function fixture() {
     expect(new Headers(options?.headers).get('dpop')?.split('.')).toHaveLength(3)
     return Response.json(identity)
   }
-  const bridge = await startProtectedSidecarBridge({ async credential() { credentialCalls++; return credential } }, network); running.push(bridge)
+  const approved: SyncBindingIdentity = { origin: credential.origin, localAccountId: credential.localAccountId, deviceId: credential.deviceId,
+    cloudAccountId: credential.tokens!.cloud_account_id, serverInstanceId: identity.instanceId, epoch: identity.epoch, generation: '1' }
+  const bridge = await startProtectedSidecarBridge({ async credential() { credentialCalls++; return credential }, identity: () => approved }, network); running.push(bridge); identities.set(bridge, approved)
   return { bridge, identity, credential, counts: () => ({ networkCalls, credentialCalls }) }
 }
 function invoke(bridge: ProtectedSidecarBridge, command: unknown = { kind: 'capabilities' }, account = 'synthetic-local', extra: HeadersInit = {}) {
   const headers = new Headers({ 'content-type': 'application/json', 'x-techspar-sync-capability': bridge.capability })
   new Headers(extra).forEach((value, key) => headers.set(key, value))
-  return fetch(`${bridge.origin}/private/sync/request`, { method: 'POST', headers, body: JSON.stringify({ local_account_id: account, command }) })
+  const identity = { ...(identities.get(bridge) ?? { origin: 'https://sync.example.test', serverInstanceId: crypto.randomUUID(), cloudAccountId: 'synthetic-cloud',
+    deviceId: crypto.randomUUID(), epoch: crypto.randomUUID(), generation: '1' }), localAccountId: account }
+  return fetch(`${bridge.origin}/private/sync/request`, { method: 'POST', headers, body: JSON.stringify({ identity, command }) })
 }
 test('only the per-launch sidecar capability can invoke the private typed bridge', async () => {
   const f = await fixture()
@@ -47,7 +53,7 @@ test('the bridge rejects general fetch/sign commands, unknown fields and another
   expect(f.counts().networkCalls).toBe(0)
 })
 test('an unavailable credential produces an explicit bridge failure', async () => {
-  const bridge = await startProtectedSidecarBridge({ async credential() { throw new Error('synthetic keychain locked') } }); running.push(bridge)
+  const bridge = await startProtectedSidecarBridge({ async credential() { throw new Error('synthetic keychain locked') }, identity: () => undefined }); running.push(bridge)
   const response = await invoke(bridge)
   expect(response.status).toBe(502); expect(await response.json()).toMatchObject({ code: 'private_sync_failed', detail: 'synthetic keychain locked' })
 })

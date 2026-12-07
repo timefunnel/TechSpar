@@ -2,15 +2,18 @@ import { access } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, shell, safeStorage } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, powerMonitor } from 'electron'
 import { BackendSupervisor, type BackendLaunch, type BackendReady } from './backend-supervisor.ts'
-import { DESKTOP_AUDIO_SETTINGS_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_RUNTIME_CHANNEL, DESKTOP_SYNC_STATUS_CHANNEL, DESKTOP_SYNC_CONNECT_CHANNEL, DESKTOP_SYNC_CANCEL_CHANNEL,
+import { DESKTOP_AUDIO_SETTINGS_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_RUNTIME_CHANNEL, DESKTOP_SYNC_STATUS_CHANNEL, DESKTOP_SYNC_CONNECT_CHANNEL, DESKTOP_SYNC_CANCEL_CHANNEL, DESKTOP_SYNC_NOW_CHANNEL, DESKTOP_SYNC_CHANGED_CHANNEL,
   type DesktopBootstrapSession, type DesktopRuntimeInfo, type DesktopSyncStatus } from './contracts.ts'
 import { configureAudioPermissions, openAudioSettings, sameOrigin } from './audio-permissions.ts'
 import { loadOrCreateRuntimeSecrets } from './runtime-secrets.ts'
 import { OsProtectedCredentialStore } from './sync/credential-store.ts'
 import { NativeAuthHost } from './sync/native-auth.ts'
 import { startProtectedSidecarBridge, type ProtectedSidecarBridge } from './sync/sidecar-bridge.ts'
+import { SyncSidecarClient } from './sync/sidecar-client.ts'
+import { SyncScheduler } from './sync/scheduler.ts'
+import { validateDesktopLaunchOverrides } from './launch-policy.ts'
 
 app.enableSandbox()
 if (process.env.TECHSPAR_DESKTOP_USER_DATA_DIR) app.setPath('userData', resolve(process.env.TECHSPAR_DESKTOP_USER_DATA_DIR))
@@ -27,6 +30,7 @@ let quitting = false
 let bootstrapCredentials: { email: string; password: string } | undefined
 let syncAuth: NativeAuthHost | undefined
 let syncBridge: ProtectedSidecarBridge | undefined
+let syncScheduler: SyncScheduler | undefined
 
 function projectRoot(): string {
   return resolve(process.env.TECHSPAR_PROJECT_ROOT || join(app.getAppPath(), '..', '..'))
@@ -111,8 +115,7 @@ function registerIpc(): void {
   })
   ipcMain.handle(DESKTOP_SYNC_STATUS_CHANNEL, (event): DesktopSyncStatus => {
     assertTrusted(event)
-    const identity = syncAuth!.identity()
-    return identity ? { phase: 'connected', identity } : { phase: 'disconnected' }
+    return syncScheduler!.status()
   })
   ipcMain.handle(DESKTOP_SYNC_CONNECT_CHANNEL, async (event, request: unknown) => {
     assertTrusted(event)
@@ -121,9 +124,12 @@ function registerIpc(): void {
       typeof input.local_account_id !== 'string' || Object.keys(input).some(key => !['origin', 'device_name', 'local_account_id'].includes(key))) throw new Error('Invalid desktop sync connection request')
     const local = await bootstrapSession()
     if (input.local_account_id !== local.user.id) throw new Error('请切换到当前桌面工作区的账户后连接云端')
-    return syncAuth!.connect({ origin: input.origin, deviceName: input.device_name, localAccountId: local.user.id })
+    const identity = await syncAuth!.connect({ origin: input.origin, deviceName: input.device_name, localAccountId: local.user.id })
+    syncScheduler!.wake()
+    return identity
   })
   ipcMain.handle(DESKTOP_SYNC_CANCEL_CHANNEL, async event => { assertTrusted(event); await syncAuth!.cancel() })
+  ipcMain.handle(DESKTOP_SYNC_NOW_CHANNEL, event => { assertTrusted(event); syncScheduler!.wake() })
 }
 
 async function bootstrapSession(): Promise<DesktopBootstrapSession> {
@@ -180,6 +186,7 @@ async function smokeTest(): Promise<void> {
 
 async function boot(): Promise<void> {
   if (!singleInstance) return
+  validateDesktopLaunchOverrides(app.isPackaged, process.env)
   await app.whenReady()
   const credentials = new OsProtectedCredentialStore(join(app.getPath('userData'), 'sync-credentials.dat'), {
     available: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(safeStorage.getSelectedStorageBackend())),
@@ -196,6 +203,11 @@ async function boot(): Promise<void> {
   rendererOrigin = process.env.TECHSPAR_RENDERER_URL || backendReady.origin
   if (smokeMode) { await smokeTest(); quitting = true; await backend.stop(); await syncBridge.stop(); app.exit(0); return }
   registerIpc()
+  syncScheduler = new SyncScheduler(() => syncAuth!.identity(), new SyncSidecarClient(backendReady.origin, syncBridge.capability), state => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(DESKTOP_SYNC_CHANGED_CHANNEL, state)
+  })
+  syncScheduler.start()
+  powerMonitor.on('resume', () => syncScheduler?.wake())
   await createWindow()
 }
 
@@ -205,6 +217,7 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 app.on('before-quit', (event) => {
   if (quitting || !backend) return
   event.preventDefault(); quitting = true
+  syncScheduler?.stop()
   void Promise.all([backend.stop(), syncAuth?.cancel(), syncBridge?.stop()]).then(() => app.quit(), error => {
     dialog.showErrorBox('TechSpar 停止服务失败', error instanceof Error ? error.message : String(error)); app.quit()
   })

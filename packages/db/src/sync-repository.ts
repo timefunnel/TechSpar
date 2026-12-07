@@ -5,7 +5,7 @@ import {
   SyncChangeSchema, SyncChangesPageSchema, SyncConflictSchema, SyncContentSchema,
   SyncEntitySchema, SyncPushSchema, SyncReceiptSchema, SyncSnapshotPageSchema,
   type SyncChange, type SyncChangesPage, type SyncConflict, type SyncContent, type SyncEntity,
-  type SyncEntityKey, type SyncEntityType, type SyncOperation, type SyncPush, type SyncReceipt, type SyncSnapshotPage,
+  type SyncEntityKey, type SyncEntityType, type SyncOperation, type SyncPush, type SyncReceipt, type SyncSnapshotPage, type SyncWorkspaceStatus,
 } from '@techspar/contracts'
 import {
   AppError, canonicalSyncJson, deletedSyncContent, mergeSyncContent, sameSyncContent, syncIndependentFields, syncLocalIntent,
@@ -637,6 +637,18 @@ export class BunSyncRepository implements SyncReplicaStore {
       localSequence: this.get<{ local_seq: string }>('SELECT local_seq FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, key.type, key.id)?.local_seq ?? null }
   }
 
+  bootstrapState(accountId: string): { binding: SyncBinding; snapshotId: string; nextOffset: number; complete: boolean } | undefined {
+    const state = this.get<BootstrapRow>('SELECT * FROM sync_bootstrap_state WHERE account_id=?', accountId)
+    return state ? { binding: JSON.parse(state.binding) as SyncBinding, snapshotId: state.snapshot_id, nextOffset: state.next_offset, complete: state.complete === 1 } : undefined
+  }
+  workspaceStatus(accountId: string): SyncWorkspaceStatus {
+    const binding = this.binding(accountId), staged = this.bootstrapState(accountId)
+    return { accountId, phase: staged ? 'aligning' : binding ? 'bound' : 'unbound', ...this.pending(accountId),
+      recovery: this.get<{ count: number }>('SELECT COUNT(*) AS count FROM sync_recovery_items WHERE account_id=?', accountId)!.count,
+      localSequence: this.get<{ value: string }>("SELECT CAST(COALESCE(MAX(seq),0) AS TEXT) AS value FROM sync_local_sequence")!.value,
+      cursor: binding?.cursor ?? null, alignment: staged ? { snapshotId: staged.snapshotId, nextOffset: staged.nextOffset, complete: staged.complete } : null }
+  }
+
   stageBootstrap(binding: SyncBinding, input: SyncSnapshotPage): void {
     const page = SyncSnapshotPageSchema.parse(input)
     this.assertBindingIdentity(binding)
@@ -751,7 +763,7 @@ export class BunSyncRepository implements SyncReplicaStore {
           this.run('INSERT INTO sync_snapshot_items VALUES (?,?,?,?)', principal.accountId, id, ordinal++, encoded({ kind: 'conflict', conflict: SyncConflictSchema.parse(JSON.parse(row.content)) }))
       }
       const meta = this.get<{ epoch: string; cursor: string; expires_at: number }>('SELECT * FROM sync_snapshots WHERE account_id=? AND snapshot_id=?', principal.accountId, id)
-      if (!meta || meta.epoch !== epoch || meta.expires_at <= now) fail('Snapshot expired or unavailable', 'reset_required')
+      if (!meta || meta.epoch !== epoch || meta.expires_at <= now) fail('Snapshot expired or unavailable; restart alignment explicitly', 'snapshot_expired')
       const rows = this.all<{ ordinal: number; item: string }>('SELECT ordinal,item FROM sync_snapshot_items WHERE account_id=? AND snapshot_id=? AND ordinal>=? ORDER BY ordinal LIMIT ?', principal.accountId, id, offset, SYNC_MAX_OPERATIONS + 1)
       const entities: SyncEntity[] = [], conflicts: SyncConflict[] = []
       let size = 0, count = 0
