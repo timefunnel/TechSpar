@@ -1,11 +1,11 @@
-import { ProfileFactIdSchema, SyncProfileArtifactBodySchema, SyncProfileEventBodySchema, SyncProfileExtractionSchema, SyncProfileWeakPointSchema,
+import { ProfileFactIdSchema, ProfileIndexDigestSchema, SyncProfileArtifactBodySchema, SyncProfileEventBodySchema, SyncProfileExtractionSchema, SyncProfileWeakPointSchema,
   type SyncProfileArtifactBody, type SyncProfileArtifactPayload, type SyncProfileBasis, type SyncProfileEventBody } from '@techspar/contracts'
 import type { RequestContext } from '../kernel/context.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import type { TaskExecution } from '../interview/ports.ts'
 import type { DrillProfileObservation } from '../interview/drill-model.ts'
 import type { EmbeddingUseCases } from '../provider/ports.ts'
-import { canonicalSyncJson } from '../sync/model.ts'
+import { canonicalSyncJson, sameSyncEntityContent } from '../sync/model.ts'
 import type { ProfileReviewInputSnapshot, ProfileSourceRepository } from './ports.ts'
 import type { ProfileSourceArtifact } from './source-projection.ts'
 import { profileMatchingVectors, profileReviewEmbeddingTexts, profileReviewEvent, profileReviewMemory } from './review-evidence.ts'
@@ -54,7 +54,7 @@ export class ProfileSourceCommands {
   }
 
   async preserve(context: RequestContext, artifactId: string, basis: SyncProfileBasis, body: SyncProfileArtifactBody,
-    meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input'>, assertInput: () => void, execution?: TaskExecution): Promise<ProfileSourceArtifact> {
+    meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input' | 'history_input'>, assertInput: () => void, execution?: TaskExecution): Promise<ProfileSourceArtifact> {
     if (!context.userId) throw new AuthenticationError()
     const userId = context.userId
     try {
@@ -77,13 +77,16 @@ export class ProfileSourceCommands {
   async bindReview(context: RequestContext, artifact: ProfileSourceArtifact, input: ProfileReviewInputSnapshot, assertInput: () => void, execution?: TaskExecution): Promise<void> {
     const userId = account(context), body = artifact.body
     if (body.kind !== 'review' || input.session.user_id !== userId || body.session.session_id !== input.session.session_id || body.session.source_hash !== input.source_hash ||
-      !artifact.meta.review_input || canonical(artifact.meta.review_input) !== canonical({ session_id: input.session.session_id, revision: input.revision, source: input.source })) throw new AppError('画像绑定与已保全的原会话输入不一致', 409, 'profile_input_mismatch')
+      !artifact.meta.review_input || artifact.meta.review_input.session_id !== input.session.session_id || artifact.meta.review_input.revision !== input.revision ||
+      !sameSyncEntityContent({ type: 'interview_session', id: input.session.session_id }, artifact.meta.review_input.source, input.source)) throw new AppError('画像绑定与已保全的原会话输入不一致', 409, 'profile_input_mismatch')
     if (await this.applied(context, artifact)) return
     context.signal.throwIfAborted(); assertInput(); this.sources.assertBasis(userId, artifact.meta.profile_basis)
     const profile = this.sources.snapshot(userId).profile, texts = profileReviewEmbeddingTexts(profile, body.extraction, input.session)
+    const configuration = texts.length ? ProfileIndexDigestSchema.parse(await this.embeddings.signature(context)) : null
     execution?.assertActive()
     const values = texts.length ? await this.embeddings.embed(context, texts) : [], vectors = profileMatchingVectors(texts, values)
     context.signal.throwIfAborted(); execution?.assertActive(); assertInput()
+    if (configuration !== null && await this.embeddings.signature(context) !== configuration) throw new AppError('画像绑定期间 embedding 配置已变化，已接受成果保留', 409, 'profile_binding_configuration_changed')
     const identities = await Promise.all([...body.extraction.weak_points.map((_, index) => profileCommandId('review-weak', `${artifact.id}/${index}`)), ...body.extraction.strong_points.map((_, index) => profileCommandId('review-strong', `${artifact.id}/${index}`))])
     const event = profileReviewEvent({ artifactId: artifact.id, sourceHash: input.source_hash, profile, session: input.session, extraction: body.extraction, now: artifact.meta.accepted_at, vectors,
       factId: (kind, index) => identities[(kind === 'weak' ? 0 : body.extraction.weak_points.length) + index]! })

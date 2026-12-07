@@ -5,7 +5,7 @@ import {
   ProfileFactIdSchema, ProfileStoredViewMarkerSchema, SyncAccountIdSchema, SyncProfileBaselinePayloadSchema,
   SyncProfileHistoryCapsuleSchema, type SyncProfileHistoryCapsule, type SyncProfileLegacyMemoryText,
 } from '@techspar/contracts'
-import { AppError, assertJsonStructure, canonicalSyncJson, defaultProfile, type CandidateProfile } from '@techspar/core'
+import { AppError, assertJsonStructure, canonicalSyncJson, defaultProfile, encodeProfileHistory, validateProfileArchive, type CandidateProfile, type ProfileArchiveSnapshot } from '@techspar/core'
 import { sourceLegacyUuid } from './resume-source-migration.ts'
 
 type File = { relativePath: string; hash: string; size: number; kind: 'profile' | 'recovery' | 'os_metadata' }
@@ -59,6 +59,26 @@ export function decodeLegacyProfile(bytes: Uint8Array | undefined, accountId: st
   if (!capsule.success) fail('旧画像含未支持字段、无效事实或不完整的已接受成果，原文件保留')
   if (new TextEncoder().encode(canonical(capsule.data)).byteLength > 50 * 1024 * 1024) fail('旧画像历史材料超过 50 MiB，原文件保留', 'source_migration_capacity')
   return { capsule: capsule.data, identity: { name: identity.name, target_role: identity.target_role }, ...(viewMarker !== undefined ? { viewMarker: ProfileStoredViewMarkerSchema.strict().parse(viewMarker) } : {}) }
+}
+/** Converts an explicit legacy personal backup to immutable history; no legacy file writer is recreated. */
+export async function prepareLegacyProfileArchive(accountId: string, files: ReadonlyMap<string, Uint8Array>, sessionIds: readonly string[]): Promise<ProfileArchiveSnapshot | undefined> {
+  const paths = [...files.keys()].filter(path => path.startsWith('profile/') && path !== 'profile/.DS_Store')
+  if (!paths.length) return undefined
+  if (paths.some(path => path !== 'profile/profile.json' && path !== 'profile/.DS_Store')) fail('旧画像归档含未分类的恢复材料，请先保全并核对', 'invalid_archive_profile')
+  const bytes = files.get('profile/profile.json')
+  if (!bytes) fail('旧画像归档缺少原 profile.json', 'invalid_archive_profile')
+  const { capsule, identity } = decodeLegacyProfile(bytes, accountId, sessionIds), snapshot: ProfileArchiveSnapshot = { sources: [], blobs: [] }
+  const source = encodeProfileHistory(capsule, (bytes, media_type) => {
+    const reference = { handle: crypto.randomUUID(), hash: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, media_type }
+    snapshot.blobs.push({ reference, bytes }); return reference
+  })
+  const baselineId = createHash('sha256').update(canonical(capsule)).digest('hex')
+  const content = (payload: import('@techspar/contracts').SyncContent['payload']): import('@techspar/contracts').SyncContent => ({ schema_version: 1, deleted: false, payload, blobs: [] })
+  snapshot.sources = [{ key: { type: 'profile_baseline', id: baselineId }, content: source },
+    { key: { type: 'profile_baseline', id: 'identity' }, content: content({ kind: 'identity', ...identity }) },
+    { key: { type: 'profile_baseline', id: 'selection' }, content: content({ kind: 'selection', baseline_id: baselineId, acknowledged_baselines: [baselineId] }) }]
+  await validateProfileArchive(snapshot)
+  return snapshot
 }
 async function entries(path: string) {
   try {

@@ -3,257 +3,161 @@ import { Database } from 'bun:sqlite'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { ProfileService, InterviewService, RecordingService, defaultProfile, mergeProfiles, type CandidateProfileRepository, type InterviewSession, type InterviewDependencies, type ProfileDependencies, type ProfileMemoryEntry, type TaskRecord } from '@techspar/core'
-import { BunKnowledgeVectorRepository, BunInterviewSessionRepository } from '@techspar/db'
-import { FileCandidateProfileRepository } from '@techspar/platform'
+import { ProfileService, InterviewService, RecordingService, PersistentTaskQueue, type InterviewSession, type InterviewDependencies, type ProfileMemoryEntry, type TaskRecord } from '@techspar/core'
+import { BunKnowledgeVectorRepository } from '@techspar/db'
+import { profileSourceFixture } from './helpers/profile-source-fixture.ts'
 import { boundaryApp, jsonHeaders, unavailable } from './contracts/test-app.ts'
 
 const cleanups: Array<() => Promise<void>> = []
-afterEach(async () => { while (cleanups.length) await cleanups.pop()!() })
-
+afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close() })
 const extraction = { session_summary: 'GIL needs practice', weak_points: [{ point: 'GIL', topic: 'python', score: 7 }], strong_points: [], behavior_signals: [], avg_score: 7 }
-function session(sessionId = 'session-1'): InterviewSession {
-  return { session_id: sessionId, user_id: 'user-a', mode: 'topic_drill', topic: 'python', questions: [{ id: 1, question: 'GIL?', focus_area: 'GIL', difficulty: 3 }], transcript: [{ role: 'user', content: 'Partial answer' }], scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7 }, review: 'Saved review', status: 'reviewed', meta: {}, weak_points: [], reference_answers: {}, review_error: null, created_at: '', updated_at: '' }
+function session(sessionId = 'session-1', mode: InterviewSession['mode'] = 'topic_drill'): InterviewSession {
+  return { session_id: sessionId, user_id: 'user-a', mode, topic: 'python', questions: [{ id: 1, question: 'GIL?', focus_area: 'GIL evidence', difficulty: 3 }], transcript: [{ role: 'user', content: 'Partial answer' }], scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7 }, review: 'Saved review', status: 'reviewed', meta: {}, weak_points: [], reference_answers: {}, review_error: null, created_at: '', updated_at: '' }
 }
-
-async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'techspar-memory-retry-'))
-  const path = join(root, 'test.db')
-  const repository = new FileCandidateProfileRepository(root)
-  const vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
-  cleanups.push(async () => { vectors.close(); await rm(root, { recursive: true, force: true }) })
-  let llmCalls = 0
-  let failure: 'none' | 'embedding' | 'storage' | 'partial' | 'nan' | 'dimension' = 'none'
-  const deps: ProfileDependencies = {
-    context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }),
-    repository, vectors: {
-      appendProfileMemories: vectors.appendProfileMemories.bind(vectors),
-      listProfileMemories: vectors.listProfileMemories.bind(vectors),
-      async replaceSessionMemories(input) {
-        if (failure === 'storage') throw new Error('synthetic storage outage')
-        await vectors.replaceSessionMemories(input)
-      },
-    },
-    ai: { async complete() { llmCalls++; return JSON.stringify(extraction) }, async *stream() {} },
-    embeddings: {
-      async embed(context, texts) {
-        if (context.requestId.includes('memory-write')) {
-          if (failure === 'embedding') throw new Error('synthetic embedding outage')
-          if (failure === 'partial') return [Float32Array.from([1, 0])]
-          if (failure === 'nan') return texts.map(() => Float32Array.from([NaN, 0]))
-          if (failure === 'dimension') return texts.map((_, index) => Float32Array.from(index ? [1] : [1, 0]))
-        }
-        return texts.map(() => Float32Array.from([1, 0]))
-      }, async signature() { return 'synthetic' }, reset() {},
-    },
-    // These ports are deliberately unavailable: projection retries must not use them.
-    sessions: {} as ProfileDependencies['sessions'], tasks: {} as ProfileDependencies['tasks'],
-    resume: {} as ProfileDependencies['resume'], knowledgeStore: {} as ProfileDependencies['knowledgeStore'],
+async function fixture(mode: InterviewSession['mode'] = 'topic_drill') {
+  let llmCalls = 0, failure: 'none' | 'embedding' | 'storage' | 'partial' | 'nan' | 'dimension' = 'none'
+  const f = await profileSourceFixture({ ai: { async complete() { llmCalls++; return JSON.stringify(extraction) }, async *stream() {} }, embeddings: {
+    async embed(_context, texts) {
+      if (failure === 'embedding') throw new Error('synthetic embedding outage')
+      if (failure === 'partial') return texts.slice(0, -1).map(() => new Float32Array([1, 0]))
+      if (failure === 'nan') return texts.map(() => new Float32Array([NaN, 0]))
+      if (failure === 'dimension') return texts.map((_, index) => new Float32Array(index ? [1] : [1, 0]))
+      return texts.map(() => new Float32Array([1, 0]))
+    }, async signature() { return 'a'.repeat(64) }, reset() {},
+  } })
+  cleanups.push(async () => f.close()); await f.seedSession(session('session-1', mode))
+  return { ...f, calls: () => llmCalls, fail(value: typeof failure) {
+    failure = value
+    if (value === 'storage') f.database.exec("CREATE TRIGGER fail_profile_event BEFORE INSERT ON profile_events BEGIN SELECT RAISE(ABORT,'synthetic storage outage'); END")
+    else f.database.exec('DROP TRIGGER IF EXISTS fail_profile_event')
+  } }
+}
+async function taskSettled(queue: PersistentTaskQueue, taskId: string): Promise<TaskRecord> {
+  const end = Date.now() + 5000
+  while (Date.now() < end) {
+    const task = await queue.get(taskId, 'user-a')
+    if (task && !['pending', 'running'].includes(task.status)) return task
+    await new Promise(resolve => setTimeout(resolve, 2))
   }
-  return { root, path, repository, vectors, deps, service: new ProfileService(deps), calls: () => llmCalls, fail: (value: typeof failure) => { failure = value } }
+  throw new Error('Synthetic task did not settle within five seconds')
 }
 
-describe('retryable profile memory projection', () => {
+describe('source-based profile recovery', () => {
   for (const patch of [
-    { avg_score: 11 }, { dimension_scores: { technical_depth: '8' } },
-    { weak_points: [{ point: '知识点', confidence: 2 }] },
-    { topic_mastery: { python: { score: 101 } } },
-    { behavior_signals: [{ action: 'DELETE', id: 'reasoning.example' }] },
-    { behavior_signals: [{ action: 'ADD', id: 'invalid.example' }] },
-    { behavior_signals: [{ action: 'ADD', id: 'reasoning.example', namespace: 'narrative' }] },
+    { avg_score: 11 }, { dimension_scores: { technical_depth: '8' } }, { weak_points: [{ point: '知识点', confidence: 2 }] },
+    { topic_mastery: { python: { score: 101 } } }, { behavior_signals: [{ action: 'DELETE', id: 'reasoning.example' }] },
+    { behavior_signals: [{ action: 'ADD', id: 'invalid.example' }] }, { behavior_signals: [{ action: 'ADD', id: 'reasoning.example', namespace: 'narrative' }] },
     { behavior_signals: [{ action: 'NOOP', id: 'reasoning.example', polarity: 'neutral' }] },
     { behavior_signals: [{ action: 'NOOP', id: 'reasoning.example' }, { action: 'NOOP', id: 'reasoning.example' }] },
-  ]) test(`rejects malformed extraction without profile or memory effects: ${JSON.stringify(patch)}`, async () => {
-    const f = await fixture()
-    const before = await f.repository.load('user-a')
-    let calls = 0; let embeddings = 0
+  ]) test(`rejects malformed extraction with one call and no source or index changes: ${JSON.stringify(patch)}`, async () => {
+    const f = await fixture(), before = f.repository.snapshot('user-a'); let calls = 0, embeddings = 0
     f.deps.ai.complete = async () => { calls++; return JSON.stringify({ ...extraction, ...patch }) }
     f.deps.embeddings.embed = async () => { embeddings++; throw new Error('must not embed malformed extraction') }
-    await expect(f.service.afterReview({ userId: 'user-a', session: session() })).rejects.toThrow('画像提取失败')
-    expect(await f.repository.load('user-a')).toEqual(before)
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toEqual([])
-    expect(calls).toBe(2)
-    expect(embeddings).toBe(0)
+    await expect(f.run(() => f.service.afterReview({ userId: 'user-a', session: session() }))).rejects.toThrow()
+    expect(f.repository.snapshot('user-a')).toEqual(before)
+    expect(f.repository.memorySource('user-a').entries).toEqual([])
+    expect(calls).toBe(1); expect(embeddings).toBe(0)
   })
 
-  test('retries a malformed extraction then writes valid profile and memory exactly once', async () => {
-    const f = await fixture()
-    let calls = 0
+  test('malformed output is not automatically regenerated; an explicit retry can accept a corrected result', async () => {
+    const f = await fixture(); let calls = 0
     f.deps.ai.complete = async () => JSON.stringify(++calls === 1 ? { ...extraction, avg_score: '7' } : extraction)
-    await f.service.afterReview({ userId: 'user-a', session: session() })
-    expect(calls).toBe(2)
-    expect((await f.repository.load('user-a')).stats.total_sessions).toBe(1)
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(3)
+    await expect(f.run(() => f.service.afterReview({ userId: 'user-a', session: session() }))).rejects.toThrow()
+    expect(calls).toBe(1)
+    await f.run(() => f.service.afterReview({ userId: 'user-a', session: session() }))
+    expect(calls).toBe(2); expect(f.repository.snapshot('user-a').profile.stats.total_sessions).toBe(1)
   })
 
-  for (const failure of ['embedding', 'storage', 'partial', 'nan', 'dimension'] as const) {
-    test(`recovers from ${failure} failure without applying the profile twice`, async () => {
-      const f = await fixture(); f.fail(failure)
-      const input = { userId: 'user-a', session: session() }
-      await expect(f.service.afterReview(input)).rejects.toThrow()
-      const before = await f.repository.load('user-a')
-      expect(before.stats.total_sessions).toBe(1)
-      expect(before._pending_memory?.['session-1']).toBeDefined()
-      expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(0)
-      f.fail('none')
-      // Reload the saved file through a fresh repository and service.
-      const restarted = new ProfileService({ ...f.deps, repository: new FileCandidateProfileRepository(f.root) })
-      expect(await restarted.afterReview(input)).toEqual(extraction)
-      const after = await f.repository.load('user-a')
-      expect(after.stats).toEqual(before.stats)
-      expect(after.topic_mastery).toEqual(before.topic_mastery)
-      expect(after.weak_points).toEqual(before.weak_points)
-      expect(after._pending_memory?.['session-1']).toBeUndefined()
-      const rows = await f.vectors.listProfileMemories({ userId: 'user-a' })
-      expect(rows).toHaveLength(3)
-      expect(rows.every(row => row.createdAt === before._pending_memory!['session-1']!.createdAt)).toBeTrue()
-      await restarted.afterReview(input)
-      expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(3)
-      expect(f.calls()).toBe(1)
-    })
-  }
+  for (const failure of ['embedding', 'storage', 'partial', 'nan', 'dimension'] as const) test(`${failure}: accepted material survives and binding retries without another LLM call`, async () => {
+    const f = await fixture(); f.fail(failure)
+    await expect(f.run(() => f.service.afterReview({ userId: 'user-a', session: session() }))).rejects.toThrow()
+    const material = f.repository.snapshot('user-a').pending_artifacts[0]!
+    expect(material.body).toMatchObject({ kind: 'review', extraction })
+    expect(f.repository.snapshot('user-a').profile.stats.total_sessions).toBe(0)
+    expect(f.repository.memorySource('user-a').entries).toEqual([])
+    f.fail('none')
+    const restarted = new ProfileService(f.deps)
+    expect(await f.run(() => restarted.afterReview({ userId: 'user-a', session: session() }))).toEqual(extraction)
+    expect(f.repository.artifact('user-a', material.id)).toEqual(material)
+    expect(f.repository.snapshot('user-a').profile.stats.total_sessions).toBe(1)
+    expect(f.calls()).toBe(1)
+    const sequence = f.sync.workspaceStatus('user-a').localSequence
+    await f.run(() => restarted.afterReview({ userId: 'user-a', session: session() }))
+    expect(f.sync.workspaceStatus('user-a').localSequence).toBe(sequence)
+  })
 
-  test('replays safely if vectors commit but clearing the pending marker fails', async () => {
+  test('failed local index publication preserves facts and original text; rebuilding does not replay the review', async () => {
     const f = await fixture()
-    const repository: CandidateProfileRepository = {
-      load: f.repository.load.bind(f.repository), save: f.repository.save.bind(f.repository),
-      async update(userId, mutate) {
-        return f.repository.update(userId, async profile => {
-          const wasPending = Boolean(profile._pending_memory?.['session-1'])
-          const result = await mutate(profile)
-          if (wasPending && !profile._pending_memory?.['session-1']) throw new Error('synthetic acknowledgement failure')
-          return result
-        })
-      },
-    }
-    await expect(new ProfileService({ ...f.deps, repository }).afterReview({ userId: 'user-a', session: session() })).rejects.toThrow('acknowledgement')
-    const first = await f.vectors.listProfileMemories({ userId: 'user-a' })
-    expect(first).toHaveLength(3)
-    await f.service.afterReview({ userId: 'user-a', session: session() })
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toEqual(first)
-    expect((await f.repository.load('user-a')).stats.total_sessions).toBe(1)
+    await f.run(() => f.service.afterReview({ userId: 'user-a', session: session() }))
+    const before = f.repository.snapshot('user-a'), entries = f.repository.memorySource('user-a').entries
+    f.database.exec("CREATE TRIGGER fail_profile_index BEFORE INSERT ON profile_memory_index_entries BEGIN SELECT RAISE(ABORT,'synthetic index storage failure'); END")
+    await expect(f.run(() => f.index.rebuild(f.context))).rejects.toThrow('synthetic index storage failure')
+    expect(await f.run(() => f.index.status(f.context))).toMatchObject({ status: 'error' })
+    expect(f.repository.snapshot('user-a')).toEqual(before)
+    expect(f.repository.memorySource('user-a').entries).toEqual(entries)
+    f.database.exec('DROP TRIGGER fail_profile_index')
+    expect(await f.run(() => f.index.rebuild(f.context))).toMatchObject({ status: 'ready' })
+    expect(f.repository.snapshot('user-a')).toEqual(before); expect(f.calls()).toBe(1)
+  })
+
+  test('pending material remains available after another session changes the profile and cannot silently rebind to new inputs', async () => {
+    const f = await fixture(); f.fail('embedding')
+    await expect(f.run(() => f.service.afterReview({ userId: 'user-a', session: session() }))).rejects.toThrow()
+    const material = f.repository.snapshot('user-a').pending_artifacts[0]!
+    f.fail('none'); await f.seedSession(session('new-session'))
+    await f.run(() => f.service.afterReview({ userId: 'user-a', session: session('new-session') }))
+    await expect(f.run(() => f.service.afterReview({ userId: 'user-a', session: session() }))).rejects.toThrow('源版本已变化')
+    expect(f.repository.artifact('user-a', material.id)).toEqual(material)
+    expect(f.repository.snapshot('user-a').profile.stats.total_sessions).toBe(1)
+    expect(f.calls()).toBe(2)
+    expect(await f.run(() => f.service.get(f.context))).not.toHaveProperty('_pending_memory')
+  })
+
+  for (const mode of ['topic_drill', 'jd_prep', 'resume', 'recording'] as const) test(`${mode}: a real task reports failure, then HTTP retry binds saved material without regenerating the review`, async () => {
+    const f = await fixture(mode), type = ({ topic_drill: 'drill_review', jd_prep: 'jd_review', resume: 'resume_review', recording: 'recording_review' } as const)[mode]
+    const queue = new PersistentTaskQueue(f.taskRepository, { runWithContext: (task, execution, action) => f.taskAuthority.run(task, execution, action), recoveryPolicy: () => 'unknown' })
+    cleanups.push(async () => queue.stop())
+    let reviewCalls = 0
+    const ai: InterviewDependencies['ai'] = { async complete() { reviewCalls++; throw new Error('Must not regenerate saved review') }, async *stream() {} }
+    const interview = new InterviewService({ sessions: f.sessions, tasks: queue, ai, profile: f.service,
+      states: unavailable as InterviewDependencies['states'], ids: { next: () => 'unused' }, resume: unavailable as InterviewDependencies['resume'], knowledge: unavailable as InterviewDependencies['knowledge'], knowledgeStore: unavailable as InterviewDependencies['knowledgeStore'], settings: unavailable as InterviewDependencies['settings'] })
+    const recording = new RecordingService({ sessions: f.sessions, tasks: queue, ai, profile: f.service, ids: { next: () => 'unused' }, transcription: { async transcribe() { throw new Error('Must not transcribe') } } })
+    queue.register(type, (task, execution) => mode === 'recording' ? recording.runAnalysisTask(task, execution) : interview.runReviewTask(task, execution))
+    f.fail('storage')
+    await f.run(() => queue.enqueue({ taskId: 'session-1', userId: 'user-a', type, payload: { profile_only: true } }))
+    expect((await taskSettled(queue, 'session-1')).status).toBe('error')
+    expect(await f.sessions.get('session-1', 'user-a')).toMatchObject({ review: 'Saved review', meta: { profile_extract_failed: true } })
+    expect(f.repository.snapshot('user-a').profile.stats.total_sessions).toBe(0)
+    const app = boundaryApp({ interview, profile: f.service }), url = '/api/interview/review/session-1/generate'
+    expect((await app.request(url, { method: 'POST' })).status).toBe(401)
+    f.fail('none')
+    expect((await f.run(() => app.request(url, { method: 'POST', headers: jsonHeaders }))).status).toBe(200)
+    expect((await taskSettled(queue, 'session-1')).status).toBe('done')
+    expect(await f.sessions.get('session-1', 'user-a')).toMatchObject({ status: 'reviewed', review: 'Saved review', meta: { profile_extract_failed: false } })
+    expect(f.repository.snapshot('user-a').profile.stats.total_sessions).toBe(1)
+    expect(f.calls()).toBe(1); expect(reviewCalls).toBe(0)
+    expect(await (await f.run(() => app.request(url, { method: 'POST', headers: jsonHeaders }))).json()).toMatchObject({ status: 'done' })
+  })
+
+  test('concurrent submissions share one durable task and one paid profile extraction', async () => {
+    const f = await fixture(), queue = new PersistentTaskQueue(f.taskRepository, { runWithContext: (task, execution, action) => f.taskAuthority.run(task, execution, action) })
+    cleanups.push(async () => queue.stop())
+    queue.register('drill_review', (_task, execution) => f.service.afterReview({ userId: 'user-a', session: session(), execution }))
+    await f.run(() => Promise.all([queue.enqueue({ taskId: 'session-1', userId: 'user-a', type: 'drill_review', payload: {} }), queue.enqueue({ taskId: 'session-1', userId: 'user-a', type: 'drill_review', payload: {} })]))
+    expect((await taskSettled(queue, 'session-1')).status).toBe('done')
+    expect(f.repository.snapshot('user-a').profile.stats.total_sessions).toBe(1)
     expect(f.calls()).toBe(1)
   })
+})
 
-  test('pins failed extractions beyond the normal cache limit and hides pending data from the profile response', async () => {
-    const f = await fixture(); f.fail('storage')
-    await expect(f.service.afterReview({ userId: 'user-a', session: session() })).rejects.toThrow()
-    await f.repository.update('user-a', profile => {
-      const cache = profile.session_extractions as Record<string, unknown>
-      for (let index = 0; index < 110; index++) cache[`old-${index}`] = { session_summary: 'old' }
-    })
-    f.fail('none')
-    await f.service.afterReview({ userId: 'user-a', session: session('new-session') })
-    const before = await f.repository.load('user-a')
-    expect((before.session_extractions as Record<string, unknown>)['session-1']).toEqual(extraction)
-    expect(Object.keys(before.session_extractions as object).length).toBeLessThanOrEqual(101)
-    const publicProfile = await f.service.get({ userId: 'user-a', requestId: 'get', signal: new AbortController().signal })
-    expect(publicProfile).not.toHaveProperty('_pending_memory')
-    await f.service.afterReview({ userId: 'user-a', session: session() })
-    expect((await f.repository.load('user-a')).stats).toEqual(before.stats)
-    await f.service.afterReview({ userId: 'user-a', session: session() })
-    expect((await f.repository.load('user-a')).stats).toEqual(before.stats)
-    expect(f.calls()).toBe(2)
-  })
-
-  test('keeps pending snapshots intact when merging portable profiles', async () => {
-    const f = await fixture(); f.fail('storage')
-    await expect(f.service.afterReview({ userId: 'user-a', session: session() })).rejects.toThrow()
-    const pending = await f.repository.load('user-a')
-    const imported = mergeProfiles(defaultProfile(), pending)
-    expect(imported._pending_memory).toEqual(pending._pending_memory)
-    const conflicting = structuredClone(pending)
-    conflicting._pending_memory!['session-1']!.entries[0]!.content = 'conflicting archive'
-    ;(conflicting.session_extractions as Record<string, unknown>)['session-1'] = { session_summary: 'conflicting' }
-    const merged = mergeProfiles(pending, conflicting)
-    expect(merged._pending_memory).toEqual(pending._pending_memory)
-    expect((merged.session_extractions as Record<string, unknown>)['session-1']).toEqual(extraction)
-    const completed = structuredClone(pending); delete completed._pending_memory
-    expect(mergeProfiles(completed, conflicting)._pending_memory).toBeUndefined()
-  })
-
-  test('rejects an extraction missing required arrays without changing the profile', async () => {
-    const f = await fixture()
-    f.deps.ai.complete = async () => JSON.stringify({ avg_score: 7 })
-    f.deps.embeddings.embed = async () => { throw new Error('unconfigured') }
-    await expect(f.service.afterReview({ userId: 'user-a', session: session() })).rejects.toThrow('画像提取失败')
-    expect((await f.repository.load('user-a')).stats.total_sessions).toBe(0)
-    expect((await f.repository.load('user-a'))._pending_memory).toBeUndefined()
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(0)
-  })
-
-  test('does not apply an invalid extraction after either retry', async () => {
-    const f = await fixture(); f.fail('storage')
-    let calls = 0
-    f.deps.ai.complete = async () => { calls++; return '{}' }
-    const input = { userId: 'user-a', session: session() }
-    await expect(f.service.afterReview(input)).rejects.toThrow()
-    expect((await f.repository.load('user-a')).stats.total_sessions).toBe(0)
-    expect((await f.repository.load('user-a'))._pending_memory).toBeUndefined()
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(0)
-    expect(calls).toBe(2)
-  })
-
-  for (const mode of ['topic_drill', 'jd_prep', 'resume', 'recording'] as const) {
-    test(`${mode}: HTTP retry preserves the saved review and completes only the failed profile work`, async () => {
-      const f = await fixture()
-      const sessions = new BunInterviewSessionRepository(f.path); sessions.initialize()
-      cleanups.push(async () => sessions.close())
-      const saved = { ...session(), mode }
-      await sessions.create({ sessionId: saved.session_id, userId: saved.user_id, mode, topic: saved.topic!, questions: saved.questions })
-      await sessions.saveReview({ sessionId: saved.session_id, userId: saved.user_id, review: saved.review!, scores: saved.scores, overall: saved.overall })
-      const queued: TaskRecord[] = []
-      const tasks: InterviewDependencies['tasks'] = {
-        async enqueue(input) { input.prepareSource?.(); const task: TaskRecord = { task_id: input.taskId, user_id: input.userId, type: input.type, payload: input.payload, status: 'pending', result: null, error: null, attempts: 0, created_at: '', updated_at: '' }; queued.push(task); return task },
-        async get() { return undefined },
-      }
-      let reviewCalls = 0
-      const ai: InterviewDependencies['ai'] = { async complete() { reviewCalls++; throw new Error('Must not regenerate saved review') }, async *stream() {} }
-      const interview = new InterviewService({
-        sessions, tasks, ai, profile: f.service,
-        states: unavailable as InterviewDependencies['states'], ids: { next: () => 'unused' },
-        resume: unavailable as InterviewDependencies['resume'], knowledge: unavailable as InterviewDependencies['knowledge'],
-        knowledgeStore: unavailable as InterviewDependencies['knowledgeStore'], settings: unavailable as InterviewDependencies['settings'],
-      })
-      const recording = new RecordingService({ sessions, tasks, ai, profile: f.service, ids: { next: () => 'unused' }, transcription: { async transcribe() { throw new Error('Must not transcribe') } } })
-      const run = (task: TaskRecord) => mode === 'recording' ? recording.runAnalysisTask(task) : interview.runReviewTask(task)
-      // First post-review attempt fails. The actual handler must expose the existing retry flag.
-      f.fail('storage')
-      await run({ task_id: saved.session_id, user_id: saved.user_id, type: `${mode}_review`, payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' })
-      expect((await sessions.get(saved.session_id, saved.user_id))?.meta.profile_extract_failed).toBeTrue()
-      const before = await f.repository.load(saved.user_id)
-      const app = boundaryApp({ interview, profile: f.service })
-      const url = `/api/interview/review/${saved.session_id}/generate`
-      expect((await app.request(url, { method: 'POST' })).status).toBe(401)
-      f.fail('none')
-      const response = await app.request(url, { method: 'POST', headers: jsonHeaders })
-      expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({ status: 'pending' })
-      expect(queued).toHaveLength(1)
-      expect(queued[0]!.payload.profile_only).toBeTrue()
-      await run(queued[0]!)
-      const after = await sessions.get(saved.session_id, saved.user_id)
-      expect(after).toMatchObject({ status: 'reviewed', review: saved.review, scores: saved.scores, meta: { profile_extract_failed: false } })
-      expect((await f.repository.load(saved.user_id)).stats).toEqual(before.stats)
-      expect(await f.vectors.listProfileMemories({ userId: saved.user_id })).toHaveLength(3)
-      expect(f.calls()).toBe(1)
-      expect(reviewCalls).toBe(0)
-      const duplicate = await app.request(url, { method: 'POST', headers: jsonHeaders })
-      expect(await duplicate.json()).toMatchObject({ status: 'done' })
-      expect(queued).toHaveLength(1)
-    })
-  }
-
-  test('concurrent processing applies a session only once', async () => {
-    const f = await fixture()
-    await Promise.all([f.service.afterReview({ userId: 'user-a', session: session() }), f.service.afterReview({ userId: 'user-a', session: session() })])
-    expect((await f.repository.load('user-a')).stats.total_sessions).toBe(1)
-    expect((await f.repository.load('user-a')).weak_points[0]?.sr?.repetitions).toBe(1)
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(3)
-  })
-
+async function legacyVectorFixture() {
+  const root = await mkdtemp(join(tmpdir(), 'techspar-legacy-vector-')), path = join(root, 'vectors.sqlite'), vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
+  cleanups.push(async () => { vectors.close(); await rm(root, { recursive: true }) })
+  return { path, vectors }
+}
+describe('legacy vector transaction compatibility', () => {
   test('replaces only the intended session and rolls back the whole replacement on an insert failure', async () => {
-    const f = await fixture()
+    const f = await legacyVectorFixture()
     const entry: ProfileMemoryEntry = { chunkType: 'insight', content: 'old', sessionId: 'session-1', embedding: Float32Array.from([1, 0]), createdAt: '2026-01-01T00:00:00Z' }
     await f.vectors.appendProfileMemories({ userId: 'user-a', entries: [entry, { ...entry, sessionId: 'other' }] })
     await f.vectors.appendProfileMemories({ userId: 'user-b', entries: [entry] })

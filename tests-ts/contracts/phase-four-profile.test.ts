@@ -1,11 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { defaultProfile, ProfileService, type CandidateProfile, type InterviewSession, type ProfileDependencies } from '@techspar/core'
-import { BunKnowledgeVectorRepository } from '@techspar/db'
-import { FileCandidateProfileRepository } from '@techspar/platform'
-import { boundaryApp, jsonHeaders, unavailable } from './test-app.ts'
+import { defaultProfile, type CandidateProfile, type InterviewSession } from '@techspar/core'
+import { profileSourceFixture } from '../helpers/profile-source-fixture.ts'
+import { boundaryApp, jsonHeaders } from './test-app.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!() })
@@ -17,45 +13,28 @@ const session: InterviewSession = {
 }
 
 async function fixture(output: unknown, initial = defaultProfile()) {
-  const root = await mkdtemp(join(tmpdir(), 'techspar-profile-output-'))
-  const repository = new FileCandidateProfileRepository(root)
-  const vectors = new BunKnowledgeVectorRepository(join(root, 'profile.db')); vectors.initialize()
-  await repository.save('user-a', initial)
-  const saved = spyOn(repository, 'save'); const updated = spyOn(repository, 'update')
-  const replaced = spyOn(vectors, 'replaceSessionMemories'); const appended = spyOn(vectors, 'appendProfileMemories')
-  cleanups.push(async () => {
-    saved.mockRestore(); updated.mockRestore(); replaced.mockRestore(); appended.mockRestore()
-    vectors.close(); await rm(root, { recursive: true, force: true })
-  })
-  let llmCalls = 0; let embeddingCalls = 0
-  const service = new ProfileService({
-    context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }),
-    repository, vectors,
+  let llmCalls = 0, embeddingCalls = 0
+  const f = await profileSourceFixture({
     ai: { async complete() { llmCalls++; return JSON.stringify(output) }, async *stream() {} },
-    embeddings: {
-      async embed(_context, texts) { embeddingCalls++; return texts.map(text => Float32Array.from(text.startsWith('SQL') ? [0, 1] : [1, 0])) },
-      async signature() { return 'synthetic' }, reset() {},
-    },
-    sessions: unavailable as ProfileDependencies['sessions'], tasks: unavailable as ProfileDependencies['tasks'],
-    resume: unavailable as ProfileDependencies['resume'], knowledgeStore: unavailable as ProfileDependencies['knowledgeStore'],
+    embeddings: { async embed(_context, texts) { embeddingCalls++; return texts.map(text => Float32Array.from(text.startsWith('SQL') ? [0, 1] : [1, 0])) }, async signature() { return 'a'.repeat(64) }, reset() {} },
   })
-  const app = boundaryApp({ profile: service })
-  return {
-    service, repository, vectors, saved, updated, replaced, appended,
-    calls: () => ({ llmCalls, embeddingCalls }),
-    readBytes: () => readFile(join(root, 'users/user-a/profile/profile.json')),
-    request: () => app.request('/api/profile', { headers: jsonHeaders }),
-  }
+  f.seedProfile(initial); await f.seedSession(session)
+  const saved = spyOn(f.repository, 'preserveArtifact'), updated = spyOn(f.repository, 'appendEvent'), replaced = spyOn(f.indexStore, 'finish'), appended = spyOn(f.indexStore, 'begin')
+  cleanups.push(async () => { saved.mockRestore(); updated.mockRestore(); replaced.mockRestore(); appended.mockRestore(); f.close() })
+  const app = boundaryApp({ profile: f.service })
+  return { ...f, saved, updated, replaced, appended, calls: () => ({ llmCalls, embeddingCalls }),
+    readBytes: async () => Buffer.from(JSON.stringify(f.repository.sources.flatMap(source => [...source.list(f.database, 'user-a')]))),
+    request: () => app.request('/api/profile', { headers: jsonHeaders }) }
 }
 
 async function rejectsBeforeWrites(output: unknown) {
   const f = await fixture(output)
   const before = await f.readBytes()
-  await expect(f.service.afterReview({ userId: 'user-a', session })).rejects.toThrow('画像提取失败')
-  expect(f.calls()).toEqual({ llmCalls: 2, embeddingCalls: 0 })
+  await expect(f.run(() => f.service.afterReview({ userId: 'user-a', session }))).rejects.toThrow()
+  expect(f.calls()).toEqual({ llmCalls: 1, embeddingCalls: 0 })
   for (const write of [f.saved, f.updated, f.replaced, f.appended]) expect(write).not.toHaveBeenCalled()
   expect(await f.readBytes()).toEqual(before)
-  expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toEqual([])
+  expect(f.repository.memorySource('user-a').entries).toEqual([])
   // Repeated real HTTP reads must remain healthy after rejecting the model output.
   for (let i = 0; i < 2; i++) {
     const response = await f.request()
@@ -64,7 +43,7 @@ async function rejectsBeforeWrites(output: unknown) {
   }
 }
 
-describe('profile review regressions at file, vector and HTTP boundaries', () => {
+describe('profile review regressions at source, index and HTTP boundaries', () => {
   const validActions = [
     { action: 'ADD', description: '先给结论', snippet: '先说核心再给例子', evidence_snippet: '' },
     { action: 'NOOP', description: '', snippet: '', evidence_snippet: '' },
@@ -80,12 +59,12 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     const behavior = { id: signalId, namespace: 'communication', polarity: 'negative', ...operation }
     const output = { ...extraction, behavior_signals: [behavior] }
     const f = await fixture(output, initial)
-    expect(await f.service.afterReview({ userId: 'user-a', session })).toEqual(output)
+    expect(await f.run(() => f.service.afterReview({ userId: 'user-a', session }))).toEqual(output)
     expect(f.calls().llmCalls).toBe(1)
     const stored = await f.repository.load('user-a')
     expect(stored).toMatchObject({ stats: { total_sessions: 1 }, weak_points: [{ point: 'GIL 机制' }], strong_points: [{ point: 'SQL 索引' }] })
     expect(stored._pending_memory?.[session.session_id]).toBeUndefined()
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(3)
+    expect(f.repository.memorySource('user-a').entries.filter(entry => entry.sessionId === session.session_id)).toHaveLength(3)
     const response = await f.request()
     expect(response.status).toBe(200)
     const body = await response.json() as CandidateProfile
@@ -93,10 +72,10 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     if (operation.action === 'NOOP') expect(body.behavior_signals[signalId]).toEqual(beforeSignal)
     if (operation.action === 'UPDATE') expect(body.behavior_signals[signalId]).toMatchObject({ times_seen: 2, examples: [{ snippet: operation.snippet }] })
     if (operation.action === 'IMPROVE') expect(body.behavior_signals[signalId]).toMatchObject({ improved: true, history: [{ event: 'improved', evidence: operation.evidence_snippet }] })
-    await f.service.afterReview({ userId: 'user-a', session })
+    await f.run(() => f.service.afterReview({ userId: 'user-a', session }))
     expect(f.calls().llmCalls).toBe(1)
     expect((await f.repository.load('user-a')).stats.total_sessions).toBe(1)
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(3)
+    expect(f.repository.memorySource('user-a').entries.filter(entry => entry.sessionId === session.session_id)).toHaveLength(3)
   })
 
   const invalidActions = [
@@ -139,15 +118,14 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     const observation = {
       first_seen: '', last_seen: '', times_seen: 0, improved: false, improved_at: '', archived: false,
       archived_at: '', archived_reason: '', source: '', axis: '', confidence: 0,
-      history: [{ date: '', event: '', evidence: '', score: 0, provider_event: { kept: true } }],
-      provider_observation: { kept: true },
+      history: [{ date: '', event: '', evidence: '', score: 0 }],
     }
     const output = { ...extraction,
       weak_points: [{ ...extraction.weak_points[0], ...observation, sr: { interval_days: 0, ease_factor: 1.3, repetitions: 0, next_review: '', last_score: 0 }, consolidates: [''], user_acknowledged: false }],
       strong_points: [{ ...extraction.strong_points[0], ...observation }],
     }
     const f = await fixture(output)
-    await f.service.afterReview({ userId: 'user-a', session })
+    await f.run(() => f.service.afterReview({ userId: 'user-a', session }))
     const response = await f.request()
     expect(response.status).toBe(200)
     const body = await response.json() as CandidateProfile
@@ -161,6 +139,6 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     }
     expect((body.weak_points[0]!.history as Array<Record<string, unknown>>)[0]).toMatchObject({ event: 'reviewed', score: 7 })
     expect(body.session_extractions).toMatchObject({ [session.session_id]: output })
-    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(3)
+    expect(f.repository.memorySource('user-a').entries.filter(entry => entry.sessionId === session.session_id)).toHaveLength(3)
   })
 })

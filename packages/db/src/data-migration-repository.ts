@@ -9,6 +9,7 @@ import { personalArchiveSnapshot, personalTables } from './personal-archive.ts'
 import { initializePersonalBusinessSchema } from './personal-agent-repository.ts'
 import { readCommittedPersonalSource } from './personal-source-repository.ts'
 import { captureStoredSession, legacySessionMessages, readCommittedSessionSource, type StoredSessionRow } from './session-source-repository.ts'
+import { copyPersonalProfile, profileArchiveSnapshot } from './profile-archive.ts'
 
 const TABLES = {
   sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, mode TEXT NOT NULL, topic TEXT, meta TEXT DEFAULT '{}', questions TEXT DEFAULT '[]', transcript TEXT DEFAULT '[]', scores TEXT DEFAULT '[]', weak_points TEXT DEFAULT '[]', overall TEXT DEFAULT '{}', reference_answers TEXT DEFAULT '{}', review TEXT, status TEXT DEFAULT 'ongoing', review_error TEXT, user_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)` },
@@ -193,6 +194,16 @@ export class BunDataMigrationRepository implements MigrationDatabase {
         copyPersonalKnowledge(source, target, userId)
         copySessionSource(source, target, userId)
         copyPersonalAgent(source,target,userId)
+        copyPersonalProfile(source, target, userId, reference => {
+          snapshotBlob(source, userId, reference, { label: '画像原材料', code: 'invalid_archive_profile' })
+          for (const table of ['sync_blobs', 'sync_blob_chunks'] as const) if (!exists(target, table)) target.exec(RESUME_TABLES[table])
+          if (target.query('SELECT 1 FROM sync_blobs WHERE account_id=? AND handle=?').get(userId, reference.handle)) return
+          for (const table of ['sync_blobs', 'sync_blob_chunks'] as const) {
+            const fields = RESUME_COLUMNS[table]
+            if (columns(source, table).length !== fields.length || !fields.every(field => columns(source, table).includes(field))) throw new AppError('画像附件表结构无法导出，请升级', 409, 'archive_upgrade_required')
+            for (const blob of archiveRows<Record<string, unknown>>(source, `SELECT ${fields.join(',')} FROM ${table} WHERE account_id=? AND handle=?`, userId, reference.handle)) target.query(`INSERT INTO ${table}(${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`).run(...fields.map(field => blob[field] as never))
+          }
+        })
       }).deferred()
       target.exec('VACUUM')
       target.close(); source.close()
@@ -406,6 +417,14 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     const directory=await mkdtemp(join(tmpdir(),'techspar-personal-snapshot-')),path=join(directory,'snapshot.sqlite')
     let db:Database|undefined
     try{await Bun.write(path,bytes);db=new Database(path,{readonly:true});return personalArchiveSnapshot(db,(owner,ref)=>snapshotBlob(db!,owner,ref,{label:'个人原件',code:'invalid_archive_personal'}),expectedOwner,files)}finally{db?.close();await rm(directory,{recursive:true,force:true})}
+  }
+  async profileSnapshot(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, import('@techspar/core').ProfileArchiveSnapshot>> {
+    const directory = await mkdtemp(join(tmpdir(), 'techspar-profile-archive-')), path = join(directory, 'snapshot.sqlite')
+    let database: Database | undefined
+    try {
+      await Bun.write(path, bytes); database = new Database(path, { readonly: true })
+      return await profileArchiveSnapshot(database, (owner, ref) => snapshotBlob(database!, owner, ref, { label: '画像原材料', code: 'invalid_archive_profile' }), expectedOwner)
+    } finally { database?.close(); await rm(directory, { recursive: true }) }
   }
   async importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite', sourceModules: readonly string[] = []) {
     const directory = await mkdtemp(join(tmpdir(), 'techspar-import-db-')); const sourcePath = join(directory, 'interviews.db'); await Bun.write(sourcePath, bytes)

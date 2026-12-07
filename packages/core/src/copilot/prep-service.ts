@@ -10,6 +10,7 @@ import { commitTaskResult, rejectedTaskWrite } from '../interview/task-queue.ts'
 import { INTERVIEW_PHASES } from '../interview/model.ts'
 import type { CopilotDependencies, CopilotPrepUseCases, SearchResult } from './ports.ts'
 import { COPILOT_COMPANY_PROMPT, COPILOT_FIT_PROMPT, COPILOT_JD_PROMPT, COPILOT_RISK_PROMPT, COPILOT_STRATEGY_PROMPT } from './prompts.ts'
+import { profileCommandDigest } from '../profile/source-commands.ts'
 
 function id(context: RequestContext): string { if (!context.userId) throw new AuthenticationError(); return context.userId }
 function object(value: unknown): Record<string, unknown> { return isRecord(value) ? value : {} }
@@ -192,6 +193,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     if (!prep) throw new Error('Prep session not found')
     const context = newContext(task, execution)
     try {
+      const profileBasis = this.deps.profile.sourceBasis?.(task.user_id)
       await this.deps.repository.updatePrepProgress(prepId, task.user_id, '正在并行分析公司信息、岗位要求和简历匹配度...')
       const [services, resumeText, profileSummary, profile] = await Promise.all([
         this.deps.settings.loadProvider(task.user_id).then((value) => value.services),
@@ -226,7 +228,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
       const result = { user_id: task.user_id, jd_text: prep.jd_text, resume_context: resumeText.slice(0, 2000), profile, company_report: companyReportText, jd_analysis: jdAnalysis, fit_report: fitReport, question_strategy_tree: strategy, risk_map: risk.risk_map, risk_summary: risk.risk_summary, prep_hints: risk.prep_hints, status: 'done', progress: '准备完成', error: '' }
       await commitTaskResult(execution, { kind: 'copilot_prep', prepId, result }, () => this.deps.repository.completePrep(prepId, task.user_id, result))
       const predicted = Array.isArray(fitReport.gaps) ? fitReport.gaps.flatMap((raw) => { const gap = object(raw); return gap.risk === 'high' && typeof gap.point === 'string' ? [gap.point] : [] }) : []
-      if (predicted.length && this.deps.profile.addPredictedWeakPoints) { try { await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: prep.position || '综合', points: predicted }) } catch { /* prep result remains usable */ } }
+      if (predicted.length && this.deps.profile.addPredictedWeakPoints) await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: prep.position || '综合', points: predicted, prepId, sourceHash: await profileCommandDigest({ prep_id: prepId, result }), profileBasis, execution })
       return { prep_id: prepId, status: 'done' }
     } catch (error) {
       if (execution?.signal.aborted || rejectedTaskWrite(error)) throw error

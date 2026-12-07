@@ -1,18 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { DrillLearningService, ProfileService, type ChatCompleteOptions, type ChatMessage, type DrillSessionView, type ProfileDependencies, type RequestContext, type TextGenerationUseCases } from '@techspar/core'
-import { BunInterviewSessionRepository } from '@techspar/db'
-import { FileCandidateProfileRepository } from '@techspar/platform'
+import { DrillLearningService, type ChatCompleteOptions, type ChatMessage, type DrillSessionView, type ProfileDependencies, type RequestContext, type TextGenerationUseCases } from '@techspar/core'
+import { profileSourceFixture } from './helpers/profile-source-fixture.ts'
 import { DrillQuickAnswerResponseSchema, DrillSessionSchema, ResumeDrillPlanSchema } from '@techspar/contracts'
 import { teachingDiagrams, learnerDiagram } from './fixtures/teaching-diagrams.ts'
 import { boundaryApp, jsonHeaders } from './contracts/test-app.ts'
 
 const context: RequestContext = { userId: 'user-a', requestId: 'test', signal: new AbortController().signal }
-const roots: string[] = []
-const repositories: BunInterviewSessionRepository[] = []
-afterEach(async () => { for (const repo of repositories.splice(0)) repo.close(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
+const sourceClosers: Array<() => void> = []
+afterEach(() => { for (const close of sourceClosers.splice(0).reverse()) close() })
 const generated = (count = 4, code = true) => JSON.stringify({ questions: Array.from({ length: count }, (_, index) => ({ question: code ? '分析消息重复处理：\n```java\nconsume(message);\n```' : '分析消息重复处理', focus_area: '消息幂等', difficulty: 2, options: count === 4 && index === 1 ? ['数据库约束', '进程内标记'] : [] })) })
 const textTeaching = { version: 1 as const, mode: 'text' as const, terms: [], assumptions: [] }
 const feedback = (score = 9, extra: Record<string, unknown> = {}) => JSON.stringify({ teaching: textTeaching, ...extra, score, correct_points: ['识别重复风险'], missing_points: score < 8 ? ['失败边界'] : [], misconceptions: [], short_answer: '核心答法示例', detailed_answer: '原理和边界的合成讲解' })
@@ -26,16 +21,17 @@ class FakeAi implements TextGenerationUseCases {
   async *stream() {}
 }
 async function fixture(replies: string[] = []) {
-  const root = await mkdtemp(join(tmpdir(), 'techspar-drill-')); roots.push(root)
-  const sessions = new BunInterviewSessionRepository(join(root, 'test.db')); sessions.initialize(); repositories.push(sessions)
-  const repository = new FileCandidateProfileRepository(root)
   const ai = new FakeAi(replies)
   const forbidden = new Proxy({}, { get() { return () => { throw new Error('unexpected profile provider call') } } })
-  const profile = new ProfileService({ repository, sessions, ai, context: (userId: string, operation: string) => ({ ...context, userId, requestId: `profile:${operation}:${userId}` }), embeddings: forbidden, vectors: forbidden, tasks: forbidden, resume: forbidden, knowledgeStore: forbidden } as unknown as ProfileDependencies)
+  const f = await profileSourceFixture({ context, ai, embeddings: forbidden as ProfileDependencies['embeddings'] }); sourceClosers.push(f.close)
+  await f.users.create({ id: 'user-b', email: 'user-b@example.test', password: 'unused', name: '另一合成账户' })
+  const sessions = f.sessions, repository = f.repository, profile = f.service
   let date = new Date('2026-10-13T10:00:00Z'); let counter = 0; let knowledge = '合成测试资料：讨论消息幂等、并发与失败边界。'
   const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return { java: { name: 'Java 后端', icon: '', dir: 'java' } } }, async sourceRevision() { return undefined }, async saveTopics() {}, async createTopic() {}, async updateTopic() {}, async removeTopic() { return false }, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
-  const service = new DrillLearningService({ sessions, profile, ai, ids: { next() { return 'learning-' + ++counter } }, knowledge: { async context() { return knowledge } }, knowledgeStore, clock: () => date })
-  return { service, sessions, repository, profile, ai, setDate(value: string) { date = new Date(value) }, setKnowledge(value: string) { knowledge = value } }
+  const useCases = new DrillLearningService({ sessions, profile, ai, ids: { next() { return 'learning-' + ++counter } }, knowledge: { async context() { return knowledge } }, knowledgeStore, clock: () => date })
+  // Direct use-case calls enter the same request source scope as HTTP middleware.
+  const service = new Proxy(useCases, { get(target, property, receiver) { const value = Reflect.get(target, property, receiver); return typeof value === 'function' ? (...args: unknown[]) => f.run(() => value.apply(target, args), args[0] as RequestContext) : value } })
+  return { service, sessions, repository, profile, ai, run: f.run, seedProfile: f.seedProfile, setDate(value: string) { date = new Date(value) }, setKnowledge(value: string) { knowledge = value } }
 }
 async function action(f: Awaited<ReturnType<typeof fixture>>, session: DrillSessionView, input: { action: 'hint' | 'explain' | 'diagram' | 'redraw' | 'expose' | 'answer' | 'recall' | 'variant'; question_id?: string; answer?: string; reason?: 'forgot' }) {
   return f.service.act(context, session.session_id, { revision: session.state.revision, question_id: '1', ...input })
@@ -62,7 +58,7 @@ describe('guided learning, canonical evidence and review schedule', () => {
     expect(s.state.questions.map(q => q.kind)).toEqual(['judgment', 'choice', 'code', 'scenario'])
     expect(Object.values(s.state.progress)).toEqual(Array.from({ length: 4 }, () => ({ hints: [] })))
     expect(DrillSessionSchema.safeParse(s).success).toBeTrue()
-    expect(await f.service.session(context, s.session_id)).toEqual(s)
+    expect(await f.service.session(context, s.session_id)).toEqual({ ...s, read_only: false })
     expect((await f.service.queue(context)).active_sessions).toHaveLength(1)
     await expect(f.service.session({ ...context, userId: 'user-b' }, s.session_id)).rejects.toMatchObject({ status: 404 })
     expect((await f.service.queue({ ...context, userId: 'user-b' })).items).toEqual([])
@@ -179,7 +175,8 @@ describe('guided learning, canonical evidence and review schedule', () => {
     const f = await fixture([generated(), feedback(2)])
     let s = await f.service.start(context, { topic: 'java', source: 'new' })
     s = await action(f, s, { action: 'answer', answer: '旧错题' })
-    await f.repository.update('user-a', profile => { profile.weak_points[0]!.archived = true })
+    const archived = await f.repository.load('user-a'); archived.weak_points[0]!.archived = true
+    f.seedProfile(archived)
     expect((await f.service.queue(context)).items).toEqual([])
   })
   test('a bare choice letter remains incomplete even if the provider over-scores it', async () => {
@@ -190,10 +187,12 @@ describe('guided learning, canonical evidence and review schedule', () => {
   })
   test('historical mistakes retain original answer and unknown assistance, including old records beyond 50 sessions', async () => {
     const f = await fixture()
+    await f.run(async () => {
     await f.sessions.create({ sessionId: 'legacy', userId: 'user-a', mode: 'topic_drill', topic: 'java', questions: [{ id: 2, question: '旧题', focus_area: '事务传播' }] })
     await f.sessions.saveAnswers('legacy', 'user-a', [{ question_id: 2, answer: '原始错误回答' }])
     await f.sessions.saveReview({ sessionId: 'legacy', userId: 'user-a', review: '旧复盘', scores: [{ question_id: 2, score: 3, assessment: '遗漏边界' }], overall: { avg_score: 3 } })
     for (let i = 0; i < 51; i++) await f.sessions.create({ sessionId: 'empty-' + i, userId: 'user-a', mode: 'topic_drill', topic: 'java' })
+    })
     const queue = await f.service.queue(context, 'java')
     expect(queue.items[0]).toMatchObject({ question: '旧题', answer: '原始错误回答', assessment: '遗漏边界', evidence: 'historical_unknown', due: true })
     await expect(f.service.start(context, { topic: 'java', source: 'mistakes', points: ['伪造薄弱点'] })).rejects.toMatchObject({ status: 409 })
@@ -281,7 +280,7 @@ describe('resume-driven outline and the existing learning pipeline', () => {
     const plan = await f.service.previewResume(context, resumeSource)
     expect(ResumeDrillPlanSchema.safeParse(plan).success).toBeTrue()
     expect(plan).toMatchObject({ source: resumeSource, confirmed: false, selected: [], warnings: ['时间：待补', '负责合同状态机与合同编号幂等控制，通过 RabbitMQ 事件同步合同状态，解决重复回调与重复消费问题。效率提升约30%，统计口径待确认。'] })
-    expect(await f.service.resumePlans(context)).toEqual([plan])
+    expect(await f.service.resumePlans(context)).toEqual([{ ...plan, read_only: false }])
     expect(await f.service.resumePlans({ ...context, userId: 'user-b' })).toEqual([])
     expect((await f.service.queue(context)).active_sessions).toEqual([])
     expect((await f.sessions.get(plan.plan_id, 'user-a'))?.status).toBe('prepared')
@@ -324,7 +323,7 @@ describe('resume-driven outline and the existing learning pipeline', () => {
       f.ai.replies.push(outline()); await f.service.previewResume(context, { ...resumeSource, id: 'later-' + i })
     }
     expect((await f.service.resumePlans(context)).some(plan => plan.plan_id === first.plan_id)).toBeFalse()
-    expect(await f.service.resumePlan(context, first.plan_id)).toEqual(first)
+    expect(await f.service.resumePlan(context, first.plan_id)).toEqual({ ...first, read_only: false })
     await expect(f.service.resumePlan({ ...context, userId: 'user-b' }, first.plan_id)).rejects.toMatchObject({ status: 404 })
   })
   test('only selected outline points can start training', async () => {
@@ -391,7 +390,7 @@ describe('resume-driven outline and the existing learning pipeline', () => {
     const plan = await confirmedPlan(f)
     let s = await f.service.startResume(context, { plan_id: plan.plan_id, point_id: '1', stage: 'expression' })
     s = await action(f, s, { action: 'answer', answer: '遗漏表达依据' })
-    await f.sessions.delete(s.session_id, 'user-a')
+    await f.run(() => f.sessions.delete(s.session_id, 'user-a'))
     f.setDate('2026-10-14T10:00:00Z')
     expect((await f.service.queue(context)).items[0]).toMatchObject({ axis: 'performance', question: null, due: true })
     await expect(f.service.start(context, { topic: 'java', source: 'due' })).rejects.toMatchObject({ status: 422 })
@@ -522,7 +521,7 @@ describe('diagram learning and persistent, grounded follow-up', () => {
       const calls = f.ai.calls.length
       s = await action(f, s, { action: 'diagram' })
       expect(f.ai.calls).toHaveLength(calls)
-      expect(await f.service.session(context, s.session_id)).toEqual(s)
+      expect(await f.service.session(context, s.session_id)).toEqual({ ...s, read_only: false })
     }
   })
   test('adding a diagram retains the original grade and uses the same reference even after knowledge changes', async () => {

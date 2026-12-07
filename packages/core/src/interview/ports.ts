@@ -87,8 +87,9 @@ export interface CandidateProfilePort {
   summary(userId: string, topic?: string, memoryQuery?: string): Promise<string>
   targetRole(userId: string): Promise<string>
   updateTargetRole(userId: string, role: string): Promise<void>
-  afterReview?(input: { userId: string; session: InterviewSession }): Promise<Record<string, unknown> | undefined>
-  addPredictedWeakPoints?(input: { userId: string; topic: string; points: string[] }): Promise<void>
+  sourceBasis?(userId: string): import('@techspar/contracts').SyncProfileBasis
+  afterReview?(input: { userId: string; session: InterviewSession; execution?: TaskExecution }): Promise<Record<string, unknown> | undefined>
+  addPredictedWeakPoints?(input: { userId: string; topic: string; points: string[]; prepId: string; sourceHash: string; profileBasis?: import('@techspar/contracts').SyncProfileBasis; execution?: TaskExecution }): Promise<void>
 }
 
 export interface InterviewUseCases {

@@ -32,7 +32,7 @@ export interface ProfileSourceRepository {
   updateIdentity(userId: string, patch: { name?: string; target_role?: string }, expected: SyncProfileBasis): void
   chooseBaseline(userId: string, baselineId: string, expected: SyncProfileBasis): void
   appendHistory(userId: string, capsule: SyncProfileHistoryCapsule): string
-  preserveArtifact(userId: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input'>): ProfileSourceArtifact
+  preserveArtifact(userId: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input' | 'history_input'>): ProfileSourceArtifact
   appendEvent(userId: string, eventId: string, expected: SyncProfileBasis, body: SyncProfileEventBody, occurredAt: string): void
   viewed(userId: string, marker: ProfileViewMarker): void
   memorySource(userId: string): ProfileMemorySourceSnapshot
@@ -57,6 +57,13 @@ export type ProfileMemorySearchResult = Omit<ProfileMemoryEntry, 'embedding' | '
 export type ProfileMemorySourceEntry = Omit<ProfileMemoryEntry, 'embedding'> & { source_id: string }
 export type ProfileMemorySourceSnapshot = { source_hash: string; basis: SyncProfileBasis; entries: ProfileMemorySourceEntry[] }
 export type ProfileReviewInputSnapshot = { session: InterviewSession; source_hash: string; source: SyncContent; revision: string }
+export interface ProfileReviewInputs {
+  captureProfileInput(userId: string, sessionId: string): ProfileReviewInputSnapshot
+  readProfileInput(userId: string, sessionId: string, revision: string, source: SyncContent): ProfileReviewInputSnapshot
+  assertProfileInput(userId: string, input: ProfileReviewInputSnapshot): void
+  captureTopicProfileInputs(userId: string, topic: string): ProfileReviewInputSnapshot[]
+  assertTopicProfileInputs(userId: string, topic: string, inputs: readonly ProfileReviewInputSnapshot[]): void
+}
 export type ProfileIndexFence = { generation: string; operation_id: string; source_hash: string; configuration_hash: string }
 export type ProfileMemoryIndexStatus = { status: 'missing' | 'building' | 'ready' | 'stale' | 'error'; source_hash: string | null; configuration_hash: string | null; index_version: number; dimension: number | null; entry_count: number; error: string | null }
 export interface ProfileMemoryIndexStore {
@@ -87,12 +94,15 @@ export interface ProfileUseCases {
 
 export type ProfileDependencies = {
   context(userId: string, operation: string): RequestContext
-  repository: CandidateProfileRepository
+  sourceTaskToken(): string | undefined
+  topicName(userId: string, topic: string): string | undefined
+  repository: ProfileSourceRepository
+  reviewInputs: ProfileReviewInputs
+  memories: { memories(context: RequestContext): Promise<Array<ProfileMemorySourceEntry & { embedding: Float32Array }>> }
   sessions: InterviewSessionRepository
   tasks: PersistentTaskDispatcher
   ai: TextGenerationUseCases
   embeddings: EmbeddingUseCases
-  vectors: ProfileVectorMemoryPort
   resume: ResumeUseCases
   knowledgeStore: KnowledgeStore
 }

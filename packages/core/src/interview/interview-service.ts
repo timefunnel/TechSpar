@@ -397,6 +397,9 @@ export class InterviewService implements InterviewUseCases {
     if (!session) throw new AppError('Session not found.', 404)
     if (session.status === 'prepared') throw new AppError('请先开始训练。', 409)
     if (session.meta.drill_learning || session.meta.resume_drill_plan) throw new AppError('带教训练请使用带教页面结束并查看回顾。', 409)
+    const task = await this.deps.tasks.get(sessionId, id)
+    if (task && ['pending', 'running'].includes(task.status)) return { session_id: sessionId, mode: session.mode, status: 'pending' }
+    if (task?.status === 'error' && session.status === 'reviewed') throw new AppError('复盘后续处理失败，请查看任务错误并重试', 409, 'review_processing_failed')
     if (session.status === 'reviewed') return { session_id: sessionId, mode: session.mode, status: 'done' }
     if (session.status === 'reviewing') return { session_id: sessionId, mode: session.mode, status: 'pending' }
     const batchMode = session.mode === 'topic_drill' || session.mode === 'jd_prep'
@@ -419,21 +422,27 @@ export class InterviewService implements InterviewUseCases {
     const session = await this.deps.sessions.get(sessionId, id)
     if (!session) throw new AppError('Session not found.', 404)
     if (session.meta.drill_learning || session.meta.resume_drill_plan) throw new AppError('带教训练不支持重新生成考核评分，请打开带教回顾。', 409)
-    if (session.status === 'reviewed' && !session.meta.profile_extract_failed) return { session_id: sessionId, mode: session.mode, status: 'done' }
+    const task = await this.deps.tasks.get(sessionId, id)
+    if (task && ['pending', 'running'].includes(task.status)) return { session_id: sessionId, mode: session.mode, status: 'pending' }
+    if (session.status === 'reviewed' && !session.meta.profile_extract_failed && task?.status !== 'error') return { session_id: sessionId, mode: session.mode, status: 'done' }
     if (session.status === 'reviewing') return { session_id: sessionId, mode: session.mode, status: 'pending' }
     if (session.status === 'ongoing') throw new AppError('面试尚未结束，请先结束面试再生成复盘。', 400)
     if (!['ended', 'review_failed', 'reviewed'].includes(session.status)) throw new AppError(`当前状态 ${session.status} 不支持重新生成复盘。`, 400)
-    return this.dispatch(session, undefined, session.review != null && Boolean(session.meta.profile_extract_failed))
+    return this.dispatch(session, undefined, session.review != null && (Boolean(session.meta.profile_extract_failed) || task?.status === 'error'))
   }
 
-  private async updateProfile(session: InterviewSession): Promise<void> {
+  private async updateProfile(session: InterviewSession, execution?: TaskExecution): Promise<void> {
     if (!this.deps.profile.afterReview) return
     try {
-      const extraction = await this.deps.profile.afterReview({ userId: session.user_id, session })
+      const extraction = await this.deps.profile.afterReview({ userId: session.user_id, session, execution })
       const metrics = session.mode === 'resume' ? resumeOverall(extraction) : {}
       if (Object.keys(metrics).length) await this.deps.sessions.saveReview({ sessionId: session.session_id, userId: session.user_id, review: session.review || '', scores: session.scores, weakPoints: session.weak_points, overall: { ...session.overall, ...metrics } })
       await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: false })
-    } catch { await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true }) }
+    } catch (error) {
+      try { await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true }) }
+      catch (recordError) { throw new AggregateError([error, recordError], '画像处理失败，失败状态登记也出错') }
+      throw error
+    }
   }
 
   async runReviewTask(task: TaskRecord, execution?: TaskExecution): Promise<Record<string, unknown> | undefined> {
@@ -445,7 +454,7 @@ export class InterviewService implements InterviewUseCases {
       if (task.payload.profile_only === true) {
         if (session.review == null) throw new Error('No saved review to synchronize')
         await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'reviewed', { clearError: true })
-        await this.updateProfile({ ...session, status: 'reviewed' })
+        await this.updateProfile({ ...session, status: 'reviewed' }, execution)
         return { session_id: session.session_id, status: 'done' }
       }
       if (session.mode === 'resume') {
@@ -474,7 +483,7 @@ export class InterviewService implements InterviewUseCases {
         throw new Error(`Unsupported review mode: ${session.mode}`)
       }
       const reviewed = await this.deps.sessions.get(session.session_id, session.user_id)
-      if (reviewed) await this.updateProfile(reviewed)
+      if (reviewed) await this.updateProfile(reviewed, execution)
       return { session_id: session.session_id, status: 'done' }
     } catch (error) {
       if (execution?.signal.aborted || rejectedTaskWrite(error)) throw error
@@ -534,9 +543,9 @@ export class InterviewService implements InterviewUseCases {
     const id = userId(context)
     const [task, session] = await Promise.all([this.deps.tasks.get(taskId, id), this.deps.sessions.get(taskId, id)])
     if (!task && !session) throw new AppError('Task not found.', 404)
-    if (session?.status === 'reviewed') return { status: 'done', type: task?.type || this.taskType(session.mode) }
-    if (session?.status === 'review_failed') return { status: 'error', type: task?.type || this.taskType(session.mode), error: session.review_error }
-    if (!task) return { status: 'pending', type: session ? this.taskType(session.mode) : 'review' }
-    return { status: task.status === 'pending' || task.status === 'running' ? 'pending' : task.status, type: task.type, ...(task.error ? { error: task.error } : {}), ...(task.result || {}) }
+    if (task) return { ...(task.result || {}), status: task.status === 'pending' || task.status === 'running' ? 'pending' : task.status, type: task.type, ...(task.error ? { error: task.error } : {}) }
+    if (session?.status === 'reviewed') return { status: 'done', type: this.taskType(session.mode) }
+    if (session?.status === 'review_failed') return { status: 'error', type: this.taskType(session.mode), error: session.review_error }
+    return { status: 'pending', type: session ? this.taskType(session.mode) : 'review' }
   }
 }

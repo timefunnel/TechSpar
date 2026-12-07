@@ -104,7 +104,7 @@ export class RecordingService implements RecordingUseCases {
     if (task.payload.profile_only === true) {
       if (session.review == null) throw new Error('No saved review to synchronize')
       await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'reviewed', { clearError: true })
-      await this.updateProfile({ ...session, status: 'reviewed' })
+      await this.updateProfile({ ...session, status: 'reviewed' }, execution)
       return { session_id: session.session_id, status: 'done' }
     }
     const transcript = String(session.meta.source_transcript || session.transcript[0]?.content || '').trim()
@@ -149,7 +149,7 @@ export class RecordingService implements RecordingUseCases {
       const result = { sessionId: session.session_id, userId: session.user_id, review, scores, weakPoints: Array.isArray(overall.new_weak_points) ? overall.new_weak_points : [], overall }
       await commitTaskResult(execution, { kind: 'recording_review', ...result }, () => this.deps.sessions.saveReview(result))
       const reviewed = await this.deps.sessions.get(session.session_id, session.user_id)
-      if (reviewed) await this.updateProfile(reviewed)
+      if (reviewed) await this.updateProfile(reviewed, execution)
       return { session_id: session.session_id, status: 'done' }
     } catch (error) {
       if (execution?.signal.aborted || rejectedTaskWrite(error)) throw error
@@ -158,11 +158,15 @@ export class RecordingService implements RecordingUseCases {
     }
   }
 
-  private async updateProfile(session: InterviewSession): Promise<void> {
+  private async updateProfile(session: InterviewSession, execution?: TaskExecution): Promise<void> {
     if (!this.deps.profile.afterReview) return
     try {
-      await this.deps.profile.afterReview({ userId: session.user_id, session })
+      await this.deps.profile.afterReview({ userId: session.user_id, session, execution })
       await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: false })
-    } catch { await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true }) }
+    } catch (error) {
+      try { await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true }) }
+      catch (recordError) { throw new AggregateError([error, recordError], '画像处理失败，失败状态登记也出错') }
+      throw error
+    }
   }
 }

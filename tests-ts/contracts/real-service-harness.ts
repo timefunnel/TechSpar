@@ -3,12 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import {
-  defaultProfile, InterviewService, ProfileService,
-  type CandidateProfile, type CandidateProfileRepository, type InterviewDependencies, type InterviewSession,
+  InterviewService,
+  type CandidateProfile, type InterviewDependencies, type InterviewSession,
   type ProfileDependencies, type TaskRecord, type TextGenerationUseCases,
 } from '@techspar/core'
 import { BunInterviewSessionRepository, BunResumeInterviewStateRepository, BunTaskRepository } from '@techspar/db'
 import { boundaryApp, jsonHeaders, unavailable } from './test-app.ts'
+import { profileSourceFixture } from '../helpers/profile-source-fixture.ts'
 
 export function dependencyStub<T extends object>(methods: Partial<T>): T {
   return new Proxy(methods, {
@@ -18,27 +19,14 @@ export function dependencyStub<T extends object>(methods: Partial<T>): T {
   }) as T
 }
 
-export class MemoryProfileRepository implements CandidateProfileRepository {
-  private readonly values = new Map<string, CandidateProfile>()
-  async load(userId: string) { return structuredClone(this.values.get(userId) ?? defaultProfile()) }
-  async save(userId: string, value: CandidateProfile) { this.values.set(userId, structuredClone(value)) }
-  async update<T>(userId: string, mutate: (value: CandidateProfile) => T | Promise<T>): Promise<T> {
-    const value = await this.load(userId)
-    const result = await mutate(value)
-    await this.save(userId, value)
-    return result
-  }
-}
-
-export async function realServiceHarness(replies: string[] = []) {
+export async function realServiceHarness(replies: string[] = [], sourceSessions = false) {
   const directory = await mkdtemp(join(tmpdir(), 'techspar-response-contract-'))
   const path = join(directory, 'contracts.db')
   const sqlite = new Database(path)
-  const sessions = new BunInterviewSessionRepository(sqlite)
-  const states = new BunResumeInterviewStateRepository(sqlite)
-  const tasks = new BunTaskRepository(sqlite)
+  let sessions = new BunInterviewSessionRepository(sqlite)
+  let states = new BunResumeInterviewStateRepository(sqlite)
+  let tasks = new BunTaskRepository(sqlite)
   sessions.initialize(); states.initialize(); tasks.initialize()
-  const repository = new MemoryProfileRepository()
   const remaining = [...replies]
   const ai: TextGenerationUseCases = {
     async complete() {
@@ -48,17 +36,17 @@ export async function realServiceHarness(replies: string[] = []) {
     },
     async *stream() { throw new Error('Streaming is outside phase two'); yield '' },
   }
-  const dispatcher = { enqueue: tasks.upsert.bind(tasks), get: tasks.get.bind(tasks) }
+  const dispatcher = { enqueue: (input: Parameters<BunTaskRepository['upsert']>[0]) => tasks.upsert(input), get: (taskId: string, userId: string) => tasks.get(taskId, userId) }
   const knowledgeStore = dependencyStub<InterviewDependencies['knowledgeStore']>({
     async loadTopics() { return { typescript: { name: 'TypeScript', icon: '', dir: 'typescript' } } },
     async readHighFrequency() { return '' },
   })
   const resume = dependencyStub<InterviewDependencies['resume']>({ async text() { return '合成测试简历：后端服务项目。' } })
-  const profile = new ProfileService({
-    context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }),
-    repository, sessions, tasks: dispatcher, ai, resume, knowledgeStore,
-    embeddings: unavailable as ProfileDependencies['embeddings'], vectors: unavailable as ProfileDependencies['vectors'],
-  })
+  const sourceProfile = await profileSourceFixture({ database: sqlite, sourceSessions, ai, tasks: dispatcher, embeddings: unavailable as ProfileDependencies['embeddings'] })
+  sourceProfile.deps.resume = resume; sourceProfile.deps.knowledgeStore = knowledgeStore
+  sourceProfile.names.set('typescript', 'TypeScript')
+  const profile = sourceProfile.service, repository = sourceProfile.repository
+  if (sourceSessions) { tasks = sourceProfile.taskRepository; sessions = sourceProfile.sessions; states = new BunResumeInterviewStateRepository(sqlite, sourceProfile.sessionSources) }
   let nextId = 0
   const interview = new InterviewService({
     sessions, states, tasks: dispatcher, ai, resume, profile, knowledgeStore,
@@ -68,9 +56,15 @@ export async function realServiceHarness(replies: string[] = []) {
   })
   const app = boundaryApp({ interview, profile })
   const request = (url: string, method = 'GET', body?: unknown, token = jsonHeaders.authorization) =>
-    app.request(url, { method, headers: { authorization: token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    sourceProfile.run(() => app.request(url, { method, headers: { authorization: token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }))
+
+  async function seedProfile(value: CandidateProfile, userId = 'user-a') {
+    if (!await sourceProfile.users.findById(userId)) await sourceProfile.users.create({ id: userId, email: `${userId}@example.test`, password: 'unused', name: '合成账户' })
+    sourceProfile.seedProfile(value, userId)
+  }
 
   async function seedSession(session: InterviewSession) {
+    if (sourceSessions) { await sourceProfile.seedSession(session); return }
     await sessions.create({ sessionId: session.session_id, userId: session.user_id, mode: session.mode, topic: session.topic ?? undefined, questions: session.questions, meta: session.meta })
     // Simulate imported legacy JSON through the real SQLite reader, including
     // fields that the append-message port does not manufacture itself.
@@ -89,7 +83,7 @@ export async function realServiceHarness(replies: string[] = []) {
   }
 
   return {
-    app, request, interview, profile, repository, sessions, states, tasks, ai, remaining, seedSession, seedTask, sqlite,
+    app, request, interview, profile, repository, sessions, states, tasks, ai, remaining, seedProfile, seedSession, seedTask, sqlite, run: sourceProfile.run,
     async dispose() { sqlite.close(); sessions.close(); states.close(); tasks.close(); await rm(directory, { recursive: true, force: true }) },
   }
 }

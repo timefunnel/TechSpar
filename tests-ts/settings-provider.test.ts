@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  defaultProfile,
   PLATFORM_PROVIDER,
   QuotaExceeded,
   QuotaService,
@@ -19,6 +20,7 @@ import {
   type UserRepository,
 } from '@techspar/core'
 import { FileProviderSettingsRepository } from '@techspar/platform'
+import { profileSourceFixture } from './helpers/profile-source-fixture.ts'
 
 const emptyPlatform: PlatformProviderConfig = {
   llm: { api_base: '', api_key: '', model: '' },
@@ -186,6 +188,9 @@ describe('settings operations', () => {
   })
 
   test('streams rebuild progress and persists the completion time', async () => {
+    const f = await profileSourceFixture({ context: { requestId: 'test', userId: 'user', signal: new AbortController().signal } })
+    try {
+    f.seedProfile({ ...defaultProfile(), weak_points: [{ point: '事件循环', topic: 'runtime', improved: false, archived: false }] })
     const calls: string[] = []
     const service = new SettingsOperationsService({
       chats: {}, embeddingDrivers: {}, embeddings: { async embed(_context: unknown, texts: string[]) { return texts.map(() => Float32Array.from([1])) } },
@@ -193,15 +198,16 @@ describe('settings operations', () => {
       vectors: { async replaceChunks(input: { chunkType: string }) { calls.push(`vectors:${input.chunkType}`) } },
       knowledge: { async loadTopics() { return { typescript: { name: 'TypeScript' } } } },
       personal: { async hasDocuments() { return false } },
-      profile: { async get() { return { weak_points: [{ point: '事件循环', topic: 'runtime', improved: false, archived: false }] } } },
+      profile: f.service, profileIndex: f.index,
       settings: { async saveLastReindexAt(_id: string, value: string) { calls.push(`saved:${value}`) } },
     } as never)
     const events: Array<Record<string, unknown>> = []
-    for await (const event of service.rebuildIndex({ requestId: 'test', userId: 'user', signal: new AbortController().signal })) events.push(event)
+    await f.run(async () => { for await (const event of service.rebuildIndex(f.context)) events.push(event) })
     expect(events.at(-1)).toMatchObject({ done: true, rebuilt: { weak_points: true, personal_documents: false, topics: ['typescript'] } })
     expect(calls).toContain('invalidate:user')
-    expect(calls).toContain('vectors:weak_point')
+    expect(await f.run(() => f.index.status(f.context))).toMatchObject({ status: 'ready', entry_count: 1 })
     expect(calls).toContain('topic:typescript')
     expect(calls.some((value) => value.startsWith('saved:'))).toBe(true)
+    } finally { f.close() }
   })
 })

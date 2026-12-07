@@ -85,6 +85,11 @@ export class BunKnowledgeSourceRepository implements KnowledgeStore {
     this.requireActive()
     return String(this.database.query<{ revision: number }, [string, string]>('SELECT revision FROM knowledge_projection_generations WHERE user_id=? AND topic_id=?').get(account, topic)?.revision ?? 0)
   }
+  profileTopicName(account: string, topic: string): string | undefined {
+    this.requireActive()
+    const source = this.row('knowledge_topic', account, topic)
+    return source ? SyncKnowledgeTopicPayloadSchema.parse(source.payload).name : undefined
+  }
   private validateReferences(account: string): void {
     if (!this.active()) return
     const topics = this.rows('knowledge_topic', account), ids = new Set(topics.map(row => row.entity_id)), directories = new Set(topics.map(row => SyncKnowledgeTopicPayloadSchema.parse(contentOf(row).payload).directoryId))

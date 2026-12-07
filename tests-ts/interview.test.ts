@@ -6,7 +6,6 @@ import { Database } from 'bun:sqlite'
 import {
   InterviewService,
   PersistentTaskQueue,
-  ProfileService,
   ResumeInterviewEngine,
   type CandidateProfilePort,
   type ChatCompleteOptions,
@@ -18,8 +17,8 @@ import {
   type TaskRecord,
   type TextGenerationUseCases,
 } from '@techspar/core'
-import { BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunResumeInterviewStateRepository, BunTaskRepository } from '@techspar/db'
-import { FileCandidateProfileRepository } from '@techspar/platform'
+import { BunInterviewSessionRepository, BunResumeInterviewStateRepository, BunTaskRepository } from '@techspar/db'
+import { profileSourceFixture } from './helpers/profile-source-fixture.ts'
 
 const directories: string[] = []
 async function databasePath(): Promise<string> {
@@ -361,23 +360,22 @@ describe('interview application service', () => {
 
   test('persists resume extraction scores in the session and profile history', async () => {
     const path = await databasePath()
-    const root = join(path, '..')
-    const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
-    const states = new BunResumeInterviewStateRepository(path); states.initialize()
+    const database = new Database(path)
+    try {
     const dimensions = { technical_depth: 8, project_articulation: 7, communication: 6.5, problem_solving: 7.5 }
     const ai = new FakeAi([
       '# 简历面试复盘\n整体表现稳定。',
       JSON.stringify({ session_summary: '表现稳定', weak_points: [], strong_points: [], behavior_signals: [], topic_mastery: {}, avg_score: 7.3, dimension_scores: dimensions }),
     ])
-    const tasks = taskDispatcher()
+    const f = await profileSourceFixture({ database, ai })
+    const sessions = f.sessions, states = new BunResumeInterviewStateRepository(database, f.sessionSources), tasks = taskDispatcher()
     const knowledgeStore = emptyKnowledgeStore()
     const resume = interviewDependencies({ sessions, states, ai }).resume
-    const repository = new FileCandidateProfileRepository(root)
-    const vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
-    const embeddings = { async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1])) }, async signature() { return 'test' }, reset() {} }
-    const candidateProfile = new ProfileService({ repository, sessions, tasks, ai, embeddings, vectors, resume, knowledgeStore, context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }) })
+    const repository = f.repository, candidateProfile = f.service
+    f.deps.resume = resume; f.deps.knowledgeStore = knowledgeStore
     const service = new InterviewService(interviewDependencies({ sessions, states, ai, tasks, knowledgeStore, candidateProfile }))
 
+    await f.run(async () => {
     await sessions.create({ sessionId: 'resume-metrics', userId: 'user-a', mode: 'resume', meta: { target_role: '后端工程师' } })
     await states.save('resume-metrics', 'user-a', {
       messages: [{ role: 'assistant', content: '请介绍服务架构' }, { role: 'user', content: '我使用分层架构并做了压测' }],
@@ -385,13 +383,14 @@ describe('interview application service', () => {
       last_eval: { score: 7 }, eval_history: [{ phase: 'technical', score: 7, brief: '技术基础稳定' }],
     })
     await service.runReviewTask({ task_id: 'resume-metrics', user_id: 'user-a', type: 'resume_review', status: 'running', payload: { session_id: 'resume-metrics' }, result: null, error: null, attempts: 1, created_at: '', updated_at: '' })
+    })
 
     expect(ai.calls[1]![1]!.content).toContain('dimension_scores')
     expect(await sessions.get('resume-metrics', 'user-a')).toMatchObject({ overall: { avg_score: 7.3, dimension_scores: dimensions } })
     const savedProfile = await repository.load('user-a')
     expect(savedProfile.stats.score_history.at(-1)).toMatchObject({ mode: 'resume', avg_score: 7.3, dimension_scores: dimensions })
     expect(savedProfile.stats.dimension_scores).toEqual(dimensions)
-    sessions.close(); states.close(); vectors.close()
+    } finally { database.close() }
   })
 })
 

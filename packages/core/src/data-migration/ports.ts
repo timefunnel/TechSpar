@@ -8,6 +8,7 @@ import type { ResumeArchiveSnapshot, ResumeArchiveStore } from '../resume/ports.
 import type { KnowledgeArchiveSnapshot } from '../knowledge/model.ts'
 import type { KnowledgeArchiveStore } from '../knowledge/ports.ts'
 import type { SessionArchiveSnapshot, SessionArchiveStore } from '../interview/archive.ts'
+import type { ProfileArchiveSnapshot, ProfileArchiveStore } from '../profile/archive.ts'
 
 export const DATA_ARCHIVE_SCHEMA_VERSION = 2
 export const MAX_ARCHIVE_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -39,6 +40,7 @@ export interface MigrationDatabase {
   knowledgeSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, KnowledgeArchiveSnapshot>>
   personalSnapshot?(bytes:Uint8Array,expectedOwner?:string,files?:ReadonlyMap<string,Uint8Array>):Promise<Map<string,PersonalArchiveSnapshot>>
   sessionSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, SessionArchiveSnapshot>>
+  profileSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, ProfileArchiveSnapshot>>
 }
 
 export interface MigrationFileStore {
@@ -58,7 +60,8 @@ export type DataMigrationDependencies = {
   codec: DataArchiveCodec
   database: MigrationDatabase
   files: MigrationFileStore
-  profiles: CandidateProfileRepository
+  profiles?: CandidateProfileRepository
+  profileArchive?: ProfileArchiveStore
   users: UserRepository
   training?: TrainingPreferencesStore
   resumes?: ResumeArchiveStore

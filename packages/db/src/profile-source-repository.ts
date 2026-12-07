@@ -12,14 +12,15 @@ import {
   defaultProfile, encodeProfileArtifact, encodeProfileEvent, encodeProfileHistory, orderProfileEvents, profileArtifactReferences, profileMemorySourceEntries, projectProfileSources,
   sameSyncEntityContent, type CandidateProfile, type ProfileSourceArtifact, type ProfileSourceEvent,
   type ProfileSourceRepository, type ProfileSourceSnapshot, type ProfileViewMarker,
-  type SourceUnitOfWork, type SourceWriterFence, type ProfileMemorySourceSnapshot, type ProfileReviewState,
+  type SourceUnitOfWork, type SourceWriterFence, type ProfileMemorySourceSnapshot, type ProfileReviewState, validateProfileArchive, type ProfileArchiveSnapshot,
 } from '@techspar/core'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
 
 type Kind = 'profile_baseline' | 'profile_event' | 'profile_artifact'
 type Row = { entity_id: string; content: string }
-const tables = { profile_baseline: 'profile_baselines', profile_event: 'profile_events', profile_artifact: 'profile_artifacts' } as const
+export const profileSourceTables = { profile_baseline: 'profile_baselines', profile_event: 'profile_events', profile_artifact: 'profile_artifacts' } as const
+const tables = profileSourceTables
 const canonical = (value: unknown) => canonicalSyncJson(value as Parameters<typeof canonicalSyncJson>[0])
 const hash = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex')
 const contentOf = (row: Row) => SyncContentSchema.parse(JSON.parse(row.content))
@@ -235,7 +236,7 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
     this.unitOfWork.run(account, [{ type: 'profile_baseline', id }], () => this.write('profile_baseline', account, id, encodeProfileHistory(parsed, this.put(account)), this.taskToken()))
     return id
   }
-  preserveArtifact(account: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input'>): ProfileSourceArtifact {
+  preserveArtifact(account: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input' | 'history_input'>): ProfileSourceArtifact {
     ProfileFactIdSchema.parse(artifactId)
     return this.unitOfWork.run(account, [{ type: 'profile_artifact', id: artifactId }], () => {
       this.assertBasis(account, expected)
@@ -273,6 +274,60 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
     this.unitOfWork.run(account, [], () => {
       this.database.query('INSERT INTO profile_local_state(user_id,generation,view_marker) VALUES (?,0,?) ON CONFLICT(user_id) DO UPDATE SET view_marker=excluded.view_marker').run(account, canonical(parsed))
     })
+  }
+  async importArchive(account: string, snapshot: ProfileArchiveSnapshot, overwriteIdentity: boolean): Promise<{ imported: number; skipped: number; requires_choice: boolean }> {
+    this.requireActive()
+    const incoming = structuredClone(snapshot)
+    await validateProfileArchive(incoming)
+    const originals = new Map(incoming.blobs.map(blob => [blob.reference.handle, blob]))
+    return this.database.transaction(() => {
+      this.initialize(account)
+      const references = new Map<string, SyncContent['blobs'][number]>()
+      const remapReference = (ref: SyncContent['blobs'][number]) => {
+        const existing = references.get(ref.handle)
+        if (existing) return existing
+        const blob = originals.get(ref.handle)
+        if (!blob || canonical(blob.reference) !== canonical(ref)) fail('画像归档原材料附件不一致', 'invalid_archive_profile', 400)
+        const mapped = this.blobs.put(account, blob.bytes, ref.media_type)
+        references.set(ref.handle, mapped); return mapped
+      }
+      const remapValue = (value: SyncContent['payload']): SyncContent['payload'] => {
+        if (Array.isArray(value)) return value.map(remapValue)
+        if (!value || typeof value !== 'object') return value
+        if (Object.keys(value).length === 1 && typeof value.$blob === 'string') {
+          const blob = originals.get(value.$blob)
+          if (!blob) fail('画像归档正文附件缺失', 'invalid_archive_profile', 400)
+          return { $blob: remapReference(blob.reference).handle }
+        }
+        if (Object.keys(value).length === 4 && ['handle', 'hash', 'size', 'media_type'].every(key => Object.hasOwn(value, key))) return remapReference(value as SyncContent['blobs'][number])
+        return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, remapValue(child)]))
+      }
+      let imported = 0, skipped = 0
+      const apply = (record: ProfileArchiveSnapshot['sources'][number]) => this.unitOfWork.run(account, [record.key], () => {
+        const content: SyncContent = { ...record.content, blobs: record.content.blobs.map(remapReference), payload: remapValue(record.content.payload) }
+        const before = this.row(record.key.type, account, record.key.id), equal = before && sameSyncEntityContent(record.key, before, content)
+        this.write(record.key.type, account, record.key.id, content, this.taskToken())
+        if (equal) skipped++; else imported++
+      })
+      for (const record of incoming.sources.filter(record => record.key.type === 'profile_baseline')) {
+        if (record.key.id === 'selection' || record.key.id === 'identity' && !overwriteIdentity) { skipped++; continue }
+        apply(record)
+      }
+      const artifacts = new Map(incoming.sources.filter(record => record.key.type === 'profile_artifact').map(record => [record.key.id, record]))
+      const processed = new Set<string>()
+      const read = (ref: SyncContent['blobs'][number]) => originals.get(ref.handle)!.bytes
+      const events = incoming.sources.filter(record => record.key.type === 'profile_event').map(record => ({ record, id: record.key.id, ...decodeProfileEvent(record.content, read) }))
+      // Each artifact's captured heads precede its event. Bounded source groups share this enclosing transaction.
+      for (const event of orderProfileEvents(events)) {
+        if (event.meta.artifact_id && !processed.has(event.meta.artifact_id)) {
+          apply(artifacts.get(event.meta.artifact_id)!); processed.add(event.meta.artifact_id)
+        }
+        apply(event.record)
+      }
+      for (const [id, artifact] of artifacts) if (!processed.has(id)) apply(artifact)
+      const state = this.snapshot(account)
+      return { imported, skipped, requires_choice: Boolean(state.unacknowledged_baselines.length || state.conflicts.length || state.pending_artifacts.length) }
+    }).immediate()
   }
   captureFence(account: string): SourceWriterFence {
     this.initialize(account)

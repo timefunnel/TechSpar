@@ -373,9 +373,18 @@ test('profile input capture is a verified public checkpoint that remains readabl
   expect(captured.session).toMatchObject({session_id:id,user_id:f.accountId,status:'reviewed',review:'原复盘',questions:[{question:'原问题'}],scores:[{score:7}]})
   expect(captured.session.meta).not.toHaveProperty('profile_extract_failed')
   expect(captured.source_hash).toBe(captured.source.blobs[0]!.hash)
+  expect(()=>f.repository.assertProfileInput(f.accountId,captured)).not.toThrow()
+  expect(()=>f.repository.assertProfileInput(f.accountId,{...captured,session:{...captured.session,review:'伪造的快照'}})).toThrow('快照不一致')
+  expect(()=>f.repository.assertProfileInput('foreign',captured)).toThrow('账户不一致')
   await f.edit(()=>f.sessions.saveReview({sessionId:id,userId:f.accountId,review:'新复盘',scores:[{question_id:1,score:9}]}))
   expect(f.repository.captureProfileInput(f.accountId,id).source_hash).not.toBe(captured.source_hash)
+  expect(()=>f.repository.assertProfileInput(f.accountId,captured)).toThrow('源版本已变化')
   expect(decodeSessionSource(captured.source,ref=>f.blobs.read(f.accountId,ref)).checkpoint.review).toBe('原复盘')
+  expect(f.repository.readProfileInput(f.accountId,id,captured.revision,captured.source)).toEqual(captured)
+  await f.edit(()=>f.sessions.delete(id,f.accountId))
+  expect(f.repository.readProfileInput(f.accountId,id,captured.revision,captured.source)).toEqual(captured)
+  expect(()=>f.repository.assertProfileInput(f.accountId,captured)).toThrow('已删除')
+  expect(()=>f.repository.readProfileInput('foreign',id,captured.revision,captured.source)).toThrow('当前账户的附件不存在')
 })
 
 for (const invalidation of ['source edit', 'source deletion', 'account revoke'] as const) test(`${invalidation} while a provider is pending fences the task and preserves its generated candidate`, async () => {

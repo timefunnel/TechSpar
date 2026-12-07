@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import { BunInterviewSessionRepository, BunPersonalAgentRepository, legacyPersonalId, BunTaskRepository, BunUserRepository } from '@techspar/db'
-import { BcryptPasswordHasher, FilePersonalDocumentStore } from '@techspar/platform'
+import { BcryptPasswordHasher, FileCandidateProfileRepository, FilePersonalDocumentStore } from '@techspar/platform'
+import { defaultProfile } from '@techspar/core'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
@@ -65,17 +66,25 @@ test('the real desktop API entry migrates old SQL, persists new checkpoints and 
   await personal.createDocument({documentId:'legacy-document',userId:'entry-user',filename:'notes.md',storedName:'legacy-notes.md',extension:'.md',sizeBytes:original.length})
   await personal.createConversation({conversationId:'legacy-conversation',userId:'entry-user',title:'个人历史'})
   await personal.saveConversation('legacy-conversation','entry-user',[{role:'user',content:'旧个人消息',created_at:''}])
+  const oldProfile = defaultProfile(); oldProfile.name = '旧合成画像'; oldProfile.stats.total_sessions = 2
+  await new FileCandidateProfileRepository(join(directory, 'data')).save('entry-user', oldProfile)
+  const oldProfileBytes = await readFile(join(directory, 'data/users/entry-user/profile/profile.json'), 'utf8')
   db.close()
   let paidCalls=0
   let release!: () => void, entered!: () => void
   const waiting = new Promise<void>(done => { entered = done }), gate = new Promise<void>(done => { release = done })
+  let extractionEntered!: () => void, releaseExtraction!: () => void
+  const extracting = new Promise<void>(done => { extractionEntered = done }), extractionGate = new Promise<void>(done => { releaseExtraction = done })
   const provider = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     if(new URL(request.url).pathname.endsWith('/embeddings'))return Response.json({object:'list',model:'synthetic-embedding-model',data:[{object:'embedding',index:0,embedding:Buffer.from(new Float32Array([1,0]).buffer).toString('base64')}]})
     const body = await request.json() as { messages: Array<{ content: string }> }
     if(body.messages.some(message=>message.content.includes('个人成长 Agent')))paidCalls++
     if (body.messages.some(message => message.content === '等待期间删除')) { entered(); await gate }
-    return Response.json({ id: 'synthetic-completion', object: 'chat.completion', created: 0, model: 'synthetic-entry-model', choices: [{ index: 0, message: { role: 'assistant', content: '合成模型成果' }, finish_reason: 'stop' }] })
-  } }); cleanup.push(async () => { release(); await provider.stop(true) })
+    const isExtraction = body.messages.some(message => message.content.includes('面试分析引擎'))
+    if (isExtraction) { extractionEntered(); await extractionGate }
+    const content = isExtraction ? JSON.stringify({ session_summary: '合成画像成果', weak_points: [], strong_points: [], behavior_signals: [], avg_score: 7 }) : '合成模型成果'
+    return Response.json({ id: 'synthetic-completion', object: 'chat.completion', created: 0, model: 'synthetic-entry-model', choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] })
+  } }); cleanup.push(async () => { release(); releaseExtraction(); await provider.stop(true) })
   const providerOrigin = `http://127.0.0.1:${provider.port}/v1`, first = await launch(directory, providerOrigin)
   const old = await first.request('/api/interview/session/old-session/resume'); expect(old.status).toBe(200)
   expect(await old.json()).toMatchObject({ read_only: false, can_continue: true, transcript: [{ content: '旧开场', message_id: expect.any(String) }] })
@@ -91,9 +100,29 @@ test('the real desktop API entry migrates old SQL, persists new checkpoints and 
   const review = await second.request(`/api/interview/end/${id}`, 'POST'); expect(review.status).toBe(200)
   const snapshot = new Database(path, { readonly: true })
   try {
-    expect(snapshot.query('SELECT 1 FROM source_migrations').all()).toHaveLength(5)
+    expect(snapshot.query('SELECT 1 FROM source_migrations').all()).toHaveLength(6)
     expect(snapshot.query('SELECT 1 FROM task_source_authorizations WHERE task_id=?').all(id)).toHaveLength(1)
   } finally { snapshot.close() }
+  await extracting
+  expect(await (await second.request(`/api/tasks/${id}`)).json()).toMatchObject({ status: 'pending' })
+  expect(await (await second.request(`/api/interview/review/${id}/generate`, 'POST')).json()).toMatchObject({ status: 'pending' })
+  expect(await (await second.request(`/api/interview/end/${id}`, 'POST')).json()).toMatchObject({ status: 'pending' })
+  releaseExtraction()
+  const deadline = Date.now() + 5000
+  let reviewTask: { status: string; error?: string } = { status: 'pending' }
+  while (Date.now() < deadline && ['pending', 'running'].includes(reviewTask.status)) {
+    reviewTask = await (await second.request(`/api/tasks/${id}`)).json()
+    if (['pending', 'running'].includes(reviewTask.status)) await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  if (reviewTask.status !== 'done') throw new Error(`Real profile task did not complete: ${reviewTask.error ?? reviewTask.status}`)
+  const profileState = new Database(path, { readonly: true })
+  try {
+    expect(profileState.query('SELECT 1 FROM profile_artifacts').all()).toHaveLength(1)
+    expect(profileState.query('SELECT 1 FROM profile_events').all()).toHaveLength(1)
+    expect(profileState.query('SELECT 1 FROM profile_memory_index_entries').all()).toEqual([])
+  } finally { profileState.close() }
+  expect(await (await second.request('/api/profile')).json()).toMatchObject({ name: '旧合成画像', stats: { total_sessions: 3 } })
+  expect(await readFile(join(directory, 'data/users/entry-user/profile/profile.json'), 'utf8')).toBe(oldProfileBytes)
   const documentId=legacyPersonalId('document','legacy-document'),conversationId=legacyPersonalId('conversation','legacy-conversation')
   const documents=await (await second.request('/api/personal-agent/documents')).json(),document=documents.items.find((item:{document_id:string})=>item.document_id===documentId)
   expect(document).toMatchObject({status:'needs_reindex',filename:'notes.md'})

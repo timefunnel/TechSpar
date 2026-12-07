@@ -1,8 +1,8 @@
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
-import { SYNC_MAX_OPERATIONS, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncSessionMessageSchema, SyncSessionPayloadSchema, SyncSessionStatusSchema, SyncSessionWriterSchema,
+import { SYNC_MAX_OPERATIONS, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncCounterSchema, SyncEntityKeySchema, SyncSessionMessageSchema, SyncSessionPayloadSchema, SyncSessionStatusSchema, SyncSessionWriterSchema,
   type SyncContent, type SyncSessionCheckpoint, type SyncSessionPayload } from '@techspar/contracts'
-import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, decodeSessionSource, encodeSessionSource, sameSyncContent, type InterviewSession, type SessionSummary, type SourceUnitOfWork, type SourceWriterFence, type SessionArchiveSnapshot, type ProfileReviewInputSnapshot } from '@techspar/core'
+import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, decodeSessionSource, encodeSessionSource, sameSyncContent, sameSyncEntityContent, type InterviewSession, type SessionSummary, type SourceUnitOfWork, type SourceWriterFence, type SessionArchiveSnapshot, type ProfileReviewInputSnapshot } from '@techspar/core'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
 import { initializeInterviewSchema } from './interview-repositories.ts'
@@ -122,7 +122,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
       validate: (content, id) => { SyncEntityKeySchema.parse({ type: 'interview_session', id }); SyncContentSchema.parse(content); if (!content.deleted) SyncSessionPayloadSchema.parse(content.payload) },
       validateContent: (_db, account, id, content) => { if (!content.deleted) assertSessionCheckpointIdentity(id, decodeSessionSource(content, ref => this.blobs.read(account, ref)).checkpoint) },
       validatePush: (_db, principal, _operation, current, accepted) => {
-        if (accepted.deleted || sameSyncContent(current?.content ?? null, accepted)) return
+        if (accepted.deleted || sameSyncEntityContent({ type: 'interview_session', id: _operation.key.id }, current?.content ?? null, accepted)) return
         const writer = SyncSessionPayloadSchema.parse(accepted.payload).writer
         if (!principal.replicaInstanceId) return fail('设备授权尚未绑定工作区身份，请重新授权后同步会话', 'source_owner_unbound')
         if (principal.replicaInstanceId === this.localInstance() || writer.instance_id !== principal.replicaInstanceId) return fail('设备不能冒用其他工作区的会话 writer', 'source_writer_fenced', 403)
@@ -260,12 +260,47 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     return this.database.transaction(() => {
       const source = this.read(account, id), state = this.meta(account, id)
       if (!source || !state) return fail('画像输入会话已删除，不能再生成成果', 'session_source_deleted', 404)
-      const { payload, checkpoint } = decodeSessionSource(source, ref => this.blobs.read(account, ref))
-      const session: InterviewSession = { session_id: id, user_id: account, mode: payload.mode, topic: payload.topic, status: payload.status,
-        created_at: payload.created_at, updated_at: payload.updated_at, meta: checkpoint.meta, questions: checkpoint.questions as InterviewSession['questions'],
-        transcript: checkpoint.transcript, scores: checkpoint.scores, weak_points: checkpoint.weak_points, overall: checkpoint.overall,
-        reference_answers: checkpoint.reference_answers, review: checkpoint.review, review_error: null, read_only: payload.writer.instance_id !== this.localInstance() }
-      return { session, source, source_hash: source.blobs[0]!.hash, revision: String(state.revision) }
+      return this.readProfileInput(account, id, String(state.revision), source)
+    }).deferred()
+  }
+  /** Reads retained input attachments even after the live session changes or is deleted. */
+  readProfileInput(account: string, id: string, revision: string, source: SyncContent): ProfileReviewInputSnapshot {
+    this.requireActive(); SyncAccountIdSchema.parse(account); SyncEntityKeySchema.parse({ type: 'interview_session', id }); SyncCounterSchema.parse(revision)
+    const { payload, checkpoint } = decodeSessionSource(source, ref => this.blobs.read(account, ref))
+    const session: InterviewSession = { session_id: id, user_id: account, mode: payload.mode, topic: payload.topic, status: payload.status,
+      created_at: payload.created_at, updated_at: payload.updated_at, meta: checkpoint.meta, questions: checkpoint.questions as InterviewSession['questions'],
+      transcript: checkpoint.transcript, scores: checkpoint.scores, weak_points: checkpoint.weak_points, overall: checkpoint.overall,
+      reference_answers: checkpoint.reference_answers, review: checkpoint.review, review_error: null, read_only: payload.writer.instance_id !== this.localInstance() }
+    return { session, source: structuredClone(source), source_hash: source.blobs[0]!.hash, revision }
+  }
+  assertProfileInput(account: string, input: ProfileReviewInputSnapshot): void {
+    if (input.session.user_id !== account) fail('画像原会话输入与账户不一致', 'profile_input_mismatch', 401)
+    const current = this.captureProfileInput(account, input.session.session_id)
+    if (current.revision !== input.revision || current.source_hash !== input.source_hash || !sameSyncEntityContent({ type: 'interview_session', id: input.session.session_id }, current.source, input.source) || canonical(current.session) !== canonical(input.session)) fail('画像原会话输入源版本已变化或快照不一致，已接受材料保留', 'profile_source_stale')
+  }
+  captureTopicProfileInputs(account: string, topic: string): ProfileReviewInputSnapshot[] {
+    this.requireActive()
+    return this.database.transaction(() => this.database.query<{ session_id: string }, [string, string]>("SELECT session_id FROM sessions WHERE user_id=? AND topic=? AND status='reviewed' ORDER BY created_at ASC,session_id ASC LIMIT 50").all(account, topic)
+      .map(row => this.captureProfileInput(account, row.session_id))).deferred()
+  }
+  assertTopicProfileInputs(account: string, topic: string, inputs: readonly ProfileReviewInputSnapshot[]): void {
+    this.requireActive()
+    this.database.transaction(() => {
+      const ids = this.database.query<{ session_id: string }, [string, string]>("SELECT session_id FROM sessions WHERE user_id=? AND topic=? AND status='reviewed' ORDER BY created_at ASC,session_id ASC LIMIT 50").all(account, topic).map(row => row.session_id)
+      if (canonical(ids) !== canonical(inputs.map(input => input.session.session_id))) fail('画像回顾使用的会话清单已变化，原成果保留', 'profile_source_stale')
+      for (const input of inputs) this.assertProfileInput(account, input)
+    }).deferred()
+  }
+  /** Durable task guards compare committed headers and immutable blob identities without loading 50 transcript bodies on every lease check. */
+  assertRetainedTopicProfileInputs(account: string, topic: string, inputs: readonly { session_id: string; revision: string; source: SyncContent }[]): void {
+    this.requireActive()
+    this.database.transaction(() => {
+      const ids = this.database.query<{ session_id: string }, [string, string]>("SELECT session_id FROM sessions WHERE user_id=? AND topic=? AND status='reviewed' ORDER BY created_at ASC,session_id ASC LIMIT 50").all(account, topic).map(row => row.session_id)
+      if (canonical(ids) !== canonical(inputs.map(input => input.session_id))) fail('画像回顾使用的会话清单已变化，原成果保留', 'profile_source_stale')
+      for (const input of inputs) {
+        const current = this.read(account, input.session_id), state = this.meta(account, input.session_id)
+        if (!state || String(state.revision) !== input.revision || !sameSyncEntityContent({ type: 'interview_session', id: input.session_id }, current, input.source)) fail('画像回顾的原会话源版本已变化，原成果保留', 'profile_source_stale')
+      }
     }).deferred()
   }
   present(session: InterviewSession): InterviewSession {
@@ -351,7 +386,12 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     else this.database.query('DELETE FROM resume_interview_state WHERE user_id=? AND session_id=?').run(account, id)
   }
   private write(account: string, id: string, content: SyncContent): void {
-    if (sameSyncContent(this.read(account, id), content)) return
+    const current = this.read(account, id)
+    if (sameSyncContent(current, content)) return
+    if (sameSyncEntityContent({ type: 'interview_session', id }, current, content)) {
+      this.database.query('UPDATE session_source_state SET reference=? WHERE user_id=? AND session_id=?').run(JSON.stringify(content.blobs[0]), account, id)
+      return
+    }
     if (content.deleted) {
       for (const table of ['sessions', 'resume_interview_state', 'session_source_state', 'session_local_runtime']) this.database.query(`DELETE FROM ${table} WHERE user_id=? AND session_id=?`).run(account, id)
       return
@@ -373,7 +413,6 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
           for (const session of group) {
             const before = this.read(account, session.id), oldWriter = before ? SyncSessionPayloadSchema.parse(before.payload).writer : undefined
             if (before && !overwrite) { skipped++; continue }
-            if (before && oldWriter!.instance_id !== this.localInstance()) return fail('来自其他设备的会话只读，归档不能覆盖；请先保全并建立新分支', 'session_read_only')
             const writer = oldWriter ?? session.header.writer ?? { instance_id: this.localInstance(), generation: '1' }
             const content = encodeSessionSource({ ...session.header, writer }, session.checkpoint, (data, media) => this.blobs.put(account, data, media))
             if (before && before.blobs[0]!.hash === content.blobs[0]!.hash && before.blobs[0]!.size === content.blobs[0]!.size && before.blobs[0]!.media_type === content.blobs[0]!.media_type) {
@@ -381,6 +420,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
               content.payload = { ...SyncSessionPayloadSchema.parse(content.payload), checkpoint: { $blob: before.blobs[0]!.handle } }
             }
             if (sameSyncContent(before, content)) { skipped++; continue }
+            if (before && oldWriter!.instance_id !== this.localInstance()) return fail('来自其他设备的会话只读，归档不能覆盖；请先保全并建立新分支', 'session_read_only')
             this.rowsWrite(() => this.write(account, session.id, content)); imported++
           }
         })

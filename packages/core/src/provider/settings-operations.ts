@@ -6,6 +6,7 @@ import type { RequestContext } from '../kernel/context.ts'
 import type { KnowledgeVectorRepository, KnowledgeStore } from '../knowledge/ports.ts'
 import type { PersonalAgentUseCases } from '../personal-agent/ports.ts'
 import type { ProfileUseCases } from '../profile/ports.ts'
+import type { ProfileMemoryIndexStatus } from '../profile/ports.ts'
 import { embeddingModeOf, normalizeEmbeddingSettings } from './config.ts'
 import { USER_PROVIDER, type EmbeddingSettings, type LlmSettings } from './model.ts'
 import type { ChatDriverFactory, EmbeddingDriverFactory, ProviderSettingsRepository, SettingsOperationsUseCases, VectorIndexControl } from './ports.ts'
@@ -62,6 +63,7 @@ export class SettingsOperationsService implements SettingsOperationsUseCases {
     knowledge: KnowledgeStore
     personal: PersonalAgentUseCases
     profile: ProfileUseCases
+    profileIndex: { rebuild(context: RequestContext): Promise<ProfileMemoryIndexStatus> }
     settings: ProviderSettingsRepository
   }) {}
 
@@ -102,10 +104,7 @@ export class SettingsOperationsService implements SettingsOperationsUseCases {
         try {
           if (key === 'cleanup') await this.deps.index.invalidateUser(id)
           else if (key === 'weak_points') {
-            const profile = await this.deps.profile.get(context)
-            const points = profile.weak_points.filter((point) => !point.improved && !point.archived).map((point) => `${point.topic || '综合'}: ${point.point}`)
-            const vectors = points.length ? await this.deps.embeddings.embed(context, points) : []
-            await this.deps.vectors.replaceChunks({ userId: id, chunkType: 'weak_point', chunks: points.map((content, index) => ({ content, source: 'profile.json', embedding: vectors[index]! })) })
+            await this.deps.profileIndex.rebuild(context)
             result.weak_points = true
           } else if (key === 'personal_documents') { await this.deps.personal.reindexAll(context); result.personal_documents = true }
           else if (key.startsWith('topic:')) { const topic = key.slice(6); await this.deps.index.rebuildTopic(context, topic); result.topics.push(topic) }

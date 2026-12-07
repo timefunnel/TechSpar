@@ -6,7 +6,7 @@ import { caseFixture, phaseTwoCases } from './phase-two-cases.ts'
 import { realServiceHarness } from './real-service-harness.ts'
 
 const harnesses: Awaited<ReturnType<typeof realServiceHarness>>[] = []
-async function setup(replies: string[] = []) { const value = await realServiceHarness(replies); harnesses.push(value); return value }
+async function setup(replies: string[] = [], sourceSessions = false) { const value = await realServiceHarness(replies, sourceSessions); harnesses.push(value); return value }
 afterEach(async () => { for (const harness of harnesses.splice(0)) await harness.dispose() })
 const sessionFixture = async () => await loadResponseFixture('interview-review.json') as InterviewSession
 const jdText = '合成测试岗位描述，要求设计后端服务、掌握 TypeScript、异步执行、缓存和数据库，并具有清晰的技术表达能力。'
@@ -170,13 +170,13 @@ describe('real services through HTTP and SQLite', () => {
   test('returns initial and rich profiles, full due items, and a distinct viewed marker', async () => {
     const h = await setup()
     expect<unknown>(await json(await h.request('/api/profile'))).toEqual(await loadResponseFixture('profile.json'))
-    const fixture = await loadResponseFixture('profile-rich.json') as CandidateProfile
-    await h.repository.save('user-a', fixture)
-    await h.repository.save('user-b', { ...fixture, name: '其他用户' })
+    const fixture = await loadResponseFixture('profile-source-rich.json') as CandidateProfile
+    await h.seedProfile(fixture)
+    await h.seedProfile({ ...fixture, name: '其他用户' }, 'user-b')
     const response = await json(await h.request('/api/profile'))
     expect<unknown>(CandidateProfileResponseSchema.parse(response)).toEqual(fixture)
     expect<unknown>(response).toEqual(fixture)
-    expect<unknown>(await json(await h.request('/api/profile/due-reviews?topic=typescript'))).toEqual(await loadResponseFixture('due-reviews.json'))
+    expect<unknown>(await json(await h.request('/api/profile/due-reviews?topic=typescript'))).toEqual(fixture.weak_points.filter(point => point.topic === 'typescript' && point.source !== 'consolidated'))
     expect<unknown>(await json(await h.request('/api/profile/due-reviews?topic=missing'))).toEqual([])
     const marker = await json(await h.request('/api/profile/viewed', 'POST'))
     expect<unknown>(marker.at).toBe(new Date(marker.at).toISOString())
@@ -186,33 +186,36 @@ describe('real services through HTTP and SQLite', () => {
   })
 
   test('returns the whole updated pattern for all feedback verdicts', async () => {
-    const h = await setup()
-    const fixture = await loadResponseFixture('profile-rich.json') as CandidateProfile
+    const fixture = await loadResponseFixture('profile-source-rich.json') as CandidateProfile
     for (const verdict of ['accurate', 'inaccurate', 'acknowledged']) {
+      const h = await setup()
       const before = structuredClone(fixture)
       const pattern = before.weak_points.find((point) => point.source === 'consolidated')!
       pattern.confidence = 0.7; pattern.history = []; pattern.user_acknowledged = false
-      await h.repository.save('user-a', before)
+      await h.seedProfile(before)
       const response = await json(await h.request('/api/profile/pattern/feedback', 'POST', { point: pattern.point, verdict }))
       const stored = (await h.repository.load('user-a')).weak_points.find((point) => point.point === pattern.point)
       expect<unknown>(response).toEqual(stored)
-      expect<unknown>(response).toMatchObject({ point: pattern.point, user_acknowledged: true, legacy_pattern: true, consolidates: pattern.consolidates })
+      expect<unknown>(response).toMatchObject({ point: pattern.point, user_acknowledged: true, consolidates: pattern.consolidates })
       expect<unknown>(response.confidence).toBe(verdict === 'accurate' ? 0.8 : verdict === 'inaccurate' ? 0.4 : 0.7)
       if (verdict === 'inaccurate') expect<unknown>(response).toMatchObject({ archived: true, archived_reason: 'user_refuted' })
     }
+    const h = await setup()
     await json(await h.request('/api/profile/pattern/feedback', 'POST', { point: 'missing', verdict: 'accurate' }), 404)
   })
 
   test('runs a retrospective producer through persistence and exposes its flat polling result', async () => {
-    const h = await setup(['后端工程师', '# 合成领域回顾'])
-    await h.seedSession(await sessionFixture())
+    const h = await setup(['后端工程师', '# 合成领域回顾'], true)
+    const session = await sessionFixture(); delete session.meta.legacy_meta
+    session.transcript = session.transcript.map(({ role, content, time }) => ({ role, content, ...(time ? { time } : {}) }))
+    await h.seedSession(session)
     expect<unknown>(await json(await h.request('/api/profile/infer-target-role', 'POST'))).toEqual({ target_role: '后端工程师' })
     const queued = await json(await h.request('/api/profile/topic/typescript/retrospective', 'POST'))
     expect<unknown>(queued).toEqual({ task_id: 'retro_typescript_user-a', status: 'pending' })
     expect<unknown>(await json(await h.request('/api/profile/topic/typescript/retrospective', 'POST'))).toEqual(queued)
     const task = await h.tasks.claim(queued.task_id, 'user-a', { owner: 'retro-worker', durationMs: 60_000 })
     expect<unknown>(task).toBeDefined()
-    const result = await h.profile.runRetrospectiveTask(task as TaskRecord)
+    const result = await h.run(() => h.profile.runRetrospectiveTask(task as TaskRecord))
     await h.tasks.complete(queued.task_id, 'user-a', 'retro-worker', result)
     const polled = await json(await h.request('/api/tasks/' + queued.task_id))
     expect<unknown>(polled).toEqual({ status: 'done', type: 'retrospective', ...result })

@@ -5,6 +5,7 @@ import { ResponseContractError } from '../../apps/api/src/http/response.ts'
 import { boundaryApp, jsonHeaders, unavailable } from './test-app.ts'
 import { dependencyStub, realServiceHarness } from './real-service-harness.ts'
 import { loadTextFixture } from './fixture.ts'
+import { profileSourceFixture } from '../helpers/profile-source-fixture.ts'
 
 type SettingsDeps = ConstructorParameters<typeof SettingsOperationsService>[0]
 const disposers: Array<() => Promise<void>> = []
@@ -145,6 +146,7 @@ describe('phase three real SSE transport boundaries', () => {
   })
 
   test('real rebuild service continues after a failed step and reports fatal setup failures', async () => {
+    const f = await profileSourceFixture(); disposers.push(async () => f.close())
     let saved = ''
     let fatal = false
     const service = new SettingsOperationsService({
@@ -154,16 +156,16 @@ describe('phase three real SSE transport boundaries', () => {
       vectors: dependencyStub<SettingsDeps['vectors']>({ async replaceChunks() {} }),
       knowledge: dependencyStub<SettingsDeps['knowledge']>({ async loadTopics() { if (fatal) throw new Error('目录失败'); return { typescript: { name: 'TypeScript', icon: '', dir: '' } } } }),
       personal: dependencyStub<SettingsDeps['personal']>({ async hasDocuments() { return false } }),
-      profile: dependencyStub<SettingsDeps['profile']>({ async get() { return defaultProfile() } }),
+      profile: f.service, profileIndex: f.index,
       settings: dependencyStub<SettingsDeps['settings']>({ async saveLastReindexAt(_id: string, value: string) { saved = value } }),
     })
     const app = boundaryApp({ settingsOperations: service })
-    const events = parseFrames(await (await app.request(indexPath, post)).text())
+    const events = parseFrames(await (await f.run(() => app.request(indexPath, post))).text())
     expect<unknown>(events).toContainEqual({ completed: 3, total: 3, label: '知识库 · TypeScript', status: 'error', error: '主题失败' })
     expect<unknown>(events.at(-1)).toEqual({ done: true, rebuilt: { weak_points: true, personal_documents: false, topics: [] }, last_rebuild_at: saved })
     expect<unknown>(saved).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/)
     for (const event of events) expect<unknown>(IndexRebuildEventSchema.parse(event)).toEqual(event)
     fatal = true
-    expect<unknown>(parseFrames(await (await app.request(indexPath, post)).text())).toEqual([{ fatal: true, error: '目录失败' }])
+    expect<unknown>(parseFrames(await (await f.run(() => app.request(indexPath, post))).text())).toEqual([{ fatal: true, error: '目录失败' }])
   })
 })

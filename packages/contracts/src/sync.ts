@@ -27,7 +27,8 @@ export const SyncBlobChunkSchema = z.strictObject({ handle: z.string().uuid(), o
   data: z.string().max(4 * Math.ceil(SYNC_BLOB_CHUNK_BYTES / 3)).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/) })
 export const SyncContentSchema = z.strictObject({
   schema_version: z.literal(1), deleted: z.boolean(), payload: SyncValueSchema,
-  blobs: z.array(SyncBlobReferenceSchema).max(50),
+  // A retrospective owns its body plus up to 50 original session checkpoints.
+  blobs: z.array(SyncBlobReferenceSchema).max(100),
 }).refine(value => !value.deleted || (value.payload === null && value.blobs.length === 0),
   'Deleted content must not contain a payload or attachments')
 export const SyncEntitySchema = z.strictObject({

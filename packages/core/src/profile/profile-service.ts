@@ -1,5 +1,9 @@
-import { applyProfileFeedback, applyDrillObservation, observedWeakPoint, observedStrongPoint, profileCosine as cosine, profileTextMatch as bestTextMatch, prepare, object, number, text, history, markImproved, markRegressed, reviewWeakPoint, applyBehaviorOps, updateMastery, roundedAverage, updateStats, BEHAVIOR_NAMESPACES, BEHAVIOR_ID } from './rules.ts'
-import { profileReviewMemory as sessionMemory, profileScoreObservations as scoredObservations, PROFILE_WEAK_SIMILARITY as WEAK_POINT_SIMILARITY, PROFILE_REVIEW_SIMILARITY as REVIEW_SIMILARITY, PROFILE_STRONG_SIMILARITY } from './review-evidence.ts'
+import { ProfileIndexDigestSchema, SyncProfileExtractionSchema, type SyncProfileBasis, type SyncProfileArtifactBody } from '@techspar/contracts'
+import { ProfileSourceCommands, profileCommandDigest, profileCommandId } from './source-commands.ts'
+import type { ProfileSourceArtifact } from './source-projection.ts'
+import { profileMatchingVectors } from './review-evidence.ts'
+import { profileCosine as cosine, object, masteryInput, statsInput, BEHAVIOR_NAMESPACES, BEHAVIOR_ID } from './rules.ts'
+import { canonicalSyncJson } from '../sync/model.ts'
 export { sm2Update } from './rules.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { DrillProfileObservation } from '../interview/drill-model.ts'
@@ -8,11 +12,10 @@ import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, objectArray, record, requiredText, textValue, StructuredOutputError } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
 import type { CandidateProfilePort, TaskExecution } from '../interview/ports.ts'
-import { commitTaskResult } from '../interview/task-queue.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import { fill } from '../interview/prompts.ts'
-import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
-import type { ProfileDependencies, ProfileMemoryEntry, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
+import type { CandidateProfile, ProfileViewMarker, RetrospectiveResult, WeakPoint } from './model.ts'
+import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
 
 const INFER_ROLE_PROMPT = `根据以下简历内容，推断候选人最可能应聘的岗位名称。给出一个具体岗位，12 个汉字以内；学生可带实习生或校招后缀。只返回岗位名称，不要解释。\n\n{resume}`
 const EXTRACT_PROMPT = `你是面试教练分析引擎。根据本次面试记录提取结构化洞察。不要把表达习惯混入知识弱点，不得编造记录中没有的事实。\n\n模式：{mode}\n领域：{topic}\n对话：\n{transcript}\n\n逐题评分：\n{scores}\n\n现有行为信号（尽量复用 ID）：\n{existing_behavior_signals}\n\n复盘：\n{review}\n\n只返回 JSON：{"session_summary":"摘要","weak_points":[{"point":"具体知识薄弱点","topic":"领域"}],"strong_points":[{"point":"具体知识强项","topic":"领域"}],"behavior_signals":[{"action":"ADD|UPDATE|IMPROVE|NOOP","id":"reasoning.example","namespace":"reasoning","polarity":"negative","description":"行为描述","snippet":"本次新证据","evidence_snippet":"改善证据"}],"topic_mastery":{"notes":"掌握情况"},"avg_score":7,"dimension_scores":{"technical_depth":7,"project_articulation":7,"communication":7,"problem_solving":7}}。仅 resume 模式返回四维 dimension_scores，其他模式省略。avg_score 为有效维度的平均分，保留一位小数。行为信号按 action 提供内容：ADD 必须有非空 description 和 snippet；UPDATE 必须有非空 snippet；IMPROVE 必须有非空 evidence_snippet；NOOP 不应用变更。各 action 不适用的文本字段可以省略或填空字符串，但不能使用 null、对象或数组。`
@@ -169,27 +172,10 @@ function validateConsolidation(value: unknown, active: readonly WeakPoint[]): Ar
   })
 }
 
-function trimExtractions(profile: CandidateProfile): void {
-  const extractions = object(profile.session_extractions)
-  const completed = Object.keys(extractions).filter(key => !profile._pending_memory?.[key])
-  for (const stale of completed.slice(0, -100)) delete extractions[stale]
-}
-
 function behaviorSummary(profile: CandidateProfile): string {
   const entries = Object.entries(profile.behavior_signals)
   if (!entries.length) return '暂无'
   return entries.slice(0, 20).map(([key, value]) => `- ${key} [${value.improved ? '已改善' : value.polarity || 'negative'}] 出现 ${value.times_seen || 1} 次：${value.description || ''}`).join('\n')
-}
-
-function hydrate(value: CandidateProfile): CandidateProfile {
-  const base = defaultProfile()
-  return {
-    ...base, ...value,
-    topic_mastery: value.topic_mastery || {}, weak_points: value.weak_points || [], strong_points: value.strong_points || [], behavior_signals: value.behavior_signals || {},
-    communication: { ...base.communication, ...(value.communication || {}) },
-    thinking_patterns: { ...base.thinking_patterns, ...(value.thinking_patterns || {}) },
-    stats: { ...base.stats, ...(value.stats || {}), score_history: value.stats?.score_history || [] },
-  }
 }
 
 function salience(point: WeakPoint): number {
@@ -198,15 +184,11 @@ function salience(point: WeakPoint): number {
   return (0.5 ** (age / 30)) * (1 + Math.min(Math.log2(Number(point.times_seen || 1)), 2))
 }
 
-function scoreForText(point: string, observations: ReturnType<typeof scoredObservations>, vectors: Map<string, Float32Array>, fallback: number|undefined): number|undefined {
-  const match = bestTextMatch(point, observations.map((item) => item.text), vectors, REVIEW_SIMILARITY)
-  return match === undefined ? fallback : observations[match]!.score
-}
-
 export class ProfileService implements ProfileUseCases, CandidateProfilePort {
-  constructor(private readonly deps: ProfileDependencies) {}
+  private readonly commands: ProfileSourceCommands
+  constructor(private readonly deps: ProfileDependencies) { this.commands = new ProfileSourceCommands(deps.repository, deps.embeddings) }
 
-  private async profile(userId: string): Promise<CandidateProfile> { return hydrate(await this.deps.repository.load(userId)) }
+  private async profile(userId: string): Promise<CandidateProfile> { return this.deps.repository.load(userId) }
 
   private context(userId: string, operation: string): RequestContext {
     const context = this.deps.context(userId, operation)
@@ -215,23 +197,19 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     return context
   }
 
-  private async vectorsFor(userId: string, values: readonly string[], operation: string): Promise<Map<string, Float32Array>> {
-    const texts = [...new Set(values.map((value) => value.trim()).filter(Boolean))]
-    if (!texts.length) return new Map()
-    const context = this.context(userId, operation)
-    try {
-      const vectors = await this.deps.embeddings.embed(context, texts)
-      return new Map(texts.flatMap((value, index) => vectors[index] ? [[value, vectors[index]!]] : []))
-    } catch { context.signal.throwIfAborted(); return new Map() }
-  }
-
   async semanticHistory(userId: string, topic: string, query = `${topic} 面试薄弱点 常见错误`, topK = 3): Promise<ProfileMemorySearchResult[]> {
     const context = this.context(userId, 'memory-search')
-    try {
-      const rows = await this.deps.vectors.listProfileMemories({ userId, chunkTypes: ['session_summary', 'insight'] })
+    {
+      const source = this.deps.repository.memorySource(userId), basis = source.basis
+      this.deps.repository.assertBasis(userId, basis)
+      if (!source.entries.some(row => ['session_summary', 'insight'].includes(row.chunkType))) return []
+      const configuration = ProfileIndexDigestSchema.parse(await this.deps.embeddings.signature(context))
+      const rows = (await this.deps.memories.memories(context)).filter(row => ['session_summary', 'insight'].includes(row.chunkType))
       if (!rows.length) return []
-      const queryVector = (await this.deps.embeddings.embed(context, [query]))[0]
-      if (!queryVector) return []
+      const queryVector = profileMatchingVectors([query], await this.deps.embeddings.embed(context, [query])).get(query.trim())!
+      context.signal.throwIfAborted()
+      if (await this.deps.embeddings.signature(context) !== configuration) throw new AppError('画像检索期间 embedding 配置已变化，请重建索引', 409, 'profile_index_stale')
+      this.deps.repository.assertBasis(userId, basis)
       const now = Date.now()
       const ranked = rows.map((row) => {
         const timestamp = Date.parse(row.createdAt)
@@ -262,76 +240,42 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         seen.add(content)
         return true
       }).slice(0, Math.max(1, topK))
-    } catch { context.signal.throwIfAborted(); return [] }
-  }
-
-  private async appendMemories(userId: string, entries: Array<Omit<ProfileMemoryEntry, 'embedding' | 'createdAt'>>, now: string): Promise<void> {
-    const vectors = await this.vectorsFor(userId, entries.map((entry) => entry.content), 'memory-write')
-    const stored = entries.flatMap((entry) => {
-      const embedding = vectors.get(entry.content)
-      return embedding ? [{ ...entry, embedding, createdAt: now }] : []
-    })
-    if (!stored.length) return
-    try { await this.deps.vectors.appendProfileMemories({ userId, entries: stored }) } catch { /* profile.json remains the source of truth */ }
-  }
-
-  private async projectSessionMemory(userId: string, sessionId: string, pending: PendingProfileMemory | undefined): Promise<void> {
-    if (!pending) return
-    // Unlike optional semantic matching, this write must succeed as a whole or remain retryable.
-    const vectors = pending.entries.length ? await this.deps.embeddings.embed(this.context(userId, 'memory-write'), pending.entries.map(entry => entry.content)) : []
-    const dimension = vectors[0]?.length || 0
-    if (vectors.length !== pending.entries.length || vectors.some(vector => !dimension || vector.length !== dimension || !vector.every(Number.isFinite))) {
-      throw new Error('Invalid memory embeddings')
     }
-    await this.deps.vectors.replaceSessionMemories({
-      userId, sessionId,
-      entries: pending.entries.map((entry, index) => ({ ...entry, sessionId, embedding: vectors[index]!, createdAt: pending.createdAt })),
-    })
-    // A crash before this acknowledgement is safe: the next attempt replaces the same session.
-    await this.deps.repository.update(userId, profile => {
-      delete profile._pending_memory?.[sessionId]
-      if (!Object.keys(profile._pending_memory || {}).length) delete profile._pending_memory
-      // Keep a just-recovered session in the recent completed cache, even if it failed long ago.
-      const extractions = object(profile.session_extractions)
-      if (Object.hasOwn(extractions, sessionId)) {
-        const extraction = extractions[sessionId]
-        delete extractions[sessionId]
-        extractions[sessionId] = extraction
-      }
-      trimExtractions(profile)
-    })
   }
 
   async get(context: RequestContext): Promise<CandidateProfile> {
     const userId = id(context)
     const profile = await this.profile(userId)
     const { _pending_memory: _, _drill_applied_attempts: __, ...publicProfile } = profile
+    if (!Object.keys(object(publicProfile.session_extractions)).length) delete publicProfile.session_extractions
     return { ...publicProfile, due_reviews: (await this.dueReviews(context)).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })) }
   }
 
   async targetRole(userId: string): Promise<string> { return (await this.profile(userId)).target_role || '' }
 
-  async recordDrillAttempt(context: RequestContext, observation: DrillProfileObservation): Promise<void> {
-    const userId = id(context)
-    const { attempt } = observation
-    if (Object.hasOwn(object((await this.profile(userId))._drill_applied_attempts), attempt.id)) return
-    await this.deps.repository.update(userId, profile => { applyDrillObservation(profile,observation) })
-  }
-  async updateTargetRole(userId: string, role: string): Promise<void> {
-    const value = role.trim(); if (!value) return
-    await this.deps.repository.update(userId, (profile) => { profile.target_role = value })
+  sourceBasis(userId: string): SyncProfileBasis {
+    const basis = this.deps.repository.snapshot(userId).basis
+    this.deps.repository.assertBasis(userId, basis)
+    return basis
   }
 
-  async addPredictedWeakPoints(input: { userId: string; topic: string; points: string[] }): Promise<void> {
-    const now = new Date().toISOString()
-    await this.deps.repository.update(input.userId, (profile) => {
-      for (const raw of input.points) {
-        const point = raw.trim(); if (!point) continue
-        const existing = profile.weak_points.find((item) => item.point === point && item.topic === input.topic && !item.archived)
-        if (existing) { existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1 }
-        else profile.weak_points.push({ point, topic: input.topic, source: 'predicted', first_seen: now, last_seen: now, times_seen: 1, improved: false })
-      }
-    })
+  async recordDrillAttempt(context: RequestContext, observation: DrillProfileObservation): Promise<void> {
+    const userId = id(context), input = this.deps.reviewInputs.captureProfileInput(userId, observation.session_id)
+    await this.commands.drill(context, input, observation, () => this.deps.reviewInputs.assertProfileInput(userId, input))
+  }
+  async updateTargetRole(userId: string, role: string): Promise<void> {
+    const value = role.trim(); if (!value) throw new AppError('目标岗位不能为空', 422, 'invalid_profile_identity')
+    this.commands.identity(this.context(userId, 'target-role'), { target_role: value }, this.sourceBasis(userId))
+  }
+  async addPredictedWeakPoints(input: { userId: string; topic: string; points: string[]; prepId: string; sourceHash: string; profileBasis?: SyncProfileBasis; execution?: TaskExecution }): Promise<void> {
+    const context = this.context(input.userId, `predicted:${input.prepId}`)
+    if (!input.profileBasis) throw new AppError('预测成果缺少生成时的画像源版本', 409, 'profile_input_required')
+    const artifactId = await profileCommandId('prep-prediction', `${input.prepId}/${input.sourceHash}`)
+    const stored = this.deps.repository.artifact(input.userId, artifactId)
+    const body: SyncProfileArtifactBody = { kind: 'predicted', prep_id: input.prepId, source_hash: input.sourceHash, topic: input.topic, points: input.points }
+    const artifact = stored ?? await this.commands.preserve(context, artifactId, input.profileBasis, body, { input_manifest_hash: input.sourceHash, accepted_at: new Date().toISOString() }, () => input.execution?.assertActive(), input.execution)
+    if (artifact.body.kind !== 'predicted' || JSON.stringify(artifact.body.points) !== JSON.stringify(input.points) || artifact.body.topic !== input.topic || artifact.body.source_hash !== input.sourceHash) throw new AppError('预测请求身份已用于不同成果', 409, 'profile_nonce_reused')
+    await this.commands.bindPredicted(context, artifact, () => input.execution?.assertActive(), input.execution)
   }
 
   async summary(userId: string, topic?: string, memoryQuery?: string): Promise<string> {
@@ -339,7 +283,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const parts: string[] = []
     const weak = profile.weak_points.filter((point) => point.source !== 'consolidated' && !point.improved && !point.archived && point.axis !== 'performance' && (!topic || point.topic === topic)).sort((a, b) => salience(b) - salience(a)).slice(0, topic ? 10 : 6)
     if (weak.length) parts.push(`已知知识薄弱点：${weak.map((point) => point.point).join('、')}`)
-    const consolidated = profile.weak_points.filter((point) => point.source === 'consolidated' && !point.improved && !point.archived).sort((a, b) => Number(b.confidence || 0.7) - Number(a.confidence || 0.7)).slice(0, 3)
+    const consolidated = profile.weak_points.filter((point) => point.source === 'consolidated' && !point.improved && !point.archived).sort((a, b) => Number(b.confidence ?? 0.7) - Number(a.confidence ?? 0.7)).slice(0, 3)
     if (consolidated.length) parts.push(`跨会话规律：\n${consolidated.map((point) => `- ${point.point}`).join('\n')}`)
     const strong = [...profile.strong_points].sort((a, b) => String(b.first_seen || '').localeCompare(String(a.first_seen || ''))).slice(0, 5)
     if (strong.length) parts.push(`知识强项：${strong.map((point) => point.point).join('、')}`)
@@ -376,23 +320,21 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   }
 
   async viewed(context: RequestContext): Promise<ProfileViewMarker> {
-    return this.deps.repository.update(id(context), (profile) => {
-      const marker = { at: new Date().toISOString(), total_sessions: Number(profile.stats?.total_sessions || 0), topic_scores: Object.fromEntries(Object.entries(profile.topic_mastery || {}).map(([topic, mastery]) => [topic, Number(mastery.score ?? Number(mastery.level || 0) * 20)])) }
-      profile.view_marker = marker
-      return marker
-    })
+    const userId = id(context), profile = await this.profile(userId)
+    const marker = { at: new Date().toISOString(), total_sessions: profile.stats.total_sessions, topic_scores: Object.fromEntries(Object.entries(profile.topic_mastery).map(([topic, mastery]) => [topic, Number(mastery.score ?? Number(mastery.level || 0) * 20)])) }
+    this.deps.repository.viewed(userId, marker)
+    return marker
   }
 
   async feedback(context: RequestContext, point: string, verdict: string): Promise<WeakPoint> {
     if (!point.trim() || !['accurate', 'inaccurate', 'acknowledged'].includes(verdict)) throw new AppError('需要 point 和 verdict (accurate|inaccurate|acknowledged)', 400)
-    const updated = await this.deps.repository.update(id(context), (profile) => {
-      const target = profile.weak_points.find((item) => item.source === 'consolidated' && item.point === point && !item.archived)
-      if (!target) return undefined
-      applyProfileFeedback(target,verdict,new Date().toISOString())
-      return { ...target }
-    })
-    if (!updated) throw new AppError('未找到该规律', 404)
-    return updated
+    const userId = id(context), snapshot = this.deps.repository.snapshot(userId)
+    const matches = snapshot.profile.weak_points.filter(item => item.source === 'consolidated' && item.point === point && !item.archived)
+    if (!matches.length) throw new AppError('未找到该规律', 404)
+    if (matches.length > 1) throw new AppError('该规律对应多个独立事实，需要明确选择', 409, 'profile_fact_choice_required')
+    const target = matches[0]!
+    await this.commands.feedback(context, String(target.fact_id), verdict as 'accurate' | 'inaccurate' | 'acknowledged', crypto.randomUUID(), new Date().toISOString(), snapshot.basis)
+    return this.deps.repository.snapshot(userId).profile.weak_points.find(value => value.fact_id === target.fact_id)!
   }
 
   async dueReviews(context: RequestContext, topic?: string): Promise<WeakPoint[]> {
@@ -412,157 +354,126 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   }
 
   async runRetrospectiveTask(task: TaskRecord, execution?: TaskExecution): Promise<RetrospectiveResult> {
-    const topic = String(task.payload.topic || '')
-    const sessions = await this.deps.sessions.reviewedByTopic(task.user_id, topic)
-    if (!sessions.length) throw new Error('该领域暂无训练记录')
-    const profile = await this.profile(task.user_id)
-    const topics = await this.deps.knowledgeStore.loadTopics(task.user_id)
-    const topicName = topics[topic]?.name || topic
-    const history = sessions.map((session) => `### ${session.created_at.slice(0, 10)}\n${session.review || ''}\n评分：${JSON.stringify(session.scores)}`).join('\n\n')
-    const mastery = profile.topic_mastery[topic] || {}
-    const context: RequestContext = { ...this.context(task.user_id, `task:${task.task_id}`), ...(execution ? { signal: execution.signal } : {}) }
-    const retrospective = (await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试教练。用 Markdown 生成回顾报告。' }, { role: 'user', content: fill(RETROSPECTIVE_PROMPT, { topic_name: topicName, mastery: `${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${mastery.notes || ''}`, history }) }])).trim()
-    const at = new Date().toISOString()
-    await commitTaskResult(execution, { kind: 'profile_retrospective', topic, retrospective, at }, () => this.deps.repository.update(task.user_id, (value) => { (value.topic_mastery[topic] ||= {}).retrospective = retrospective; value.topic_mastery[topic]!.retrospective_at = at }))
-    return { topic, topic_name: topicName, retrospective, retrospective_at: at, session_count: sessions.length }
+    const topic = String(task.payload.topic || ''), userId = task.user_id
+    const context = this.context(userId, `task:${task.task_id}`)
+    this.attachProfileGuard(userId, execution)
+    const snapshot = this.deps.repository.snapshot(userId), pending = snapshot.pending_artifacts.filter(value => value.body.kind === 'retrospective' && value.body.topic === topic)
+    if (pending.length > 1) throw new AppError('有多份待处理回顾，请先选择', 409, 'profile_material_choice_required')
+    let artifact: ProfileSourceArtifact
+    if (pending[0]) {
+      artifact = pending[0]
+      const retained = artifact.meta.history_input
+      if (!retained) throw new AppError('已保存回顾缺少完整原历史输入，请恢复材料', 409, 'profile_input_required')
+      const inputs = retained.sessions.map(input => this.deps.reviewInputs.readProfileInput(userId, input.session_id, input.revision, input.source))
+      const assertInput = () => {
+        this.deps.reviewInputs.assertTopicProfileInputs(userId, topic, inputs)
+        if ((this.deps.topicName(userId, topic) ?? null) !== retained.topic_name) throw new AppError('画像回顾的领域名称已变化，原成果保留', 409, 'profile_source_stale')
+      }
+      execution?.addGuard(assertInput)
+      await this.commands.bindRetrospective(context, artifact, assertInput, execution)
+    } else {
+      const inputs = this.deps.reviewInputs.captureTopicProfileInputs(userId, topic), sessions = inputs.map(input => input.session)
+      if (!sessions.length) throw new AppError('该领域暂无训练记录', 400)
+      const capturedName = this.deps.topicName(userId, topic), topicName = capturedName || topic
+      const assertInput = () => {
+        this.deps.reviewInputs.assertTopicProfileInputs(userId, topic, inputs)
+        if (this.deps.topicName(userId, topic) !== capturedName) throw new AppError('画像回顾的领域名称已变化，原成果保留', 409, 'profile_source_stale')
+      }
+      execution?.addGuard(assertInput)
+      this.deps.repository.assertBasis(userId, snapshot.basis); assertInput(); execution?.assertActive()
+      const history = sessions.map(session => `### ${session.created_at.slice(0, 10)}\n${session.review || ''}\n评分：${JSON.stringify(session.scores)}`).join('\n\n'), mastery = snapshot.profile.topic_mastery[topic] || {}
+      const raw = await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试教练。用 Markdown 生成回顾报告。' }, { role: 'user', content: fill(RETROSPECTIVE_PROMPT, { topic_name: topicName, mastery: `${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${mastery.notes || ''}`, history }) }])
+      try { context.signal.throwIfAborted(); if (!raw.trim()) throw new AppError('模型返回空回顾，原输入保留', 502, 'invalid_profile_output') }
+      catch (error) { return this.preserveRaw(execution, raw, { basis: snapshot.basis, inputs, topic_name: capturedName }, error) }
+      artifact = await this.commands.preserve(context, crypto.randomUUID(), snapshot.basis, { kind: 'retrospective', topic, topic_name: topicName, text: raw.trim(), session_ids: sessions.map(session => session.session_id), session_count: sessions.length },
+        { input_manifest_hash: await profileCommandDigest({ basis: snapshot.basis, inputs: inputs.map(input => ({ source: input.source, revision: input.revision, session_id: input.session.session_id })), topic_name: capturedName ?? null }), accepted_at: new Date().toISOString(),
+          history_input: { topic_name: capturedName ?? null, sessions: inputs.map(input => ({ session_id: input.session.session_id, revision: input.revision, source: input.source })) } }, assertInput, execution)
+      await this.commands.bindRetrospective(context, artifact, assertInput, execution)
+    }
+    const body = artifact.body as Extract<SyncProfileArtifactBody, { kind: 'retrospective' }>
+    return { topic, topic_name: body.topic_name, retrospective: body.text, retrospective_at: artifact.meta.accepted_at, session_count: body.session_count }
   }
 
-  private async consolidate(userId: string, now: string): Promise<void> {
-    const profile = await this.profile(userId)
-    const active = profile.weak_points.filter((point) => (point.source || 'observed') === 'observed' && point.axis !== 'performance' && !point.improved && !point.archived)
-    if (active.length < CONSOLIDATION_MIN_ACTIVE || new Set(active.map((point) => point.topic).filter(Boolean)).size < 2) return
+  private attachProfileGuard(userId: string, execution?: TaskExecution): void {
+    if (!execution) return
+    const token = this.deps.sourceTaskToken()
+    if (!token) throw new AppError('画像任务缺少真实源执行上下文', 401, 'profile_task_context_required')
+    const fence = this.deps.repository.captureFence(userId)
+    execution.addGuard(() => { if (!this.deps.repository.allowsFence(userId, fence, token)) throw new AppError('画像任务的输入源已变化', 409, 'source_writer_fenced') })
+  }
+  private assertAcceptedReview(userId: string, artifact: ProfileSourceArtifact): void {
+    const retained = artifact.meta.review_input, body = artifact.body
+    if (!retained || body.kind !== 'review') throw new AppError('已接受画像成果缺少原会话输入，请恢复材料', 409, 'profile_input_required')
+    const original = this.deps.reviewInputs.readProfileInput(userId, retained.session_id, retained.revision, retained.source).session
+    const current = this.deps.reviewInputs.captureProfileInput(userId, retained.session_id).session
+    const modelInput = (session: InterviewSession) => ({ mode: session.mode, topic: session.topic, questions: session.questions, transcript: session.transcript, scores: session.scores, review: session.review })
+    const canonical = (value: unknown) => canonicalSyncJson(value as Parameters<typeof canonicalSyncJson>[0])
+    const { source_hash: _hash, mastery, ...statistics } = body.session
+    // Resume metrics written from this very extraction are accepted output. Other input/score changes require explicit recovery.
+    if (canonical(modelInput(original)) !== canonical(modelInput(current)) || canonical(statsInput(current, body.extraction)) !== canonical(statistics) || canonical(masteryInput(current, body.extraction)) !== canonical(mastery))
+      throw new AppError('已接受画像成果的会话输入已变化，请恢复原材料或建立新分支', 409, 'profile_source_stale')
+  }
+  private async preserveRaw(execution: TaskExecution | undefined, raw: string, input: Record<string, unknown>, error: unknown): Promise<never> {
+    if (execution) {
+      try { await execution.preserveCandidate({ kind: 'profile_model_raw', raw, input }, error instanceof AppError && error.code ? error.code : 'invalid_profile_output') }
+      catch (recordError) { throw new AggregateError([error, recordError], '画像生成失败，原模型输出保全也失败') }
+    }
+    throw error
+  }
+  private async consolidate(userId: string, execution?: TaskExecution): Promise<void> {
+    const snapshot = this.deps.repository.snapshot(userId), pending = snapshot.pending_artifacts.filter(artifact => artifact.body.kind === 'consolidation')
+    const context = this.context(userId, 'consolidation')
+    if (pending.length > 1) throw new AppError('有多份待处理的画像归纳，请先选择', 409, 'profile_material_choice_required')
+    if (pending[0]) { await this.commands.bindConsolidation(context, pending[0], () => execution?.assertActive(), execution); return }
+    const profile = snapshot.profile, active = profile.weak_points.filter(point => (point.source || 'observed') === 'observed' && point.axis !== 'performance' && !point.improved && !point.archived)
+    if (active.length < CONSOLIDATION_MIN_ACTIVE || new Set(active.map(point => point.topic).filter(Boolean)).size < 2) return
     const last = Date.parse(profile.last_consolidation_at || '')
     if (Number.isFinite(last) && Date.now() - last < CONSOLIDATION_COOLDOWN_MS) return
-    const formatted = active.map((point, index) => `[${index}] ${point.point} (领域: ${point.topic || '未知'}, 观察 ${point.times_seen || 1} 次)`).join('\n')
-    let patterns: Array<Record<string, unknown>>
-    try {
-      const parsed = parseJsonResponse(await this.deps.ai.complete(this.context(userId, 'consolidation'), [
-        { role: 'system', content: '你是模式识别引擎。只返回 JSON。' },
-        { role: 'user', content: fill(CONSOLIDATION_PROMPT, { weak_points: formatted }) },
-      ], STRUCTURED_CHAT_OPTIONS))
-      patterns = validateConsolidation(parsed, active)
-    } catch { return }
-
-    const created = await this.deps.repository.update(userId, (current) => {
-      prepare(current)
-      const inside = current.weak_points.filter((point) => (point.source || 'observed') === 'observed' && point.axis !== 'performance' && !point.improved && !point.archived)
-      const output: WeakPoint[] = []
-      for (const raw of patterns) {
-        const pattern = object(raw); const statement = text(pattern.statement)
-        const indexes = Array.isArray(pattern.supporting_wp_indices) ? [...new Set(pattern.supporting_wp_indices.filter((value): value is number => Number.isInteger(value) && value >= 0))] : []
-        if (!statement || statement.length > 80 || indexes.length < 2 || indexes.some((index) => index >= inside.length)) continue
-        if (indexes.some((index) => inside[index]?.point !== active[index]?.point)) continue
-        const supporting = indexes.map((index) => inside[index]!)
-        if (new Set(supporting.map((point) => point.topic).filter(Boolean)).size < 2) continue
-        if (current.weak_points.some((point) => point.source === 'consolidated' && point.point === statement && !point.archived)) continue
-        const confidence = Math.min(1, Math.max(0, number(pattern.confidence) ?? 0.7))
-        const consolidated: WeakPoint = {
-          point: statement, topic: text(pattern.topic) || 'cross_cutting', source: 'consolidated', first_seen: now, last_seen: now,
-          times_seen: supporting.reduce((sum, point) => sum + Number(point.times_seen || 1), 0), improved: false, archived: false,
-          consolidates: supporting.map((point) => point.point), confidence, user_acknowledged: false,
-        }
-        current.weak_points.push(consolidated); output.push(consolidated)
-        for (const point of supporting) {
-          point.archived = true; point.archived_at = now; point.archived_reason = 'superseded_by_consolidation'
-          history(point).push({ date: now, event: 'archived', reason: `superseded by consolidation: ${statement}` })
-        }
-      }
-      current.last_consolidation_at = now
-      return output
-    })
-    if (created.length) await this.appendMemories(userId, created.map((point) => ({ chunkType: 'weak_point', content: point.point, topic: point.topic, metadata: { source: 'consolidated' } })), now)
+    this.deps.repository.assertBasis(userId, snapshot.basis)
+    const formatted = active.map((point, index) => `[${index}] ${point.point} (领域: ${point.topic || '未知'}, 观察 ${point.times_seen ?? 1} 次)`).join('\n')
+    execution?.assertActive()
+    const raw = await this.deps.ai.complete(context, [{ role: 'system', content: '你是模式识别引擎。只返回 JSON。' }, { role: 'user', content: fill(CONSOLIDATION_PROMPT, { weak_points: formatted }) }], STRUCTURED_CHAT_OPTIONS)
+    let body: SyncProfileArtifactBody
+    try { context.signal.throwIfAborted(); body = { kind: 'consolidation', supporting_facts: active as Extract<SyncProfileArtifactBody, { kind: 'consolidation' }>['supporting_facts'], patterns: validateConsolidation(parseJsonResponse(raw), active) as Extract<SyncProfileArtifactBody, { kind: 'consolidation' }>['patterns'] } }
+    catch (error) { return this.preserveRaw(execution, raw, { basis: snapshot.basis, supporting_facts: active }, error) }
+    const artifact = await this.commands.preserve(context, crypto.randomUUID(), snapshot.basis, body, { input_manifest_hash: await profileCommandDigest({ basis: snapshot.basis, supporting_facts: active }), accepted_at: new Date().toISOString() }, () => execution?.assertActive(), execution)
+    await this.commands.bindConsolidation(context, artifact, () => execution?.assertActive(), execution)
   }
 
-  async afterReview(input: { userId: string; session: InterviewSession }): Promise<Record<string, unknown>> {
-    const before = await this.profile(input.userId)
-    const cached = object(object(before.session_extractions)[input.session.session_id])
-    if (Object.hasOwn(object(before.session_extractions), input.session.session_id)) {
-      await this.projectSessionMemory(input.userId, input.session.session_id, before._pending_memory?.[input.session.session_id])
-      return cached
+  async afterReview(input: { userId: string; session: InterviewSession; execution?: TaskExecution }): Promise<Record<string, unknown>> {
+    const context = this.context(input.userId, input.session.session_id), execution = input.execution
+    if (input.session.user_id !== input.userId) throw new AppError('画像复盘与账户不一致', 401, 'profile_input_mismatch')
+    const state = this.deps.repository.reviewState(input.userId, input.session.session_id)
+    if (state.kind === 'unproven' || state.kind === 'historical' && !state.extraction) throw new AppError('旧画像无法证明该会话的提取边界，需要先确认历史材料', 409, 'profile_historical_boundary')
+    if (state.kind === 'historical') return state.extraction!
+    if (state.kind === 'artifact' && state.applied) { this.assertAcceptedReview(input.userId, state.artifact); this.attachProfileGuard(input.userId, execution); await this.consolidate(input.userId, execution); return (state.artifact.body as Extract<SyncProfileArtifactBody, { kind: 'review' }>).extraction }
+    this.attachProfileGuard(input.userId, execution)
+    let artifact: ProfileSourceArtifact
+    let captured: import('./ports.ts').ProfileReviewInputSnapshot
+    if (state.kind === 'artifact') {
+      artifact = state.artifact
+      const retained = artifact.meta.review_input
+      if (!retained) throw new AppError('已保存画像成果缺少完整原会话输入，请恢复材料', 409, 'profile_input_required')
+      captured = this.deps.reviewInputs.readProfileInput(input.userId, retained.session_id, retained.revision, retained.source)
+    } else {
+      captured = this.deps.reviewInputs.captureProfileInput(input.userId, input.session.session_id)
+      const before = this.deps.repository.snapshot(input.userId)
+      this.deps.repository.assertBasis(input.userId, before.basis)
+      const session = captured.session
+      if (session.review == null) throw new AppError('画像提取需要已保存复盘', 409, 'profile_input_required')
+      const transcript = session.transcript.map(message => `${message.role === 'user' ? '候选人' : '面试官'}: ${message.content}`).join('\n')
+      this.deps.reviewInputs.assertProfileInput(input.userId, captured); execution?.assertActive()
+      const raw = await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试分析引擎。只返回 JSON。' }, { role: 'user', content: fill(EXTRACT_PROMPT, { mode: session.mode, topic: session.topic || '综合', transcript, scores: JSON.stringify(session.scores), existing_behavior_signals: behaviorSummary(before.profile), review: session.review }) }], STRUCTURED_CHAT_OPTIONS)
+      const at = new Date().toISOString()
+      let extraction: Record<string, unknown>, body: SyncProfileArtifactBody
+      try { context.signal.throwIfAborted(); extraction = SyncProfileExtractionSchema.parse(validateProfileExtraction(parseJsonResponse(raw))); body = this.commands.reviewBody(captured, extraction, at) }
+      catch (error) { return this.preserveRaw(execution, raw, { basis: before.basis, review_input: { session_id: session.session_id, revision: captured.revision, source: captured.source } }, error) }
+      const retained = { session_id: session.session_id, revision: captured.revision, source: captured.source }
+      artifact = await this.commands.preserve(context, crypto.randomUUID(), before.basis, body, { input_manifest_hash: await profileCommandDigest({ basis: before.basis, review_input: retained }), accepted_at: at, review_input: retained }, () => this.deps.reviewInputs.assertProfileInput(input.userId, captured), execution)
     }
-    const transcript = input.session.transcript.map((message) => `${message.role === 'user' ? '候选人' : '面试官'}: ${message.content}`).join('\n')
-    const context = this.context(input.userId, input.session.session_id)
-    let extraction: Record<string, unknown> | undefined
-    for (let attempt = 0; attempt < 2 && !extraction; attempt += 1) {
-      try {
-        const parsed = parseJsonResponse(await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试分析引擎。只返回 JSON。' }, { role: 'user', content: fill(EXTRACT_PROMPT, { mode: input.session.mode, topic: input.session.topic || '综合', transcript, scores: JSON.stringify(input.session.scores), existing_behavior_signals: behaviorSummary(before), review: input.session.review || '' }) }], STRUCTURED_CHAT_OPTIONS))
-        extraction = validateProfileExtraction(parsed)
-      }
-      catch { context.signal.throwIfAborted() }
-    }
-    if (!extraction) throw new Error('画像提取失败')
-    const now = new Date().toISOString()
-    const weak = (Array.isArray(extraction.weak_points) ? extraction.weak_points : []).map(object).filter((item) => text(item.point))
-    const strong = (Array.isArray(extraction.strong_points) ? extraction.strong_points : []).map(object).filter((item) => text(item.point))
-    const observations = scoredObservations(input.session)
-    const embeddingTexts = [
-      ...before.weak_points.map((point) => point.point), ...before.strong_points.map((point) => point.point),
-      ...weak.map((item) => text(item.point)), ...strong.map((item) => text(item.point)), ...observations.map((item) => item.text),
-    ]
-    const vectors = await this.vectorsFor(input.userId, embeddingTexts, 'profile-update')
-    const overallScore = number(object(input.session.overall).avg_score) ?? number(extraction.avg_score) ?? roundedAverage(input.session.scores.map((score) => number(score.score)).filter((score): score is number => score !== undefined))
-
-    const applied = await this.deps.repository.update(input.userId, (profile) => {
-      // The initial load happens before LLM/embedding I/O; recheck under the repository lock.
-      const existing = object(object(profile.session_extractions)[input.session.session_id])
-      if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id], fresh: false }
-      prepare(profile)
-      const reviewed = new Set<WeakPoint>()
-      for (const item of weak) {
-        const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
-        const candidates = profile.weak_points.filter((value) => value.source !== 'consolidated' && value.axis !== 'performance')
-        const match = bestTextMatch(point, candidates.map((value) => value.point), vectors, WEAK_POINT_SIMILARITY)
-        const score = number(item.score) ?? scoreForText(point, observations, vectors, overallScore)
-        if (match !== undefined) {
-          const existing = candidates[match]!
-          if (existing.archived) { existing.archived = false; delete existing.archived_at; delete existing.archived_reason; history(existing).push({ date: now, event: 'unarchived' }) }
-          markRegressed(existing, now, point)
-          existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1
-          if(score!==undefined)reviewWeakPoint(existing,score,now,point);else history(existing).push({date:now,event:'observed',evidence:point});reviewed.add(existing)
-        } else {
-          const created = observedWeakPoint({ point, topic, now, confidence: number(item.confidence), score })
-          profile.weak_points.push(created); reviewed.add(created)
-        }
-      }
-
-      for (const observation of observations) {
-        const candidates = profile.weak_points.filter((point) => point.source !== 'consolidated' && point.axis !== 'performance' && (!input.session.topic || point.topic === input.session.topic))
-        const match = bestTextMatch(observation.text, candidates.map((point) => point.point), vectors, REVIEW_SIMILARITY)
-        if (match === undefined) continue
-        const point = candidates[match]!
-        if (!reviewed.has(point)) {
-          if (observation.score < 5) { markRegressed(point, now, observation.evidence); point.last_seen = now; point.times_seen = Number(point.times_seen || 1) + 1 }
-          reviewWeakPoint(point, observation.score, now, observation.evidence); reviewed.add(point)
-        }
-        if (observation.score >= 8) markImproved(point, now, observation.evidence)
-        else if (observation.score < 5) markRegressed(point, now, observation.evidence)
-      }
-
-      for (const item of strong) {
-        const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
-        const candidates = profile.weak_points.filter((value) => value.source !== 'consolidated' && !value.archived && (!topic || value.topic === topic))
-        const weakMatch = bestTextMatch(point, candidates.map((value) => value.point), vectors, REVIEW_SIMILARITY)
-        if (weakMatch !== undefined) markImproved(candidates[weakMatch]!, now, point)
-        const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, PROFILE_STRONG_SIMILARITY)
-        if (strongMatch === undefined) profile.strong_points.push(observedStrongPoint({ point, topic, now, confidence: number(item.confidence) }))
-      }
-
-      applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)
-      updateMastery(profile, input.session, extraction!, now)
-      updateStats(profile, input.session, extraction!, now)
-      const extractions = object(profile.session_extractions)
-      extractions[input.session.session_id] = extraction!
-      profile.session_extractions = extractions
-      const pending = sessionMemory(extraction!, input.session, now)
-      profile._pending_memory ||= {}
-      profile._pending_memory[input.session.session_id] = pending
-      trimExtractions(profile)
-      profile.updated_at = now
-      return { extraction: extraction!, pending, fresh: true }
-    })
-
-    await this.projectSessionMemory(input.userId, input.session.session_id, applied.pending)
-    if (applied.fresh) await this.consolidate(input.userId, now)
-    return applied.extraction
+    await this.commands.bindReview(context, artifact, captured, () => this.deps.reviewInputs.assertProfileInput(input.userId, captured), execution)
+    await this.consolidate(input.userId, execution)
+    return (artifact.body as Extract<SyncProfileArtifactBody, { kind: 'review' }>).extraction
   }
+
 }
