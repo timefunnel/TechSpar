@@ -75,7 +75,7 @@ describe('Copilot preparation', () => {
     const complete = spyOn(repository, 'completePrep')
     const fail = spyOn(repository, 'failPrep')
     const dispatched: TaskRecord[] = []
-    const tasks: PersistentTaskDispatcher = { async enqueue(input) { const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } }
+    const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } }
     const deps = dependencies(repository, tasks)
     let predicted = 0
     deps.profile.addPredictedWeakPoints = async () => { predicted++ }
@@ -100,7 +100,7 @@ describe('Copilot preparation', () => {
   test('uses the validated local company and risk defaults when search and risk nodes are absent', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     const dispatched: TaskRecord[] = []
-    const deps = dependencies(repository, { async enqueue(input) { const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } })
+    const deps = dependencies(repository, { async enqueue(input) { input.prepareSource?.(); const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } })
     const config = await deps.settings.loadProvider('user-a')
     deps.settings.loadProvider = async () => ({ ...config, services: { ...config.services!, tavily_api_key: '' } })
     const original = new CopilotAi()
@@ -124,7 +124,7 @@ describe('Copilot preparation', () => {
   test('fails malformed JSON without persisting a fallback prep result', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     const dispatched: TaskRecord[] = []
-    const deps = dependencies(repository, { async enqueue(input) { const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } })
+    const deps = dependencies(repository, { async enqueue(input) { input.prepareSource?.(); const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } })
     deps.ai.complete = async () => '{"broken":'
     const service = new CopilotPrepService(deps)
     try {
@@ -137,7 +137,7 @@ describe('Copilot preparation', () => {
   test('persists the full JD, durable task, result, and predicted risk', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     const dispatched: TaskRecord[] = []
-    const tasks: PersistentTaskDispatcher = { async enqueue(input) { const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } }
+    const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } }
     const predicted: string[] = []
     const profile = { async summary() { return '有后端经验' }, async targetRole() { return '' }, async updateTargetRole() {}, async get() { return { weak_points: [] } }, async addPredictedWeakPoints(input: { points: string[] }) { predicted.push(...input.points) } }
     const service = new CopilotPrepService(dependencies(repository, tasks, profile))
@@ -161,7 +161,7 @@ describe('Copilot realtime', () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('ready', 'user-a', { question_strategy_tree: { nodes: {} } })
-    const deps = dependencies(repository, { async enqueue(input) { return queued(input) }, async get() { return undefined } })
+    const deps = dependencies(repository, { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } })
     const calls: string[] = []
     deps.ai.complete = async (_context, messages) => {
       const hr = messages.some(message => message.content.includes('分析 HR'))
@@ -190,7 +190,7 @@ describe('Copilot realtime', () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('ready', 'user-a', { question_strategy_tree: { root_nodes: ['tech'], nodes: { tech: { id: 'tech', topic: 'TypeScript', sample_questions: ['解释事件循环'], intent: 'technical', risk_level: 'danger', children: [], recommended_points: ['调用栈'] } }, phase_order: [] }, prep_hints: [{ node_id: 'tech', safe_talking_points: ['项目'], redirect_suggestion: '先讲项目' }], fit_report: { highlights: [{ point: '经验' }] }, profile: { weak_points: [] }, jd_analysis: { required_skills: [{ skill: 'TypeScript' }] } })
-    const tasks: PersistentTaskDispatcher = { async enqueue(input) { return queued(input) }, async get() { return undefined } }
+    const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } }
     const service = new CopilotRealtimeService(dependencies(repository, tasks))
     const events: Array<Record<string, unknown>> = []
     const connection = service.connect(context, 'live-1', async (event) => { events.push(event) })
@@ -211,7 +211,7 @@ describe('Copilot realtime', () => {
 
   test('preserves unmatched negative confidence and null/empty strategy fields', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
-    const tasks: PersistentTaskDispatcher = { async enqueue(input) { return queued(input) }, async get() { return undefined } }
+    const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } }
     await repository.createPrep({ prepId: 'empty', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('empty', 'user-a', { question_strategy_tree: { nodes: {} } })
     const events: unknown[] = []
@@ -226,7 +226,7 @@ describe('Copilot realtime', () => {
 
   test('finishes answer metrics when a provider stream fails after a partial answer', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
-    const tasks: PersistentTaskDispatcher = { async enqueue(input) { return queued(input) }, async get() { return undefined } }
+    const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } }
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('ready', 'user-a', { question_strategy_tree: { nodes: {} } })
     const deps = dependencies(repository, tasks)
@@ -252,7 +252,7 @@ describe('Copilot realtime', () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('ready', 'user-a', { question_strategy_tree: { nodes: {} } })
-    const deps = dependencies(repository, { async enqueue(input) { return queued(input) }, async get() { return undefined } })
+    const deps = dependencies(repository, { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } })
     const entered = Promise.withResolvers<void>()
     let aborted = false
     deps.ai.stream = async function* (ctx, messages, options) {
@@ -279,7 +279,7 @@ describe('Copilot realtime', () => {
 
   test('stops ASR before waiting for a handshake that only stop can release', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
-    const tasks: PersistentTaskDispatcher = { async enqueue(input) { return queued(input) }, async get() { return undefined } }
+    const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } }
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('ready', 'user-a', { question_strategy_tree: { nodes: {} } })
     const deps = dependencies(repository, tasks)
@@ -309,7 +309,7 @@ describe('Copilot realtime', () => {
 
   test('does not create ASR when close arrives before startup dependencies finish', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
-    const tasks: PersistentTaskDispatcher = { async enqueue(input) { return queued(input) }, async get() { return undefined } }
+    const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } }
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('ready', 'user-a', { question_strategy_tree: { nodes: {} } })
     const deps = dependencies(repository, tasks)
@@ -341,7 +341,7 @@ describe('Copilot independent desktop channels', () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     await repository.createPrep({ prepId: 'dual', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('dual', 'user-a', { question_strategy_tree: { nodes: {} } })
-    const deps = dependencies(repository, { async enqueue(input) { return queued(input) }, async get() { return undefined } })
+    const deps = dependencies(repository, { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } })
     const config = await deps.settings.loadProvider('user-a')
     deps.settings.loadProvider = async () => ({ ...config, services: { ...config.services!, dashscope_api_key: 'synthetic' } })
     const inputs: Array<Parameters<CopilotDependencies['asr']['create']>[0]> = []

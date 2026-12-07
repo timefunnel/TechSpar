@@ -141,6 +141,9 @@ export class BunCopilotSourceRepository implements CopilotRepository {
     }
   }
   async createPrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): Promise<void> {
+    this.preparePrep(input)
+  }
+  preparePrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): undefined {
     this.unitOfWork.run(input.userId, [{ type: 'copilot_prep', id: input.prepId }], () => this.rowsWrite(() => {
       this.permit(input.userId, 'copilot_prep', input.prepId, true)
       if (this.read('copilot_prep', input.userId, input.prepId)) fail('Copilot 准备身份已存在，请建立新记录', 'source_identity_conflict')
@@ -148,6 +151,7 @@ export class BunCopilotSourceRepository implements CopilotRepository {
       this.apply('copilot_prep', input.userId, input.prepId, content, this.taskToken())
       this.database.query('INSERT INTO copilot_local_runtime VALUES (?,?,?)').run(input.userId, input.prepId, canonical({ status: 'running', progress: '初始化中...', error: '' }))
     }))
+    return undefined
   }
   async getPrep(prepId: string, userId: string): Promise<CopilotPrepRecord | undefined> {
     this.requireActive(); const content = this.read('copilot_prep', userId, prepId); if (!content) return undefined

@@ -25,9 +25,8 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     const userId = id(context)
     if (!input.jd_text.trim()) throw new AppError('JD must not be blank.', 400)
     const prepId = this.deps.ids.next()
-    await this.deps.repository.createPrep({ prepId, userId, company: (input.company || '').trim(), position: (input.position || '').trim(), jdText: input.jd_text })
-    try { await this.deps.tasks.enqueue({ taskId: `copilot_prep:${prepId}`, userId, type: 'copilot_prep', payload: { prep_id: prepId } }) }
-    catch (error) { await this.deps.repository.failPrep(prepId, userId, error instanceof Error ? error.message : String(error)); throw error }
+    await this.deps.tasks.enqueue({ taskId: `copilot_prep:${prepId}`, userId, type: 'copilot_prep', payload: { prep_id: prepId },
+      prepareSource: () => this.deps.repository.preparePrep({ prepId, userId, company: (input.company || '').trim(), position: (input.position || '').trim(), jdText: input.jd_text }) })
     return { prep_id: prepId }
   }
 

@@ -188,7 +188,7 @@ const sessionIds = { next: () => crypto.randomUUID() }
 const interview = new InterviewService({ sessions, states: interviewStates, tasks: taskQueue, ids: sessionIds, ai, resume, knowledge: knowledgeIndex, knowledgeStore, settings: settingsRepository, profile })
 const drill = new DrillLearningService({ sessions, ids: sessionIds, ai, knowledge: knowledgeIndex, knowledgeStore, profile })
 const recording = new RecordingService({ sessions, tasks: taskQueue, ids: sessionIds, ai, profile, transcription: new LongTranscriptionService(settingsRepository, new DashScopeLongAsrDriver()) })
-const copilotRepository = new BunCopilotRepository(config.dbPath)
+const copilotRepository = new BunCopilotRepository(database)
 copilotRepository.initialize()
 const voiceprint = new VoiceprintService(new EncryptedFileVoiceprintRepository(config.dataDir, config.voiceprintEncryptionKey), new TencentVoiceprintDriverFactory())
 const copilotAi = new AiService(settingsRepository, platform, quota, chatDrivers, config.copilotLlm)

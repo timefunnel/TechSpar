@@ -9,6 +9,7 @@ import type { CopilotClientMessage, CopilotPrepRecord, CopilotPrepListEntry, Cop
 
 export interface CopilotRepository {
   initialize(): void
+  preparePrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): undefined
   createPrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): Promise<void>
   getPrep(prepId: string, userId: string): Promise<CopilotPrepRecord | undefined>
   listPreps(userId: string): Promise<CopilotPrepListEntry[]>

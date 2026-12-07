@@ -29,7 +29,11 @@ export class BunCopilotRepository implements CopilotRepository {
   constructor(source: string | Database) { this.ownsDatabase = typeof source === 'string'; this.sqlite = typeof source === 'string' ? new Database(source, { create: true }) : source; this.sqlite.exec('PRAGMA busy_timeout = 5000'); this.sqlite.exec('PRAGMA journal_mode = WAL') }
   initialize(): void { initializeCopilotBusinessSchema(this.sqlite) }
   async createPrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): Promise<void> {
+    this.preparePrep(input)
+  }
+  preparePrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): undefined {
     this.sqlite.query("INSERT INTO copilot_preps (prep_id, user_id, company, position, jd_text, status, progress, error) VALUES ($id, $userId, $company, $position, $jd, 'running', '初始化中...', '')").run({ $id: input.prepId, $userId: input.userId, $company: input.company, $position: input.position, $jd: input.jdText })
+    return undefined
   }
   async getPrep(prepId: string, userId: string): Promise<CopilotPrepRecord | undefined> { const row = this.sqlite.query<PrepRow, { $id: string; $userId: string }>('SELECT * FROM copilot_preps WHERE prep_id = $id AND user_id = $userId').get({ $id: prepId, $userId: userId }); return row ? prep(row) : undefined }
   async listPreps(userId: string): Promise<CopilotPrepListEntry[]> { return this.sqlite.query<CopilotPrepListEntry, [string]>('SELECT prep_id,user_id,company,position,status,progress,error,created_at,substr(jd_text,1,80) AS jd_excerpt FROM copilot_preps WHERE user_id=? ORDER BY created_at DESC,rowid DESC').all(userId) }

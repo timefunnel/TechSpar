@@ -140,6 +140,15 @@ export class BunResumeSourceRepository implements ResumeStore {
     const content = decoded(row), payload = SyncResumePdfPayloadSchema.parse(content.payload); this.validatePdf(userId, content)
     return { filename: payload.filename, bytes: this.blobs.read(userId, content.blobs[0]!) }
   }
+  capturePdfInput(userId: string): { key: { type: 'resume_pdf'; id: string }; content: SyncContent } | null {
+    this.requireActive()
+    const id = this.meta(userId).active_pdf_id
+    if (id === null) return null
+    const row = this.row('resume_pdfs', userId, id)
+    if (!row) throw new AppError('本机选中的原 PDF 源缺失，不能登记任务输入', 409, 'invalid_resume_reference')
+    const content = decoded(row); this.validatePdf(userId, content)
+    return { key: { type: 'resume_pdf', id }, content }
+  }
   async replace(userId: string, filename: string, bytes: Uint8Array): Promise<void> {
     this.requireActive()
     this.unitOfWork.run(userId, [], () => {
