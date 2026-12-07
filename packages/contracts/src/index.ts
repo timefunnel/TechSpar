@@ -14,6 +14,7 @@ export * from './sync-resume.ts'
 export * from './sync-knowledge.ts'
 export * from './sync-session.ts'
 export * from './sync-personal.ts'
+export * from './sync-copilot.ts'
 export * from './task-source-authority.ts'
 export * from './sync-auth.ts'
 

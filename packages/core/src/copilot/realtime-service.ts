@@ -1,6 +1,5 @@
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
-import { isRecord, stringArray, textValue, StructuredOutputError } from '../kernel/structured-output.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import { fill } from '../interview/prompts.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
@@ -8,24 +7,11 @@ import type { CopilotClientMessage, CopilotConversationTurn, CopilotServerEvent,
 import type { CopilotDependencies, CopilotRealtimeConnection, CopilotRealtimeUseCases, RealtimeAsrSession } from './ports.ts'
 import { COPILOT_ADVICE_PROMPT, COPILOT_HR_PROFILE_PROMPT, COPILOT_MONITOR_PROMPT } from './prompts.ts'
 import { StrategyNavigator } from './strategy.ts'
+import { validateHrProfile, validateMonitor } from './realtime-output.ts'
 
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
 function items(value: unknown): Array<Record<string, unknown>> { return Array.isArray(value) ? value.map(object) : [] }
 function strings(value: unknown): string[] { return Array.isArray(value) ? value.map(String) : [] }
-function stringFields(value: Record<string, unknown>, fields: readonly string[]): void {
-  for (const field of fields) textValue(value[field], field)
-}
-function validateHrProfile(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new StructuredOutputError('expected an object')
-  stringFields(value, ['style', 'focus', 'satisfaction_signals', 'advice'])
-  return value
-}
-function validateMonitor(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new StructuredOutputError('expected an object')
-  stringFields(value, ['phase', 'last_answer_feedback', 'strategy_tip'])
-  for (const field of ['covered_topics', 'uncovered_topics']) value[field] = stringArray(value[field], field)
-  return value
-}
 function parseObject<T extends Record<string, unknown>>(text: string, validate: (value: unknown) => T): T | undefined {
   try { return validate(parseJsonResponse(text)) } catch { return undefined }
 }
