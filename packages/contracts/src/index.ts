@@ -10,6 +10,7 @@ export * from './resume-editor.ts'
 export * from './drill-learning.ts'
 export * from './drill-teaching.ts'
 export * from './sync.ts'
+export * from './sync-auth.ts'
 
 const UploadedFileSchema = z.instanceof(File).meta({ type: 'string', format: 'binary' })
 
@@ -42,15 +43,17 @@ export const ChangePasswordRequestSchema = z.object({
 
 export const ChangePasswordResponseSchema = z.object({ status: z.literal('ok') })
 
-export const AuthResponseSchema = z.object({
-  token: z.string(),
-  user: AuthUserSchema,
-})
+export const AuthResponseSchema = z.union([
+  z.strictObject({ token: z.string(), user: AuthUserSchema }),
+  z.strictObject({ session_mode: z.literal('cookie'), csrf_token: z.string(), user: AuthUserSchema }),
+])
 
-export const AuthIdentitySchema = z.strictObject({ id: z.string().min(1) })
+export const AuthIdentitySchema = z.strictObject({ id: z.string().min(1),
+  session_mode: z.literal('cookie').optional(), csrf_token: z.string().optional(), user: AuthUserSchema.optional() })
 
 export const AuthConfigSchema = z.object({
   allow_registration: z.boolean(),
+  session_mode: z.enum(['cookie', 'bearer']).optional(),
 })
 
 export const ServiceInfoSchema = z.object({

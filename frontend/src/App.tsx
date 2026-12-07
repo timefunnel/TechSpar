@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider } from "./contexts/AuthContext";
 import { TaskStatusProvider } from "./contexts/TaskStatusContext";
 import useAuth from "./hooks/useAuth";
@@ -25,16 +25,27 @@ import Settings from "./pages/Settings";
 import Onboarding from "./pages/Onboarding";
 import NotFound from "./pages/NotFound";
 import PersonalAgent from "./pages/PersonalAgent";
+import SyncAuthorize from './pages/SyncAuthorize';
+import { safeReturnPath } from './lib/authSession';
+import { Button } from './components/ui/button';
 
 // 简历模块体量大(编辑器 + 9 套模板),按需加载避免拖慢首屏
 const ResumeManager = lazy(() => import("./pages/ResumeManager"));
 const ResumeEditor = lazy(() => import("./pages/ResumeEditor"));
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
-  const { token, loading } = useAuth();
+  const { user, loading, error } = useAuth();
   if (loading) return null;
-  if (!token) return <Navigate to="/" replace />;
+  if (error && !user) return <SessionVerificationNotice />;
+  if (!user) return <Navigate to="/" replace />;
   return children;
+}
+
+function SessionVerificationNotice() {
+  const { error, retry } = useAuth();
+  return <div className="min-h-screen flex flex-col items-center justify-center gap-4 px-6">
+    <p role="alert" className="text-text">{error}</p><Button onClick={retry}>重新验证</Button>
+  </div>;
 }
 
 // Gate the app behind first-run provider setup: a user with no LLM/Embedding
@@ -46,24 +57,29 @@ function ProviderGate({ children }: { children: ReactNode }) {
 }
 
 function PublicHome() {
-  const { token, loading } = useAuth();
+  const { user, loading, error } = useAuth();
   if (loading) return null;
-  if (token) return <Navigate to="/profile" replace />;
+  if (error && !user) return <SessionVerificationNotice />;
+  if (user) return <Navigate to="/profile" replace />;
   return <Landing />;
 }
 
 function AuthPage() {
-  const { token, loading } = useAuth();
+  const { user, loading, error } = useAuth();
+  const location = useLocation(), query = new URLSearchParams(location.search);
   if (loading) return null;
-  if (token) return <Navigate to="/" replace />;
+  if (error && !user) return <SessionVerificationNotice />;
+  if (user && query.get('reauth') !== '1') return <Navigate to={safeReturnPath(query.get('return'))} replace />;
   return <Login />;
 }
 
 function AppShell({ children }: { children: ReactNode }) {
+  const { error } = useAuth();
   return (
     <div className="flex flex-col md:flex-row h-screen">
       <Sidebar />
       <main className="flex-1 overflow-y-auto flex flex-col">
+        {error && <p role="alert" className="px-6 py-3 text-sm text-danger">{error}</p>}
         {children}
       </main>
     </div>
@@ -75,6 +91,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/" element={<PublicHome />} />
       <Route path="/login" element={<AuthPage />} />
+      <Route path="/sync/authorize" element={<SyncAuthorize />} />
       <Route
         path="/*"
         element={

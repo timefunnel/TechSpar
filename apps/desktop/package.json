@@ -19,5 +19,8 @@
   "devDependencies": {
     "electron": "43.4.1",
     "electron-builder": "26.15.7"
+  },
+  "dependencies": {
+    "oauth4webapi": "3.8.9"
   }
 }

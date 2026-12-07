@@ -72,6 +72,17 @@ describe('transactional replication with real SQLite sources', () => {
     expect(s.database.query('SELECT 1 FROM sync_receipts').all()).toEqual([])
   })
 
+  test('rechecks authorization immediately before commit and rolls back a late revocation', () => {
+    const s = h.open('server'), d = h.open('desktop')
+    h.bind(d); h.set(d, 'local-user', key, initial())
+    const request = h.request(d)
+    h.adapters[0]!.validateReferences = () => { h.authorized = false }
+    expect(() => s.push(h.principal, request)).toThrow('Device authorization is no longer valid')
+    expect(h.read(s, CLOUD_ACCOUNT, key)).toBeNull()
+    expect(s.highWater(CLOUD_ACCOUNT)).toBe('0')
+    expect(s.database.query('SELECT 1 FROM sync_receipts').all()).toEqual([])
+  })
+
   test('retains a later edit while acknowledging an in-flight earlier edit', async () => {
     const s = h.open('server'), d = h.open('desktop')
     h.bind(d); h.set(d, 'local-user', key, initial())

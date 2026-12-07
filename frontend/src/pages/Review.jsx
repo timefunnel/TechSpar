@@ -520,10 +520,10 @@ export default function Review() {
   const [showTranscript, setShowTranscript] = useState(false);
   const [loading, setLoading] = useState(!review && !scores);
   const [restarting, setRestarting] = useState(false);
-  const { token } = useAuth();
+  const { user } = useAuth();
   const restartOperation = useRef(null);
   const restartBusy = useRef(false);
-  const restartKey = `${jobPrepDraftKey(token)}:restart:${sessionId}`;
+  const restartKey = `${jobPrepDraftKey(typeof user?.id === "string" ? user.id : null)}:restart:${sessionId}`;
 
   const handleRestart = async () => {
     const currentMode = mode || stateData.mode;

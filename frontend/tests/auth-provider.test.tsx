@@ -6,7 +6,7 @@ import { AuthProvider } from "../src/contexts/AuthContext";
 import AuthContext, { type AuthContextValue } from "../src/contexts/AuthContextBase";
 import { flushResumePersistence, getResumeAccount, setResumeAccount } from "../src/resume/store/resumeAccount";
 import { useResumeStore } from "../src/resume/store/useResumeStore";
-import { readSession, saveSession, SESSION_KEY, getAuthToken } from "../src/lib/authSession";
+import { readSession, saveSession, saveCookieSession, SESSION_KEY, getAuthToken, getCsrfToken, getSessionIdentity, setCsrfToken, safeReturnPath } from "../src/lib/authSession";
 import { FakeResumeServer } from "./fake-resume-server";
 
 const browser = new Window({ url: "http://localhost" });
@@ -52,7 +52,7 @@ function storageEvent(key: string | null) {
   browser.dispatchEvent(event);
 }
 beforeEach(async () => {
-  await setResumeAccount(null).catch(() => undefined); values.clear(); failWrite = ""; identityId = "user-a";
+  await setResumeAccount(null).catch(() => undefined); values.clear(); setCsrfToken(null); failWrite = ""; identityId = "user-a";
   server = new FakeResumeServer();
   globalThis.fetch = server.fetch(async (url) => String(url).endsWith("/auth/me")
     ? json({ id: identityId }) : json({ configured: { llm: true, embedding: true } }));
@@ -156,4 +156,76 @@ test("switching accounts while settings JSON is pending cannot hydrate the old a
   await act(async () => finishSettings({ configured: { llm: false, embedding: false } })); await settle();
   expect(context.user?.id).toBe("user-b"); expect(context.needsOnboarding).toBeFalse();
   expect(getResumeAccount()).toBe("user-b"); expect(document.body.textContent).not.toContain("A private resume");
+});
+
+test('cookie reload stores only user metadata and hydrates after verified identity', async () => {
+  saveCookieSession(user('user-a'), 'csrf-before-reload'); setCsrfToken(null);
+  const calls: RequestInit[] = [];
+  globalThis.fetch = server.fetch(async (url, options) => {
+    calls.push(options ?? {});
+    return String(url).endsWith('/auth/me') ? json({ id: 'user-a', user: user('user-a'), session_mode: 'cookie', csrf_token: 'csrf-new' })
+      : json({ configured: { llm: true, embedding: true } });
+  });
+  await mount();
+  expect(context.user?.id).toBe('user-a'); expect(context.token).toBeNull(); expect(getAuthToken()).toBeNull();
+  expect(getCsrfToken()).toBe('csrf-new'); expect(getSessionIdentity()).toBe('cookie:user-a');
+  expect(values.get(SESSION_KEY)).not.toContain('csrf'); expect(values.get(SESSION_KEY)).not.toContain('token');
+  expect(calls.every(options => !new Headers(options.headers).has('authorization'))).toBeTrue();
+});
+
+test('an existing HttpOnly cookie can restore identity with no local metadata', async () => {
+  globalThis.fetch = server.fetch(async url => {
+    if (String(url).endsWith('/auth/config')) return json({ allow_registration: false, session_mode: 'cookie' });
+    if (String(url).endsWith('/auth/me')) return json({ id: 'user-b', user: user('user-b'), session_mode: 'cookie', csrf_token: 'csrf-b' });
+    return json({ configured: { llm: true, embedding: true } });
+  });
+  await mount(); await settle();
+  expect(context.user?.id).toBe('user-b'); expect(getResumeAccount()).toBe('user-b');
+  expect(readSession()).toEqual({ mode: 'cookie', user: user('user-b') });
+});
+
+test('cookie account changes replace stale cache before any old account content hydrates', async () => {
+  await seedPrivateResume(); saveCookieSession(user('user-a'), 'csrf-a');
+  let release!: (response: Response) => void, first = true;
+  globalThis.fetch = server.fetch(async url => {
+    if (String(url).endsWith('/auth/me')) {
+      if (first) { first = false; return new Promise<Response>(resolve => { release = resolve; }); }
+      return json({ id: 'user-b', user: user('user-b'), session_mode: 'cookie', csrf_token: 'csrf-b' });
+    }
+    return json({ configured: { llm: true, embedding: true } });
+  });
+  await mount(); expect(getResumeAccount()).toBeNull(); expect(document.body.textContent).not.toContain('A private resume');
+  await act(async () => release(json({ id: 'user-b', user: user('user-b'), session_mode: 'cookie', csrf_token: 'csrf-b' })));
+  await settle();
+  expect(context.user?.id).toBe('user-b'); expect(getResumeAccount()).toBe('user-b');
+  expect(document.body.textContent).not.toContain('A private resume');
+});
+
+test('network verification failure retains cached session, shows an error and permits retry', async () => {
+  saveSession('token-a', user('user-a'));
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as typeof fetch;
+  await mount(); expect(readSession()?.token).toBe('token-a'); expect(context.user).toBeNull();
+  expect(context.error).toContain('无法验证'); expect(getResumeAccount()).toBeNull();
+  globalThis.fetch = server.fetch(async url => String(url).endsWith('/auth/me') ? json({ id: 'user-a' }) : json({ configured: { llm: true, embedding: true } }));
+  await act(async () => context.retry!()); await settle();
+  expect(context.user?.id).toBe('user-a'); expect(context.error).toBe('');
+});
+
+test('cookie logout failure is explicit and does not pretend the server session was revoked', async () => {
+  saveCookieSession(user('user-a'), 'csrf-a');
+  globalThis.fetch = server.fetch(async (url, options) => {
+    if (String(url).endsWith('/auth/logout')) {
+      expect(new Headers(options?.headers).get('x-csrf-token')).toBe('csrf-a');
+      return new Response('', { status: 503 });
+    }
+    return String(url).endsWith('/auth/me') ? json({ id: 'user-a', user: user('user-a'), session_mode: 'cookie', csrf_token: 'csrf-a' })
+      : json({ configured: { llm: true, embedding: true } });
+  });
+  await mount(); await act(async () => { await context.logout(); });
+  expect(context.user?.id).toBe('user-a'); expect(context.error).toBe('退出失败，请重试'); expect(readSession()?.mode).toBe('cookie');
+});
+
+test('post-login return paths remain within the application', () => {
+  expect(safeReturnPath('/sync/authorize?request=synthetic')).toBe('/sync/authorize?request=synthetic');
+  for (const path of ['https://attacker.example', '//attacker.example', '/\\attacker.example', '/login?return=/login', '/\nattacker.example']) expect(safeReturnPath(path)).toBe('/');
 });

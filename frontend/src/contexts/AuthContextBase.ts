@@ -13,8 +13,10 @@ export interface AuthContextValue {
   loading: boolean;
   needsOnboarding: boolean;
   setNeedsOnboarding: (value: boolean) => void;
-  login: (token: string, userData: AuthUser) => void;
-  logout: () => void;
+  login: (token: string | undefined, userData: AuthUser, csrfToken?: string) => void;
+  logout: () => void | Promise<void>;
+  error?: string;
+  retry?: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);

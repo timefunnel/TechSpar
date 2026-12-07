@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { loadConfig } from './index.ts'
+import { randomBytes } from 'node:crypto'
 
 const baseEnv = { TECHSPAR_BASE_DIR: '/tmp/techspar-test', JWT_SECRET: 'test-secret' }
 
@@ -46,4 +47,13 @@ test('负数配额同样拒绝', () => {
 test('PORT 为非法值时抛错', () => {
   expect(() => loadConfig({ ...baseEnv, PORT: 'abc' })).toThrow('PORT')
   expect(() => loadConfig({ ...baseEnv, PORT: '-1' })).toThrow('PORT')
+})
+test('cookie sync configuration requires a canonical HTTPS origin and an independent recovery key', () => {
+  const env = { ...baseEnv, TECHSPAR_AUTH_MODE: 'cookie', TECHSPAR_SYNC_ORIGIN: 'https://sync.example.test', SYNC_TOKEN_RECOVERY_KEY: randomBytes(32).toString('base64url') }
+  expect(loadConfig(env).webAuthentication?.origin).toBe('https://sync.example.test')
+  expect(() => loadConfig({ ...env, SYNC_TOKEN_RECOVERY_KEY: '' })).toThrow('SYNC_TOKEN_RECOVERY_KEY')
+  expect(() => loadConfig({ ...env, TECHSPAR_SYNC_ORIGIN: 'http://sync.example.test' })).toThrow('HTTPS')
+  expect(() => loadConfig({ ...env, TECHSPAR_SYNC_ORIGIN: 'https://sync.example.test/' })).toThrow('HTTPS')
+  expect(() => loadConfig({ ...env, TECHSPAR_AUTH_MODE: 'bearer' })).toThrow('TECHSPAR_AUTH_MODE=cookie')
+  expect(() => loadConfig({ ...env, TECHSPAR_DESKTOP_MODE: '1' })).toThrow('Desktop sidecar')
 })

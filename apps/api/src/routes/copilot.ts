@@ -2,9 +2,10 @@ import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import type { UpgradeWebSocket, WSContext, WSMessageReceive } from 'hono/ws'
 import { z } from 'zod'
 import { decodeCopilotAudio, CopilotClientMessageSchema, CopilotPrepCreateSchema, CopilotPrepCreatedSchema, CopilotPrepListSchema, CopilotPrepObjectSchema, OkSchema } from '@techspar/contracts'
-import type { CopilotPrepUseCases, CopilotRealtimeConnection, CopilotRealtimeUseCases, RequestContext, TokenService } from '@techspar/core'
+import { AuthenticationError, type CopilotPrepUseCases, type CopilotRealtimeConnection, type CopilotRealtimeUseCases, type RequestContext, type TokenService } from '@techspar/core'
 import { copilotSender } from '../http/events.ts'
 import { authenticatedContext } from '../http/context.ts'
+import { browserAuthentication, requireWebSession } from '../http/browser-session.ts'
 
 const PrepPath = z.object({ prep_id: z.string() })
 
@@ -29,7 +30,11 @@ function bytes(value: WSMessageReceive): Uint8Array | undefined {
 
 export function registerCopilotWebSocket(app: OpenAPIHono, deps: { realtime: CopilotRealtimeUseCases; tokens: TokenService; upgrade: UpgradeWebSocket }): void {
   app.get('/ws/copilot/:session_id', deps.upgrade(async (c) => {
-    const userId = await deps.tokens.decode(c.req.query('token') || '')
+    const browser = browserAuthentication(c)
+    const webSession = browser ? requireWebSession(c) : undefined
+    const localToken = c.req.query('token') || ''
+    if (browser && localToken) throw new AuthenticationError('WebSocket web sessions do not use query tokens')
+    const userId = webSession?.accountId ?? await deps.tokens.decode(localToken)
     let socket: WSContext | undefined
     let connection: CopilotRealtimeConnection | undefined
     let dualAudio = false
@@ -61,6 +66,9 @@ export function registerCopilotWebSocket(app: OpenAPIHono, deps: { realtime: Cop
       onOpen(_event, ws) { socket = ws; if (!userId) ws.close(1008, 'Authentication required') },
       async onMessage(event) {
         if (!connection || controller.signal.aborted) return
+        if (browser ? !browser.sessions.valid(webSession!) : !await deps.tokens.decode(localToken)) {
+          socket?.close(1008, 'Authentication expired'); await cleanup(); return
+        }
         try {
           if (typeof event.data !== 'string') {
             const value = bytes(event.data)

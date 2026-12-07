@@ -2624,6 +2624,25 @@
       "HTTPBearer": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "WebSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-techspar-session"
+      },
+      "CSRF": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token"
+      },
+      "SyncDPoP": {
+        "type": "http",
+        "scheme": "DPoP"
+      },
+      "DPoPProof": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "DPoP"
       }
     }
   },
@@ -2641,6 +2660,38 @@
                     "id": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "session_mode": {
+                      "type": "string",
+                      "enum": [
+                        "cookie"
+                      ]
+                    },
+                    "csrf_token": {
+                      "type": "string"
+                    },
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "is_admin": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "email",
+                        "name",
+                        "is_admin"
+                      ]
                     }
                   },
                   "required": [
@@ -2654,7 +2705,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -2751,7 +2802,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -2768,6 +2820,13 @@
                   "properties": {
                     "allow_registration": {
                       "type": "boolean"
+                    },
+                    "session_mode": {
+                      "type": "string",
+                      "enum": [
+                        "cookie",
+                        "bearer"
+                      ]
                     }
                   },
                   "required": [
@@ -2810,38 +2869,86 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "token": {
-                      "type": "string"
-                    },
-                    "user": {
+                  "anyOf": [
+                    {
                       "type": "object",
                       "properties": {
-                        "id": {
+                        "token": {
                           "type": "string"
                         },
-                        "email": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "is_admin": {
-                          "type": "boolean"
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "email": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "is_admin": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "email",
+                            "name",
+                            "is_admin"
+                          ]
                         }
                       },
                       "required": [
-                        "id",
-                        "email",
-                        "name",
-                        "is_admin"
-                      ]
+                        "token",
+                        "user"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "session_mode": {
+                          "type": "string",
+                          "enum": [
+                            "cookie"
+                          ]
+                        },
+                        "csrf_token": {
+                          "type": "string"
+                        },
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "email": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "is_admin": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "email",
+                            "name",
+                            "is_admin"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "session_mode",
+                        "csrf_token",
+                        "user"
+                      ],
+                      "additionalProperties": false
                     }
-                  },
-                  "required": [
-                    "token",
-                    "user"
                   ]
                 }
               }
@@ -2894,38 +3001,86 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "token": {
-                      "type": "string"
-                    },
-                    "user": {
+                  "anyOf": [
+                    {
                       "type": "object",
                       "properties": {
-                        "id": {
+                        "token": {
                           "type": "string"
                         },
-                        "email": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "is_admin": {
-                          "type": "boolean"
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "email": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "is_admin": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "email",
+                            "name",
+                            "is_admin"
+                          ]
                         }
                       },
                       "required": [
-                        "id",
-                        "email",
-                        "name",
-                        "is_admin"
-                      ]
+                        "token",
+                        "user"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "session_mode": {
+                          "type": "string",
+                          "enum": [
+                            "cookie"
+                          ]
+                        },
+                        "csrf_token": {
+                          "type": "string"
+                        },
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "email": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "is_admin": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "email",
+                            "name",
+                            "is_admin"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "session_mode",
+                        "csrf_token",
+                        "user"
+                      ],
+                      "additionalProperties": false
                     }
-                  },
-                  "required": [
-                    "token",
-                    "user"
                   ]
                 }
               }
@@ -2942,6 +3097,504 @@
             }
           }
         }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Web session revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": [],
+            "CSRF": []
+          }
+        ]
+      }
+    },
+    "/api/auth/authorize": {
+      "get": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "techspar-desktop"
+              ]
+            },
+            "required": true,
+            "name": "client_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            },
+            "required": true,
+            "name": "response_type",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "device_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "required": true,
+            "name": "device_name",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 300,
+              "format": "uri"
+            },
+            "required": true,
+            "name": "redirect_uri",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{32,128}$"
+            },
+            "required": true,
+            "name": "state",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            },
+            "required": true,
+            "name": "code_challenge",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            },
+            "required": true,
+            "name": "code_challenge_method",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            },
+            "required": true,
+            "name": "dpop_jkt",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sync:read sync:write"
+              ]
+            },
+            "required": true,
+            "name": "scope",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Continue approval in the web account"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/requests/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending device approval",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "device_name": {
+                      "type": "string"
+                    },
+                    "device_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "redirect_uri": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "number"
+                    },
+                    "entity_types": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "device_name",
+                    "device_id",
+                    "redirect_uri",
+                    "expires_at",
+                    "entity_types"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": []
+          }
+        ]
+      }
+    },
+    "/api/auth/requests/{id}/approve": {
+      "post": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approved native callback",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "redirect_uri": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "redirect_uri"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": [],
+            "CSRF": []
+          }
+        ]
+      }
+    },
+    "/api/auth/token": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Sender-bound native credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token_type": {
+                      "type": "string",
+                      "enum": [
+                        "DPoP"
+                      ]
+                    },
+                    "access_token": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{43}$"
+                    },
+                    "refresh_token": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{43}$"
+                    },
+                    "expires_in": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "exclusiveMinimum": true,
+                      "maximum": 600
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "sync:read sync:write"
+                      ]
+                    },
+                    "device_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "cloud_account_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "server_instance_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "epoch": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "replica_generation": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]{0,18})$"
+                    }
+                  },
+                  "required": [
+                    "token_type",
+                    "access_token",
+                    "refresh_token",
+                    "expires_in",
+                    "scope",
+                    "device_id",
+                    "cloud_account_id",
+                    "server_instance_id",
+                    "epoch",
+                    "replica_generation"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "DPoPProof": []
+          }
+        ]
+      }
+    },
+    "/api/auth/devices": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Account devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "entity_types": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "resume_document",
+                            "resume_pdf",
+                            "knowledge_topic",
+                            "knowledge_document",
+                            "high_frequency",
+                            "training_preferences",
+                            "interview_session",
+                            "personal_document",
+                            "personal_conversation",
+                            "profile_baseline",
+                            "profile_event",
+                            "profile_artifact",
+                            "copilot_prep",
+                            "copilot_session"
+                          ]
+                        }
+                      },
+                      "created_at": {
+                        "type": "number"
+                      },
+                      "expires_at": {
+                        "type": "number"
+                      },
+                      "revoked_at": {
+                        "type": "number",
+                        "nullable": true
+                      },
+                      "last_seen": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "entity_types",
+                      "created_at",
+                      "expires_at",
+                      "revoked_at",
+                      "last_seen"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": []
+          }
+        ]
+      }
+    },
+    "/api/auth/devices/{id}": {
+      "delete": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Device revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": [],
+            "CSRF": []
+          }
+        ]
       }
     },
     "/api/settings": {
@@ -3175,7 +3828,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -3444,7 +4097,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -3505,7 +4159,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -3589,7 +4243,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -3678,7 +4333,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -3702,7 +4358,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -3742,7 +4399,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -3810,7 +4467,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -3862,7 +4520,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -3918,7 +4577,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -3994,7 +4653,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -4070,7 +4730,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       },
@@ -4128,7 +4789,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -4203,7 +4865,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -4259,7 +4922,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -4306,7 +4970,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -4372,7 +5036,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -4437,7 +5102,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -4919,7 +5584,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5163,7 +5829,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5222,7 +5889,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -5276,7 +5943,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -5440,7 +6107,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5461,7 +6129,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -5493,7 +6161,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5532,7 +6201,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5602,7 +6272,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5660,7 +6331,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5725,7 +6397,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5845,7 +6518,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5921,7 +6595,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -5974,7 +6649,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -6030,7 +6706,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -6115,7 +6792,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -6200,7 +6878,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -6241,7 +6920,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -6282,7 +6962,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -6355,7 +7035,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -6396,7 +7077,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -6437,7 +7118,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -6510,7 +7191,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -6563,7 +7244,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -6587,7 +7269,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -6716,7 +7398,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -6885,7 +7567,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -7032,7 +7715,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -7237,7 +7920,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -9755,7 +10439,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -9957,7 +10642,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -12479,7 +13164,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -14972,7 +15658,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -17520,7 +18206,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -20132,7 +20819,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -22645,7 +23333,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -22666,7 +23355,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -22696,7 +23385,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -22717,7 +23407,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -22775,7 +23466,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -22816,7 +23508,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -22857,7 +23549,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -22914,7 +23606,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -22938,7 +23631,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -22989,7 +23682,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23041,7 +23735,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23065,7 +23760,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -23109,7 +23804,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -23159,7 +23854,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23268,7 +23964,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23289,7 +23986,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -23342,7 +24039,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -23418,7 +24115,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23491,7 +24189,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23574,7 +24273,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23662,7 +24362,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23689,7 +24390,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -23733,7 +24434,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       },
@@ -23783,7 +24484,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -23827,7 +24529,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -23868,7 +24570,7 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": []
           }
         ]
       }
@@ -23936,7 +24638,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }
@@ -24001,7 +24704,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       },
@@ -24031,7 +24735,8 @@
         },
         "security": [
           {
-            "HTTPBearer": []
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }

@@ -26,6 +26,7 @@ const PUBLIC_OPERATIONS = new Set([
   'GET /api/auth/config',
   'POST /api/auth/login',
   'POST /api/auth/register',
+  'GET /api/auth/authorize',
 ])
 const OPTIONAL_BODY_OPERATIONS = new Set(['POST /api/interview/end/{session_id}'])
 
@@ -50,7 +51,7 @@ const HTTP_VALIDATION_ERROR_SCHEMA = {
   },
 }
 
-export function completeOpenApiDocument(document: OpenApiDocument): OpenApiDocument {
+export function completeOpenApiDocument(document: OpenApiDocument, authMode: 'bearer' | 'cookie' = 'bearer'): OpenApiDocument {
   const components = document.components ||= {}
   const schemas = components.schemas ||= {}
   const securitySchemes = components.securitySchemes ||= {}
@@ -62,13 +63,21 @@ export function completeOpenApiDocument(document: OpenApiDocument): OpenApiDocum
   schemas.ValidationError = VALIDATION_ERROR_SCHEMA
   schemas.HTTPValidationError = HTTP_VALIDATION_ERROR_SCHEMA
   securitySchemes.HTTPBearer = { type: 'http', scheme: 'bearer' }
+  securitySchemes.WebSession = { type: 'apiKey', in: 'cookie', name: '__Host-techspar-session' }
+  securitySchemes.CSRF = { type: 'apiKey', in: 'header', name: 'X-CSRF-Token' }
+  securitySchemes.SyncDPoP = { type: 'http', scheme: 'DPoP' }
+  securitySchemes.DPoPProof = { type: 'apiKey', in: 'header', name: 'DPoP' }
 
   for (const [path, pathItem] of Object.entries(document.paths || {})) {
     for (const [method, value] of Object.entries(pathItem)) {
       if (!HTTP_METHODS.has(method) || !value || typeof value !== 'object') continue
       const operation = value as OpenApiOperation
       const key = `${method.toUpperCase()} ${path}`
-      if (!PUBLIC_OPERATIONS.has(key)) operation.security = [{ HTTPBearer: [] }]
+      if (key === 'POST /api/auth/token') operation.security = [{ DPoPProof: [] }]
+      else if (path.startsWith('/api/sync/')) operation.security = [{ SyncDPoP: [], DPoPProof: [] }]
+      else if (!PUBLIC_OPERATIONS.has(key)) operation.security = authMode === 'cookie'
+        ? [{ WebSession: [], ...(['get', 'head', 'options'].includes(method) ? {} : { CSRF: [] }) }]
+        : [{ HTTPBearer: [] }]
       if (operation.requestBody && !OPTIONAL_BODY_OPERATIONS.has(key)) operation.requestBody.required = true
       if (operation.requestBody || operation.parameters?.length) {
         const responses = operation.responses ||= {}
@@ -82,7 +91,7 @@ export function completeOpenApiDocument(document: OpenApiDocument): OpenApiDocum
   return document
 }
 
-export function createOpenApiDocument(app: OpenAPIHono): OpenApiDocument {
+export function createOpenApiDocument(app: OpenAPIHono, authMode: 'bearer' | 'cookie' = 'bearer'): OpenApiDocument {
   const document = app.getOpenAPIDocument({ openapi: '3.1.0', info: { title: 'TechSpar', version: SERVICE_VERSION } })
-  return completeOpenApiDocument(document as unknown as OpenApiDocument)
+  return completeOpenApiDocument(document as unknown as OpenApiDocument, authMode)
 }

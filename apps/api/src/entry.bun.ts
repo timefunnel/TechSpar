@@ -1,7 +1,9 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { Database } from 'bun:sqlite'
 import {
   AuthService,
+  WebSessionService,
   ensureDefaultAccount,
   AiService,
   EmbeddingService,
@@ -25,7 +27,7 @@ import {
   SettingsOperationsService,
   type PlatformProviderConfig,
 } from '@techspar/core'
-import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository } from '@techspar/db'
+import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository } from '@techspar/db'
 import {
   BcryptPasswordHasher,
   FileProviderSettingsRepository,
@@ -41,6 +43,9 @@ import {
   FileMigrationStore,
   EncryptedFileVoiceprintRepository,
   TarGzipArchiveCodec,
+  NativeOAuthProtocol,
+  JoseDeviceProofVerifier,
+  AesGcmSyncSecretCodec,
 } from '@techspar/platform'
 import { DashScopeLongAsrDriver, QwenStreamingAsrFactory, DashScopeShortAsrDriver, OpenAiChatDriverFactory, OpenAiEmbeddingDriverFactory, TavilyWebSearchDriver, TencentVoiceprintDriverFactory } from '@techspar/providers'
 import { createBunWebSocket, type BunWebSocketData } from 'hono/bun'
@@ -50,7 +55,8 @@ import { withLongRequestTimeout } from './server-options.ts'
 
 const config = loadConfig()
 mkdirSync(dirname(config.dbPath), { recursive: true })
-const users = new BunUserRepository(config.dbPath, config.defaultEmail)
+const database = new Database(config.dbPath, { create: true })
+const users = new BunUserRepository(database, config.defaultEmail)
 users.initialize()
 const passwordHasher = new BcryptPasswordHasher()
 const ids = new ShortUuidGenerator()
@@ -65,7 +71,16 @@ usageRepository.initialize()
 const settingsRepository = new FileProviderSettingsRepository(config.dataDir)
 const persistedSystem = await settingsRepository.loadSystem()
 const registration = { allowRegistration: persistedSystem?.allow_registration ?? config.allowRegistration }
-const tokens = new JoseTokenService(config.jwtSecret)
+const webSessions = config.webAuthentication ? new WebSessionService(users, new BunWebSessionRepository(database)) : undefined
+const tokens = webSessions ?? new JoseTokenService(config.jwtSecret, Date.now, id => users.authorizationVersion(id))
+let nativeGrants: BunNativeGrantRepository | undefined
+const syncHost = new BunSyncRepository(database, [], config.webAuthentication
+  ? { mode: 'server', authorize: principal => nativeGrants!.validPrincipal(principal) }
+  : { mode: 'replica' })
+if (config.webAuthentication) nativeGrants = new BunNativeGrantRepository(database,
+  new AesGcmSyncSecretCodec(config.webAuthentication.tokenRecoveryKey), () => syncHost.info())
+const nativeAuthorization = config.webAuthentication
+  ? new NativeOAuthProtocol(nativeGrants!, new JoseDeviceProofVerifier(), config.webAuthentication.origin) : undefined
 const auth = new AuthService(
   users,
   passwordHasher,
@@ -143,7 +158,9 @@ taskQueue.register('copilot_prep', (task) => copilotPrep.runPrepTask(task))
 taskQueue.register('retrospective', (task) => profile.runRetrospectiveTask(task))
 await taskQueue.start()
 const { upgradeWebSocket, websocket } = createBunWebSocket()
-const app = createApp({ auth, registration, settings, settingsOperations, quota, tokens, knowledge, resume, interview, drill, profile, personalAgent, migration, recording, copilotPrep, copilotRealtime, websocketUpgrade: upgradeWebSocket, voiceprint, extendRoutes: (instance) => extensions.routes?.(instance, extensionContext), webDir: config.webDir })
+const app = createApp({ auth, registration, settings, settingsOperations, quota, tokens, knowledge, resume, interview, drill, profile, personalAgent, migration, recording, copilotPrep, copilotRealtime, websocketUpgrade: upgradeWebSocket, voiceprint,
+  ...(webSessions ? { browserAuthentication: { sessions: webSessions, origin: config.webAuthentication!.origin }, nativeAuthorization } : {}),
+  extendRoutes: (instance) => extensions.routes?.(instance, extensionContext), webDir: config.webDir })
 
 const server = Bun.serve<BunWebSocketData>(withLongRequestTimeout({ hostname: config.host, port: config.port, fetch: (request, server) => app.fetch(request, server), websocket }))
 console.log(JSON.stringify({ event: 'techspar:ready', host: config.host, port: server.port }))

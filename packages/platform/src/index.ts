@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import bcrypt from 'bcryptjs'
-import { jwtVerify, SignJWT } from 'jose'
-import type { IdGenerator, PasswordHasher, ResolvedLlmConfig, TokenService } from '@techspar/core'
+import { errors, jwtVerify, SignJWT } from 'jose'
+import { AuthenticationError, type IdGenerator, type PasswordHasher, type ResolvedLlmConfig, type TokenService } from '@techspar/core'
 
 export type AppConfig = {
   baseDir: string
@@ -27,6 +27,7 @@ export type AppConfig = {
   host: string
   port: number
   webDir?: string
+  webAuthentication?: { origin: string; tokenRecoveryKey: string }
 }
 
 const truthy = new Set(['1', 'true', 'yes', 'on'])
@@ -51,6 +52,17 @@ function parseNonNegativeNumber(raw: string | undefined, fallback: number, name:
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const baseDir = resolve(env.TECHSPAR_BASE_DIR || process.cwd())
   const dataDir = resolve(baseDir, env.TECHSPAR_DATA_DIR || 'data')
+  const authMode = env.TECHSPAR_AUTH_MODE ?? 'bearer'
+  if (authMode !== 'bearer' && authMode !== 'cookie') throw new Error('TECHSPAR_AUTH_MODE must be bearer or cookie')
+  if (env.TECHSPAR_DESKTOP_MODE === '1' && authMode !== 'bearer') throw new Error('Desktop sidecar requires local bearer authentication')
+  let webAuthentication: AppConfig['webAuthentication']
+  if (authMode === 'cookie') {
+    const origin = env.TECHSPAR_SYNC_ORIGIN ?? '', key = env.SYNC_TOKEN_RECOVERY_KEY ?? ''
+    const parsed = new URL(origin)
+    if (parsed.protocol !== 'https:' || parsed.origin !== origin) throw new Error('TECHSPAR_SYNC_ORIGIN must be an exact HTTPS origin')
+    if (!/^[A-Za-z0-9_-]{43}$/.test(key) || Buffer.from(key, 'base64url').length !== 32) throw new Error('SYNC_TOKEN_RECOVERY_KEY must encode 32 random bytes in base64url')
+    webAuthentication = { origin, tokenRecoveryKey: key }
+  } else if (env.TECHSPAR_SYNC_ORIGIN || env.SYNC_TOKEN_RECOVERY_KEY) throw new Error('Sync authorization requires TECHSPAR_AUTH_MODE=cookie')
   return {
     baseDir,
     dataDir,
@@ -83,6 +95,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     host: env.HOST || '0.0.0.0',
     port: parseNonNegativeNumber(env.PORT, 8000, 'PORT'),
     ...(env.TECHSPAR_WEB_DIR ? { webDir: resolve(env.TECHSPAR_WEB_DIR) } : {}),
+    ...(webAuthentication ? { webAuthentication } : {}),
   }
 }
 
@@ -104,24 +117,31 @@ export class JoseTokenService implements TokenService {
   constructor(
     private readonly secret: string,
     private readonly now: () => number = Date.now,
+    private readonly authorizationVersion?: (userId: string) => number | undefined,
   ) {}
 
-  async create(userId: string): Promise<string> {
+  async create(userId: string, expectedAuthVersion?: number): Promise<string> {
     const now = Math.floor(this.now() / 1000)
-    return new SignJWT({})
+    const version = this.authorizationVersion?.(userId)
+    if (this.authorizationVersion && (version === undefined || (expectedAuthVersion !== undefined && expectedAuthVersion !== version))) throw new AuthenticationError('Account authorization changed')
+    const token = await new SignJWT(version === undefined ? {} : { av: version })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(userId)
       .setIssuedAt(now)
       .setExpirationTime(now + 7 * 24 * 60 * 60)
       .sign(jwtKey(this.secret))
+    if (this.authorizationVersion && this.authorizationVersion(userId) !== version) throw new AuthenticationError('Account authorization changed')
+    return token
   }
 
   async decode(token: string): Promise<string | undefined> {
     try {
-      const { payload } = await jwtVerify(token, jwtKey(this.secret), { algorithms: ['HS256'] })
+      const { payload } = await jwtVerify(token, jwtKey(this.secret), { algorithms: ['HS256'], currentDate: new Date(this.now()) })
+      if (this.authorizationVersion && (!payload.sub || typeof payload.av !== 'number' || this.authorizationVersion(payload.sub) !== payload.av)) return undefined
       return payload.sub
-    } catch {
-      return undefined
+    } catch (error) {
+      if (error instanceof errors.JOSEError) return undefined
+      throw error
     }
   }
 }
@@ -140,3 +160,6 @@ export * from './personal-document-store.ts'
 export * from './data-archive.ts'
 export * from './system-restore.ts'
 export * from './voiceprint-repository.ts'
+export * from './sync-secret-codec.ts'
+export * from './device-proof-verifier.ts'
+export * from './native-oauth-protocol.ts'

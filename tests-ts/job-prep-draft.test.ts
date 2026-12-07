@@ -36,13 +36,12 @@ describe('job prep draft compatibility', () => {
 
 
 describe('job prep account namespace', () => {
-  test('uses the authenticated token subject, never shared or legacy user storage', async () => {
+  test('uses the verified account ID for both cookie and local sessions', async () => {
     const { jobPrepDraftKey } = await import('../frontend/src/lib/jobPrepAccount.ts')
-    const token = (sub: string) => `header.${btoa(JSON.stringify({ sub }))}.signature`
-    expect(jobPrepDraftKey(token('user-a'))).toBe('jobprep-draft:user-a')
-    expect(jobPrepDraftKey(token('user-b'))).not.toBe(jobPrepDraftKey(token('user-a')))
+    expect(jobPrepDraftKey('user-a')).toBe('jobprep-draft:user-a')
+    expect(jobPrepDraftKey('user-b')).not.toBe(jobPrepDraftKey('user-a'))
+    expect(jobPrepDraftKey('user/a')).toBe('jobprep-draft:user%2Fa')
     expect(jobPrepDraftKey(null)).toBeNull()
-    expect(jobPrepDraftKey('broken')).toBeNull()
-    expect(jobPrepDraftKey('h.e30.s')).toBeNull()
+    expect(jobPrepDraftKey('')).toBeNull()
   })
 })

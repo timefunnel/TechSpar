@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import Logo from "../components/Logo";
 import { loadRegistrationConfig } from "../lib/registrationConfig";
 import { bootstrapDesktopSession, isDesktopApp } from "../lib/desktop";
+import { safeReturnPath } from '../lib/authSession';
 
 export default function Login() {
   const [isRegister, setIsRegister] = useState(false);
@@ -81,8 +82,8 @@ export default function Login() {
       }
 
       const data = await res.json();
-      login(data.token, data.user);
-      navigate("/", { replace: true });
+      login(data.token, data.user, data.csrf_token);
+      navigate(safeReturnPath(new URLSearchParams(window.location.search).get('return')), { replace: true });
     } catch (err) {
       setError(err.message);
     } finally {

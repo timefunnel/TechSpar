@@ -5,6 +5,8 @@ const dependencies = {
   auth: unavailable, registration: { allowRegistration: false }, settings: unavailable, settingsOperations: unavailable, quota: unavailable, tokens: unavailable,
   knowledge: unavailable, resume: unavailable, interview: unavailable, drill: unavailable, profile: unavailable, personalAgent: unavailable, migration: unavailable, recording: unavailable,
   copilotPrep: unavailable, copilotRealtime: unavailable, voiceprint: unavailable,
+  browserAuthentication: { sessions: unavailable, origin: 'https://openapi.example.test' },
+  nativeAuthorization: { ...unavailable, origin: 'https://openapi.example.test' },
 } as unknown as AppDependencies
 
 const response = await createApp(dependencies).request('/openapi.json')

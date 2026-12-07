@@ -1,10 +1,10 @@
 import type { AuthUser } from './model.ts'
 
 export interface UserRepository {
-  findByEmail(email: string): Promise<(AuthUser & { password: string }) | undefined>
+  findByEmail(email: string): Promise<(AuthUser & { password: string; auth_version?: number }) | undefined>
   findById(id: string): Promise<AuthUser | undefined>
   create(input: { id: string; email: string; password: string; name: string }): Promise<AuthUser>
-  updatePassword(id: string, password: string): Promise<void>
+  updatePassword(id: string, password: string, expectedAuthVersion?: number): Promise<void>
 }
 
 export interface PasswordHasher {
@@ -13,7 +13,7 @@ export interface PasswordHasher {
 }
 
 export interface TokenService {
-  create(userId: string): Promise<string>
+  create(userId: string, expectedAuthVersion?: number): Promise<string>
   decode(token: string): Promise<string | undefined>
 }
 

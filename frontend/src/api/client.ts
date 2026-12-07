@@ -1,6 +1,6 @@
 // 带鉴权的 fetch 封装 + openapi 类型接线,供 api/ 各模块共用
 import type { paths } from "./schema";
-import { clearSession, getAuthToken } from "../lib/authSession";
+import { clearSession, getAuthToken, getCsrfToken, getSessionIdentity } from "../lib/authSession";
 import { setResumeAccount } from "../resume/store/resumeAccount";
 
 export const API_BASE = "/api";
@@ -75,6 +75,8 @@ function authHeaders(extra: HeadersInit = {}): Record<string, string> {
   const token = getAuthToken();
   const headers: Record<string, string> = { ...(extra as Record<string, string>) };
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  const csrf = getCsrfToken();
+  if (!token && csrf) headers['X-CSRF-Token'] = csrf;
   return headers;
 }
 
@@ -83,12 +85,18 @@ export async function authFetch(
   options: RequestInit = {}
 ): Promise<Response> {
   const headers = authHeaders(options.headers);
-  const res = await fetch(url, { ...options, headers });
+  const identity = getSessionIdentity();
+  const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
   if (res.status === 401) {
-    if (headers.Authorization === `Bearer ${getAuthToken()}`) {
+    const failure = await res.clone().json().catch(() => null);
+    if (failure?.code === 'recent_authentication_required') {
+      window.location.href = `/login?reauth=1&return=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+      throw new Error('请重新登录后批准设备');
+    }
+    if (identity === getSessionIdentity()) {
       void setResumeAccount(null);
       clearSession();
-      window.location.href = "/login";
+      window.location.href = `/login?return=${encodeURIComponent(window.location.pathname + window.location.search)}`;
     }
     throw new Error("Session expired");
   }

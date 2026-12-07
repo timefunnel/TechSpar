@@ -341,6 +341,7 @@ export class BunSyncRepository implements SyncReplicaStore {
       }
       this.run('INSERT INTO sync_group_receipts VALUES (?,?,?,?,?,?,?)', principal.accountId, request.epoch, principal.deviceId,
         principal.generation, request.group_id, requestHash, encoded(receipts))
+      this.assertPrincipal(principal, request.epoch)
       return { receipts }
     }).immediate()
   }

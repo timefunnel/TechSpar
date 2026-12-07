@@ -17,8 +17,8 @@ export class AuthService implements AuthUseCases {
     if (!row || !(await this.passwords.verify(password, row.password))) {
       throw new AppError('Invalid email or password', 401)
     }
-    const { password: _, ...user } = row
-    return { token: await this.tokens.create(user.id), user }
+    const { password: _, auth_version: version, ...user } = row
+    return { token: await this.tokens.create(user.id, version), user }
   }
 
   async register(email: string, password: string, name: string): Promise<{ token: string; user: AuthUser }> {
@@ -30,7 +30,7 @@ export class AuthService implements AuthUseCases {
       password: await this.passwords.hash(password),
       name,
     })
-    return { token: await this.tokens.create(user.id), user }
+    return { token: await this.tokens.create(user.id, 0), user }
   }
 
   async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<{ status: 'ok' }> {
@@ -38,7 +38,7 @@ export class AuthService implements AuthUseCases {
     const row = user ? await this.users.findByEmail(user.email) : undefined
     if (!row || !(await this.passwords.verify(currentPassword, row.password))) throw new AppError('Current password is incorrect', 400)
     if (await this.passwords.verify(newPassword, row.password)) throw new AppError('New password must be different', 400)
-    await this.users.updatePassword(userId, await this.passwords.hash(newPassword))
+    await this.users.updatePassword(userId, await this.passwords.hash(newPassword), row.auth_version)
     return { status: 'ok' }
   }
 }

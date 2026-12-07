@@ -105,9 +105,9 @@ function errorMessage(error: unknown) {
 }
 
 export default function JobPrep({ embedded = false }: JobPrepProps) {
-  const { token } = useAuth();
+  const { user } = useAuth();
   const [params] = useSearchParams();
-  const draftKey = jobPrepDraftKey(token);
+  const draftKey = jobPrepDraftKey(typeof user?.id === "string" ? user.id : null);
   const savedSessionId = params.get("session");
   return <JobPrepWorkspace key={`${draftKey}:${savedSessionId || "new"}`} embedded={embedded} draftKey={draftKey} savedSessionId={savedSessionId} />;
 }

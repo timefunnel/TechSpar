@@ -5,7 +5,7 @@ import AddTopicDialog from "../components/AddTopicDialog";
 import { InterviewStartResponseSchema } from "@techspar/contracts";
 import { getTopics, startInterview } from "../api/interview";
 import { getDrillQueue, startDrill, type DrillQueue } from "../api/drill";
-import { getAuthToken } from "../lib/authSession";
+import { getSessionIdentity } from "../lib/authSession";
 import useAuth from "../hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -28,8 +28,8 @@ const evidenceLabels = {
 };
 
 export default function TopicDrill() {
-  const { token } = useAuth();
-  return <TopicDrillContent key={token} />;
+  const { user } = useAuth();
+  return <TopicDrillContent key={String(user?.id ?? "")} />;
 }
 
 function TopicDrillContent() {
@@ -104,14 +104,14 @@ function TopicDrillContent() {
     busy.current = true;
     setStarting(true);
     setError("");
-    const identity = getAuthToken();
+    const identity = getSessionIdentity();
     const revision = generation.current;
     try {
       if (mode === "exam") {
         const session = InterviewStartResponseSchema.parse(
           await startInterview("topic_drill", topic),
         );
-        if (identity === getAuthToken() && revision === generation.current)
+        if (identity === getSessionIdentity() && revision === generation.current)
           navigate("/interview/" + session.session_id, { state: session });
       } else {
         const session = await startDrill({
@@ -119,11 +119,11 @@ function TopicDrillContent() {
           source: mode,
           ...(point ? { points: [point] } : {}),
         });
-        if (identity === getAuthToken() && revision === generation.current)
+        if (identity === getSessionIdentity() && revision === generation.current)
           navigate("/topic-drill/learn/" + session.session_id);
       }
     } catch (error) {
-      if (identity === getAuthToken() && revision === generation.current)
+      if (identity === getSessionIdentity() && revision === generation.current)
         setError(error instanceof Error ? error.message : String(error));
     } finally {
       busy.current = false;

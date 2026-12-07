@@ -4,7 +4,7 @@ import { BookOpen, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import useAuth from "../hooks/useAuth";
-import { getAuthToken } from "../lib/authSession";
+import { getSessionIdentity } from "../lib/authSession";
 import { useResumeStore } from "../resume/store/useResumeStore";
 import { getResumeAccount } from "../resume/store/resumeAccount";
 import {
@@ -28,8 +28,8 @@ const stages = [
 ] as const;
 
 export default function ResumeDrill() {
-  const { token } = useAuth();
-  return <ResumeDrillContent key={token} />;
+  const { user } = useAuth();
+  return <ResumeDrillContent key={String(user?.id ?? "")} />;
 }
 
 function ResumeDrillContent() {
@@ -115,18 +115,18 @@ function ResumeDrillContent() {
     const controller = new AbortController();
     actionController.current = controller;
     const version = generation.current;
-    const identity = getAuthToken();
+    const identity = getSessionIdentity();
     try {
       await operation(controller.signal);
     } catch (error) {
       if (
         !controller.signal.aborted &&
         version === generation.current &&
-        identity === getAuthToken()
+        identity === getSessionIdentity()
       )
         setError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (version === generation.current && identity === getAuthToken()) {
+      if (version === generation.current && identity === getSessionIdentity()) {
         busy.current = false;
         setPending(false);
       }
@@ -149,10 +149,10 @@ function ResumeDrillContent() {
       if (!current) throw new Error("请先选择本账号的文本简历");
       const source = buildResumeDrillSource(current);
       const account = getResumeAccount();
-      const identity = getAuthToken();
+      const identity = getSessionIdentity();
       await assertResumeDrillSource(account, source, resumeId);
       const value = await previewResumeDrill(source, signal);
-      if (signal.aborted || identity !== getAuthToken()) return;
+      if (signal.aborted || identity !== getSessionIdentity()) return;
       await assertResumeDrillSource(account, source, resumeId);
       display(value);
     });
@@ -161,22 +161,22 @@ function ResumeDrillContent() {
       if (!plan || !current) throw new Error("请选择预览使用的原简历");
       const source = buildResumeDrillSource(current);
       const account = getResumeAccount();
-      const identity = getAuthToken();
+      const identity = getSessionIdentity();
       await assertResumeDrillSource(account, plan.source, resumeId);
       const value = await confirmResumeDrill(plan, source, selected, signal);
-      if (signal.aborted || identity !== getAuthToken()) return;
+      if (signal.aborted || identity !== getSessionIdentity()) return;
       display(value);
       await assertResumeDrillSource(account, source, resumeId);
     });
   const start = (pointId: string) =>
     run(async (signal) => {
       if (!plan?.confirmed) throw new Error("请先确认考点");
-      const identity = getAuthToken();
+      const identity = getSessionIdentity();
       const session = await startResumeDrill(
         { plan_id: plan.plan_id, point_id: pointId, stage },
         signal,
       );
-      if (!signal.aborted && identity === getAuthToken())
+      if (!signal.aborted && identity === getSessionIdentity())
         navigate("/topic-drill/learn/" + session.session_id);
     });
 

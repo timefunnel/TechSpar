@@ -5,6 +5,8 @@ import { requestId } from 'hono/request-id'
 import type { UpgradeWebSocket } from 'hono/ws'
 import {
   AppError,
+  DeviceNonceChallenge,
+  type NativeAuthorizationUseCases,
   type AuthPolicy,
   type AuthUseCases,
   type KnowledgeUseCases,
@@ -38,6 +40,8 @@ import { registerVoiceprintRoutes } from './routes/voiceprint.ts'
 import { registerStaticFrontend } from './http/static-frontend.ts'
 import { createOpenApiDocument } from './http/openapi.ts'
 import { fastApiValidationBody } from './http/validation.ts'
+import { browserSessionMiddleware, type BrowserAuthentication } from './http/browser-session.ts'
+import { registerNativeAuthorizationRoutes } from './routes/sync-devices.ts'
 
 export type AppDependencies = {
   auth: AuthUseCases
@@ -46,6 +50,8 @@ export type AppDependencies = {
   settingsOperations?: SettingsOperationsUseCases
   quota: QuotaUseCases
   tokens: TokenService
+  browserAuthentication?: BrowserAuthentication
+  nativeAuthorization?: NativeAuthorizationUseCases
   knowledge: KnowledgeUseCases
   resume: ResumeUseCases
   interview?: InterviewUseCases
@@ -71,7 +77,12 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
   })
 
   app.use('*', requestId())
-  app.use('/api/*', logger())
+  app.use('/api/*', logger(message => console.log(message.replace(/(\/api\/auth\/authorize)\?[^\s]*/g, '$1'))))
+  if (deps.browserAuthentication) {
+    app.use('/api/*', browserSessionMiddleware(deps.browserAuthentication))
+    app.use('/ws/*', browserSessionMiddleware(deps.browserAuthentication))
+  }
+  if (deps.nativeAuthorization && !deps.browserAuthentication) throw new Error('Native authorization requires browser sessions')
 
   app.onError((error, c) => {
     if (error instanceof HTTPException) {
@@ -80,6 +91,10 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
       return c.json({ detail: error.message }, error.status as 400)
     }
     if (error instanceof AppError) {
+      if (error instanceof DeviceNonceChallenge) {
+        c.header('DPoP-Nonce', error.nonce)
+        c.header('WWW-Authenticate', 'DPoP error="use_dpop_nonce"')
+      }
       return c.json({ detail: error.message, ...(error.code ? { code: error.code } : {}), ...(error.details || {}) }, error.status as 400)
     }
     console.error(error)
@@ -87,6 +102,7 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
   })
 
   registerAuthRoutes(app, deps)
+  if (deps.nativeAuthorization) registerNativeAuthorizationRoutes(app, deps.nativeAuthorization)
   registerSettingsRoutes(app, deps)
   registerKnowledgeRoutes(app, deps)
   registerResumeRoutes(app, deps)
@@ -100,7 +116,7 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
   if (deps.copilotRealtime && deps.websocketUpgrade) registerCopilotWebSocket(app, { realtime: deps.copilotRealtime, tokens: deps.tokens, upgrade: deps.websocketUpgrade })
   if (deps.voiceprint) registerVoiceprintRoutes(app, { voiceprint: deps.voiceprint, tokens: deps.tokens })
   deps.extendRoutes?.(app)
-  app.get('/openapi.json', (c) => c.json(createOpenApiDocument(app)))
+  app.get('/openapi.json', (c) => c.json(createOpenApiDocument(app, deps.browserAuthentication ? 'cookie' : 'bearer')))
   if (deps.webDir) registerStaticFrontend(app, deps.webDir)
   return app
 }

@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/bun-sqlite'
-import type { AuthUser, UserRepository } from '@techspar/core'
+import { AppError, type AuthUser, type UserRepository } from '@techspar/core'
 import { users } from './schema.ts'
 
 function authUser(row: typeof users.$inferSelect, defaultEmail: string): AuthUser {
@@ -16,9 +16,11 @@ function authUser(row: typeof users.$inferSelect, defaultEmail: string): AuthUse
 export class BunUserRepository implements UserRepository {
   private readonly sqlite: Database
   private readonly db: ReturnType<typeof drizzle>
+  private readonly ownsDatabase: boolean
 
-  constructor(path: string, private readonly defaultEmail: string) {
-    this.sqlite = new Database(path, { create: true })
+  constructor(source: string | Database, private readonly defaultEmail: string) {
+    this.ownsDatabase = typeof source === 'string'
+    this.sqlite = typeof source === 'string' ? new Database(source, { create: true }) : source
     this.sqlite.exec('PRAGMA journal_mode = WAL')
     this.db = drizzle(this.sqlite)
   }
@@ -30,19 +32,29 @@ export class BunUserRepository implements UserRepository {
         email TEXT UNIQUE NOT NULL,
         password TEXT NOT NULL,
         name TEXT DEFAULT '',
+        auth_version INTEGER NOT NULL DEFAULT 0,
+        disabled INTEGER NOT NULL DEFAULT 0,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `)
+    const columns = new Set(this.sqlite.query<{ name: string }, []>('PRAGMA table_info(users)').all().map(row => row.name))
+    if (!columns.has('auth_version')) this.sqlite.exec('ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0')
+    if (!columns.has('disabled')) this.sqlite.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
   }
 
-  async findByEmail(email: string): Promise<(AuthUser & { password: string }) | undefined> {
+  async findByEmail(email: string): Promise<(AuthUser & { password: string; auth_version?: number }) | undefined> {
     const [row] = await this.db.select().from(users).where(eq(users.email, email.toLowerCase().trim())).limit(1)
-    return row ? { ...authUser(row, this.defaultEmail), password: row.password } : undefined
+    return row && !row.disabled ? { ...authUser(row, this.defaultEmail), password: row.password, auth_version: row.authVersion } : undefined
   }
 
   async findById(id: string): Promise<AuthUser | undefined> {
     const [row] = await this.db.select().from(users).where(eq(users.id, id)).limit(1)
-    return row ? authUser(row, this.defaultEmail) : undefined
+    return row && !row.disabled ? authUser(row, this.defaultEmail) : undefined
+  }
+
+  authorizationVersion(id: string): number | undefined {
+    const row = this.sqlite.query<{ auth_version: number; disabled: number }, [string]>('SELECT auth_version,disabled FROM users WHERE id=?').get(id)
+    return row && !row.disabled ? row.auth_version : undefined
   }
 
   async create(input: { id: string; email: string; password: string; name: string }): Promise<AuthUser> {
@@ -51,12 +63,14 @@ export class BunUserRepository implements UserRepository {
     return { id: input.id, email: normalized, name: input.name, is_admin: normalized === this.defaultEmail.toLowerCase().trim() }
   }
 
-  async updatePassword(id: string, password: string): Promise<void> {
-    await this.db.update(users).set({ password }).where(eq(users.id, id))
+  async updatePassword(id: string, password: string, expectedAuthVersion?: number): Promise<void> {
+    const changed = this.sqlite.query('UPDATE users SET password=?,auth_version=auth_version+1 WHERE id=? AND disabled=0 AND (? IS NULL OR auth_version=?)')
+      .run(password, id, expectedAuthVersion ?? null, expectedAuthVersion ?? null).changes
+    if (changed !== 1) throw new AppError('Account changed while saving the password', 409, 'account_changed')
   }
 
   close(): void {
-    this.sqlite.close()
+    if (this.ownsDatabase) this.sqlite.close()
   }
 }
 
@@ -68,3 +82,5 @@ export * from './personal-agent-repository.ts'
 export * from './data-migration-repository.ts'
 export * from './copilot-repository.ts'
 export * from './sync-repository.ts'
+export * from './auth-session-repository.ts'
+export * from './device-grant-repository.ts'

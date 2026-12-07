@@ -9,17 +9,17 @@ import {
   type DrillQuickAnswerInput,
   type DrillSession,
 } from "../api/drill";
-import { getAuthToken } from "../lib/authSession";
+import { getSessionIdentity } from "../lib/authSession";
 import useAuth from "../hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { DrillWorkbench } from "./drill/DrillWorkbench";
 
 export default function DrillLearning() {
   const { sessionId } = useParams();
-  const { token } = useAuth();
+  const { user } = useAuth();
   if (!sessionId) return <p role="alert">训练记录标识缺失，请返回专项训练。</p>;
   return (
-    <LearningSession key={sessionId + ":" + token} sessionId={sessionId} />
+    <LearningSession key={sessionId + ":" + String(user?.id ?? "")} sessionId={sessionId} />
   );
 }
 
@@ -58,18 +58,18 @@ function LearningSession({ sessionId }: { sessionId: string }) {
     setPending(true);
     setError("");
     const version = revision.current;
-    const identity = getAuthToken();
+    const identity = getSessionIdentity();
     try {
       const result = action
         ? await actDrill(session.session_id, action)
         : await finishDrill(session.session_id, session.state.revision);
-      if (version === revision.current && identity === getAuthToken()) {
+      if (version === revision.current && identity === getSessionIdentity()) {
         setSession(result);
         return true;
       }
       return false;
     } catch (error) {
-      if (version === revision.current && identity === getAuthToken()) {
+      if (version === revision.current && identity === getSessionIdentity()) {
         setError(error instanceof Error ? error.message : String(error));
         throw error;
       }
@@ -139,10 +139,10 @@ function LearningSession({ sessionId }: { sessionId: string }) {
             if (busy.current) throw new Error('训练正在更新，请稍后重试追问');
             busy.current = true;
             const version = revision.current;
-            const identity = getAuthToken();
+            const identity = getSessionIdentity();
             try {
               const result = await quickAnswerDrill(session.session_id, input, signal);
-              if (!signal.aborted && version === revision.current && identity === getAuthToken()) {
+              if (!signal.aborted && version === revision.current && identity === getSessionIdentity()) {
                 setSession(current => current && current.state.revision > result.session.state.revision ? current : result.session);
               }
               return result;
