@@ -65,6 +65,10 @@ export class BunSyncRepository implements SyncReplicaStore {
   private initialize(): void {
     this.database.exec(`
       CREATE TABLE IF NOT EXISTS sync_host_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sync_device_cursors (
+        account_id TEXT NOT NULL, device_id TEXT NOT NULL, epoch TEXT NOT NULL, generation TEXT NOT NULL, cursor TEXT NOT NULL,
+        PRIMARY KEY(account_id,device_id,epoch,generation)
+      );
       CREATE TABLE IF NOT EXISTS sync_entity_versions (
         account_id TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
         revision TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY(account_id, entity_type, entity_id)
@@ -148,6 +152,26 @@ export class BunSyncRepository implements SyncReplicaStore {
       epoch: this.get<{ value: string }>('SELECT value FROM sync_host_state WHERE key = ?', 'epoch')!.value,
       protocolVersion: SYNC_PROTOCOL_VERSION,
     }
+  }
+  capabilities(principal: SyncPrincipal): ReturnType<BunSyncRepository['info']> {
+    this.assertPrincipal(principal, this.info().epoch)
+    return this.info()
+  }
+  acknowledgeCursor(principal: SyncPrincipal, epoch: string, cursor: string): void {
+    this.database.transaction(() => {
+      this.assertPrincipal(principal, epoch)
+      SyncChangesPageSchema.shape.next_cursor.parse(cursor)
+      if (BigInt(cursor) > BigInt(this.highWater(principal.accountId))) fail('Cursor is ahead of server history', 'reset_required')
+      if (cursor !== '0') {
+        const change = this.get<{ group_id: string }>('SELECT group_id FROM sync_changes WHERE account_id=? AND seq=?', principal.accountId, cursor)
+        if (!change || this.get('SELECT 1 FROM sync_changes WHERE account_id=? AND group_id=? AND seq>?', principal.accountId, change.group_id, cursor))
+          fail('Cursor does not identify a complete transaction group', 'reset_required')
+      }
+      const previous = this.get<{ cursor: string }>('SELECT cursor FROM sync_device_cursors WHERE account_id=? AND device_id=? AND epoch=? AND generation=?',
+        principal.accountId, principal.deviceId, epoch, principal.generation)
+      if (!previous || BigInt(cursor) > BigInt(previous.cursor)) this.run(`INSERT INTO sync_device_cursors VALUES (?,?,?,?,?)
+        ON CONFLICT(account_id,device_id,epoch,generation) DO UPDATE SET cursor=excluded.cursor`, principal.accountId, principal.deviceId, epoch, principal.generation, cursor)
+    }).immediate()
   }
   private assertPrincipal(principal: SyncPrincipal, epoch: string): void {
     if (this.options.mode !== 'server') fail('This host is not a synchronization server', 'sync_wrong_host')

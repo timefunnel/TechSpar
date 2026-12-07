@@ -37,6 +37,7 @@
       "name": "@techspar/desktop",
       "version": "0.4.4",
       "dependencies": {
+        "@techspar/contracts": "workspace:*",
         "oauth4webapi": "3.8.9",
       },
       "devDependencies": {

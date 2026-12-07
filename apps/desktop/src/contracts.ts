@@ -16,3 +16,9 @@ export type DesktopBootstrapSession = {
 }
 
 export const DESKTOP_BOOTSTRAP_CHANNEL = 'techspar:bootstrap-session'
+export type DesktopSyncIdentity = { origin: string; localAccountId: string; cloudAccountId: string; deviceId: string;
+  serverInstanceId: string; epoch: string; generation: string }
+export type DesktopSyncStatus = { phase: 'disconnected' | 'connected'; identity?: DesktopSyncIdentity }
+export const DESKTOP_SYNC_STATUS_CHANNEL = 'techspar:sync-status'
+export const DESKTOP_SYNC_CONNECT_CHANNEL = 'techspar:sync-connect'
+export const DESKTOP_SYNC_CANCEL_CHANNEL = 'techspar:sync-cancel-authorization'

@@ -7,6 +7,7 @@ const dependencies = {
   copilotPrep: unavailable, copilotRealtime: unavailable, voiceprint: unavailable,
   browserAuthentication: { sessions: unavailable, origin: 'https://openapi.example.test' },
   nativeAuthorization: { ...unavailable, origin: 'https://openapi.example.test' },
+  syncServer: unavailable,
 } as unknown as AppDependencies
 
 const response = await createApp(dependencies).request('/openapi.json')

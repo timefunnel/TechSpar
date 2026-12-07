@@ -3,6 +3,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { NativeAuthorizeParametersSchema, NativeTokenEnvelopeSchema, SyncDeviceSchema } from '@techspar/contracts'
 import { AppError, type NativeAuthorizationUseCases } from '@techspar/core'
 import { requireWebSession } from '../http/browser-session.ts'
+import { validateResponse } from '../http/response.ts'
 
 export function registerNativeAuthorizationRoutes(app: OpenAPIHono, native: NativeAuthorizationUseCases): void {
   const id = z.strictObject({ id: z.string().uuid() })
@@ -43,7 +44,7 @@ export function registerNativeAuthorizationRoutes(app: OpenAPIHono, native: Nati
       if (Object.hasOwn(body, key)) throw new AppError('Duplicate token parameter', 400, 'invalid_request')
       body[key] = value
     }
-    return c.json(NativeTokenEnvelopeSchema.parse(await native.token(body, c.req.header('dpop') ?? '')))
+    return c.json(validateResponse(NativeTokenEnvelopeSchema, await native.token(body, c.req.header('dpop') ?? ''), 'POST /api/auth/token', c.get('requestId')))
   })
   app.openapi(createRoute({ method: 'get', path: '/api/auth/devices', responses: {
     200: { description: 'Account devices', content: { 'application/json': { schema: z.array(SyncDeviceSchema) } } },

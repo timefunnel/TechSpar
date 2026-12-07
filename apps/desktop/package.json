@@ -21,6 +21,7 @@
     "electron-builder": "26.15.7"
   },
   "dependencies": {
+    "@techspar/contracts": "workspace:*",
     "oauth4webapi": "3.8.9"
   }
 }

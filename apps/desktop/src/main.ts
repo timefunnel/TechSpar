@@ -2,11 +2,15 @@ import { access } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell, safeStorage } from 'electron'
 import { BackendSupervisor, type BackendLaunch, type BackendReady } from './backend-supervisor.ts'
-import { DESKTOP_AUDIO_SETTINGS_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_RUNTIME_CHANNEL, type DesktopBootstrapSession, type DesktopRuntimeInfo } from './contracts.ts'
+import { DESKTOP_AUDIO_SETTINGS_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_RUNTIME_CHANNEL, DESKTOP_SYNC_STATUS_CHANNEL, DESKTOP_SYNC_CONNECT_CHANNEL, DESKTOP_SYNC_CANCEL_CHANNEL,
+  type DesktopBootstrapSession, type DesktopRuntimeInfo, type DesktopSyncStatus } from './contracts.ts'
 import { configureAudioPermissions, openAudioSettings, sameOrigin } from './audio-permissions.ts'
 import { loadOrCreateRuntimeSecrets } from './runtime-secrets.ts'
+import { OsProtectedCredentialStore } from './sync/credential-store.ts'
+import { NativeAuthHost } from './sync/native-auth.ts'
+import { startProtectedSidecarBridge, type ProtectedSidecarBridge } from './sync/sidecar-bridge.ts'
 
 app.enableSandbox()
 if (process.env.TECHSPAR_DESKTOP_USER_DATA_DIR) app.setPath('userData', resolve(process.env.TECHSPAR_DESKTOP_USER_DATA_DIR))
@@ -21,6 +25,8 @@ let backendReady: BackendReady | undefined
 let rendererOrigin = ''
 let quitting = false
 let bootstrapCredentials: { email: string; password: string } | undefined
+let syncAuth: NativeAuthHost | undefined
+let syncBridge: ProtectedSidecarBridge | undefined
 
 function projectRoot(): string {
   return resolve(process.env.TECHSPAR_PROJECT_ROOT || join(app.getAppPath(), '..', '..'))
@@ -57,6 +63,11 @@ async function backendLaunch(): Promise<BackendLaunch> {
     DEFAULT_EMAIL: defaultEmail,
     DEFAULT_PASSWORD: defaultPassword,
     TECHSPAR_DESKTOP_MODE: '1',
+    TECHSPAR_AUTH_MODE: 'bearer',
+    TECHSPAR_SYNC_ORIGIN: '',
+    SYNC_TOKEN_RECOVERY_KEY: '',
+    TECHSPAR_SYNC_HOST_ORIGIN: syncBridge!.origin,
+    TECHSPAR_PRIVATE_SYNC_CAPABILITY: syncBridge!.capability,
   }
   if (app.isPackaged) {
     const executable = join(process.resourcesPath, 'backend', process.platform === 'win32' ? 'techspar-api.exe' : 'techspar-api')
@@ -95,6 +106,26 @@ function registerIpc(): void {
   })
   ipcMain.handle(DESKTOP_BOOTSTRAP_CHANNEL, async (event): Promise<DesktopBootstrapSession> => {
     assertTrusted(event)
+    return bootstrapSession()
+  })
+  ipcMain.handle(DESKTOP_SYNC_STATUS_CHANNEL, (event): DesktopSyncStatus => {
+    assertTrusted(event)
+    const identity = syncAuth!.identity()
+    return identity ? { phase: 'connected', identity } : { phase: 'disconnected' }
+  })
+  ipcMain.handle(DESKTOP_SYNC_CONNECT_CHANNEL, async (event, request: unknown) => {
+    assertTrusted(event)
+    const input = request as { origin?: unknown; device_name?: unknown; local_account_id?: unknown } | null
+    if (!input || typeof input.origin !== 'string' || input.origin.length > 2048 || typeof input.device_name !== 'string' ||
+      typeof input.local_account_id !== 'string' || Object.keys(input).some(key => !['origin', 'device_name', 'local_account_id'].includes(key))) throw new Error('Invalid desktop sync connection request')
+    const local = await bootstrapSession()
+    if (input.local_account_id !== local.user.id) throw new Error('请切换到当前桌面工作区的账户后连接云端')
+    return syncAuth!.connect({ origin: input.origin, deviceName: input.device_name, localAccountId: local.user.id })
+  })
+  ipcMain.handle(DESKTOP_SYNC_CANCEL_CHANNEL, async event => { assertTrusted(event); await syncAuth!.cancel() })
+}
+
+async function bootstrapSession(): Promise<DesktopBootstrapSession> {
     if (!backendReady || !bootstrapCredentials) throw new Error('Desktop backend is not ready')
     const response = await fetch(`${backendReady.origin}/api/auth/login`, {
       method: 'POST',
@@ -104,7 +135,6 @@ function registerIpc(): void {
     })
     if (!response.ok) throw new Error(`Desktop session bootstrap failed with HTTP ${response.status}`)
     return response.json() as Promise<DesktopBootstrapSession>
-  })
 }
 
 async function createWindow(): Promise<void> {
@@ -150,6 +180,12 @@ async function smokeTest(): Promise<void> {
 async function boot(): Promise<void> {
   if (!singleInstance) return
   await app.whenReady()
+  const credentials = new OsProtectedCredentialStore(join(app.getPath('userData'), 'sync-credentials.dat'), {
+    available: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(safeStorage.getSelectedStorageBackend())),
+    encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(Buffer.from(value)),
+  })
+  syncAuth = new NativeAuthHost(credentials, url => shell.openExternal(url))
+  syncBridge = await startProtectedSidecarBridge(syncAuth)
   backend = new BackendSupervisor(await backendLaunch(), (message) => {
     if (quitting) return
     dialog.showErrorBox('TechSpar 服务意外退出', message)
@@ -157,7 +193,7 @@ async function boot(): Promise<void> {
   })
   backendReady = await backend.start()
   rendererOrigin = process.env.TECHSPAR_RENDERER_URL || backendReady.origin
-  if (smokeMode) { await smokeTest(); quitting = true; await backend.stop(); app.exit(0); return }
+  if (smokeMode) { await smokeTest(); quitting = true; await backend.stop(); await syncBridge.stop(); app.exit(0); return }
   registerIpc()
   await createWindow()
 }
@@ -168,7 +204,9 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 app.on('before-quit', (event) => {
   if (quitting || !backend) return
   event.preventDefault(); quitting = true
-  void backend.stop().finally(() => app.quit())
+  void Promise.all([backend.stop(), syncAuth?.cancel(), syncBridge?.stop()]).then(() => app.quit(), error => {
+    dialog.showErrorBox('TechSpar 停止服务失败', error instanceof Error ? error.message : String(error)); app.quit()
+  })
 })
 
 void boot().catch((error) => {

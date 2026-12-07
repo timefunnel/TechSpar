@@ -6,6 +6,48 @@
   },
   "components": {
     "schemas": {
+      "SyncValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "nullable": true
+          },
+          {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/SyncValue"
+                },
+                {
+                  "nullable": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/SyncValue"
+                },
+                {
+                  "nullable": true
+                }
+              ]
+            }
+          }
+        ]
+      },
       "JobPrepPreviewResponse": {
         "type": "object",
         "properties": {
@@ -3593,6 +3635,2048 @@
           {
             "WebSession": [],
             "CSRF": []
+          }
+        ]
+      }
+    },
+    "/api/sync/v1/capabilities": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Authorized sync protocol and server identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "instanceId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "epoch": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "protocolVersion": {
+                      "type": "number",
+                      "enum": [
+                        1
+                      ]
+                    }
+                  },
+                  "required": [
+                    "instanceId",
+                    "epoch",
+                    "protocolVersion"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SyncDPoP": [],
+            "DPoPProof": []
+          }
+        ]
+      }
+    },
+    "/api/sync/v1/changes": {
+      "get": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "epoch",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            },
+            "required": true,
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            },
+            "required": false,
+            "name": "high_water",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fixed high-water change page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "epoch": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "from_cursor": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]{0,18})$"
+                    },
+                    "next_cursor": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]{0,18})$"
+                    },
+                    "high_water": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]{0,18})$"
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "changes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "seq": {
+                            "type": "string",
+                            "pattern": "^(0|[1-9][0-9]{0,18})$"
+                          },
+                          "group_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "device_id": {
+                            "type": "string",
+                            "nullable": true,
+                            "format": "uuid"
+                          },
+                          "op_id": {
+                            "type": "string",
+                            "nullable": true,
+                            "format": "uuid"
+                          },
+                          "event": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "entity"
+                                    ]
+                                  },
+                                  "entity": {
+                                    "type": "object",
+                                    "properties": {
+                                      "key": {
+                                        "type": "object",
+                                        "properties": {
+                                          "type": {
+                                            "type": "string",
+                                            "enum": [
+                                              "resume_document",
+                                              "resume_pdf",
+                                              "knowledge_topic",
+                                              "knowledge_document",
+                                              "high_frequency",
+                                              "training_preferences",
+                                              "interview_session",
+                                              "personal_document",
+                                              "personal_conversation",
+                                              "profile_baseline",
+                                              "profile_event",
+                                              "profile_artifact",
+                                              "copilot_prep",
+                                              "copilot_session"
+                                            ]
+                                          },
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200,
+                                            "pattern": "^[A-Za-z0-9_-]+$"
+                                          }
+                                        },
+                                        "required": [
+                                          "type",
+                                          "id"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "revision": {
+                                        "type": "string",
+                                        "pattern": "^(0|[1-9][0-9]{0,18})$"
+                                      },
+                                      "content": {
+                                        "type": "object",
+                                        "properties": {
+                                          "schema_version": {
+                                            "type": "number",
+                                            "enum": [
+                                              1
+                                            ]
+                                          },
+                                          "deleted": {
+                                            "type": "boolean"
+                                          },
+                                          "payload": {
+                                            "$ref": "#/components/schemas/SyncValue"
+                                          },
+                                          "blobs": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "handle": {
+                                                  "type": "string",
+                                                  "format": "uuid"
+                                                },
+                                                "hash": {
+                                                  "type": "string",
+                                                  "pattern": "^[a-f0-9]{64}$"
+                                                },
+                                                "size": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 52428800
+                                                },
+                                                "media_type": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 200
+                                                }
+                                              },
+                                              "required": [
+                                                "handle",
+                                                "hash",
+                                                "size",
+                                                "media_type"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "maxItems": 50
+                                          }
+                                        },
+                                        "required": [
+                                          "schema_version",
+                                          "deleted",
+                                          "payload",
+                                          "blobs"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "key",
+                                      "revision",
+                                      "content"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "entity"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "conflict"
+                                    ]
+                                  },
+                                  "conflict": {
+                                    "type": "object",
+                                    "properties": {
+                                      "conflict_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                      },
+                                      "key": {
+                                        "type": "object",
+                                        "properties": {
+                                          "type": {
+                                            "type": "string",
+                                            "enum": [
+                                              "resume_document",
+                                              "resume_pdf",
+                                              "knowledge_topic",
+                                              "knowledge_document",
+                                              "high_frequency",
+                                              "training_preferences",
+                                              "interview_session",
+                                              "personal_document",
+                                              "personal_conversation",
+                                              "profile_baseline",
+                                              "profile_event",
+                                              "profile_artifact",
+                                              "copilot_prep",
+                                              "copilot_session"
+                                            ]
+                                          },
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200,
+                                            "pattern": "^[A-Za-z0-9_-]+$"
+                                          }
+                                        },
+                                        "required": [
+                                          "type",
+                                          "id"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "base": {
+                                        "type": "object",
+                                        "nullable": true,
+                                        "properties": {
+                                          "schema_version": {
+                                            "type": "number",
+                                            "enum": [
+                                              1
+                                            ]
+                                          },
+                                          "deleted": {
+                                            "type": "boolean"
+                                          },
+                                          "payload": {
+                                            "$ref": "#/components/schemas/SyncValue"
+                                          },
+                                          "blobs": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "handle": {
+                                                  "type": "string",
+                                                  "format": "uuid"
+                                                },
+                                                "hash": {
+                                                  "type": "string",
+                                                  "pattern": "^[a-f0-9]{64}$"
+                                                },
+                                                "size": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 52428800
+                                                },
+                                                "media_type": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 200
+                                                }
+                                              },
+                                              "required": [
+                                                "handle",
+                                                "hash",
+                                                "size",
+                                                "media_type"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "maxItems": 50
+                                          }
+                                        },
+                                        "required": [
+                                          "schema_version",
+                                          "deleted",
+                                          "payload",
+                                          "blobs"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "local": {
+                                        "type": "object",
+                                        "properties": {
+                                          "schema_version": {
+                                            "type": "number",
+                                            "enum": [
+                                              1
+                                            ]
+                                          },
+                                          "deleted": {
+                                            "type": "boolean"
+                                          },
+                                          "payload": {
+                                            "$ref": "#/components/schemas/SyncValue"
+                                          },
+                                          "blobs": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "handle": {
+                                                  "type": "string",
+                                                  "format": "uuid"
+                                                },
+                                                "hash": {
+                                                  "type": "string",
+                                                  "pattern": "^[a-f0-9]{64}$"
+                                                },
+                                                "size": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 52428800
+                                                },
+                                                "media_type": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 200
+                                                }
+                                              },
+                                              "required": [
+                                                "handle",
+                                                "hash",
+                                                "size",
+                                                "media_type"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "maxItems": 50
+                                          }
+                                        },
+                                        "required": [
+                                          "schema_version",
+                                          "deleted",
+                                          "payload",
+                                          "blobs"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "server": {
+                                        "type": "object",
+                                        "nullable": true,
+                                        "properties": {
+                                          "key": {
+                                            "type": "object",
+                                            "properties": {
+                                              "type": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "resume_document",
+                                                  "resume_pdf",
+                                                  "knowledge_topic",
+                                                  "knowledge_document",
+                                                  "high_frequency",
+                                                  "training_preferences",
+                                                  "interview_session",
+                                                  "personal_document",
+                                                  "personal_conversation",
+                                                  "profile_baseline",
+                                                  "profile_event",
+                                                  "profile_artifact",
+                                                  "copilot_prep",
+                                                  "copilot_session"
+                                                ]
+                                              },
+                                              "id": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 200,
+                                                "pattern": "^[A-Za-z0-9_-]+$"
+                                              }
+                                            },
+                                            "required": [
+                                              "type",
+                                              "id"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "revision": {
+                                            "type": "string",
+                                            "pattern": "^(0|[1-9][0-9]{0,18})$"
+                                          },
+                                          "content": {
+                                            "type": "object",
+                                            "properties": {
+                                              "schema_version": {
+                                                "type": "number",
+                                                "enum": [
+                                                  1
+                                                ]
+                                              },
+                                              "deleted": {
+                                                "type": "boolean"
+                                              },
+                                              "payload": {
+                                                "$ref": "#/components/schemas/SyncValue"
+                                              },
+                                              "blobs": {
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "handle": {
+                                                      "type": "string",
+                                                      "format": "uuid"
+                                                    },
+                                                    "hash": {
+                                                      "type": "string",
+                                                      "pattern": "^[a-f0-9]{64}$"
+                                                    },
+                                                    "size": {
+                                                      "type": "integer",
+                                                      "minimum": 0,
+                                                      "maximum": 52428800
+                                                    },
+                                                    "media_type": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 200
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "handle",
+                                                    "hash",
+                                                    "size",
+                                                    "media_type"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                "maxItems": 50
+                                              }
+                                            },
+                                            "required": [
+                                              "schema_version",
+                                              "deleted",
+                                              "payload",
+                                              "blobs"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "required": [
+                                          "key",
+                                          "revision",
+                                          "content"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "device_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                      },
+                                      "op_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                      },
+                                      "resolved": {
+                                        "type": "boolean"
+                                      },
+                                      "resolution": {
+                                        "type": "object",
+                                        "nullable": true,
+                                        "properties": {
+                                          "key": {
+                                            "type": "object",
+                                            "properties": {
+                                              "type": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "resume_document",
+                                                  "resume_pdf",
+                                                  "knowledge_topic",
+                                                  "knowledge_document",
+                                                  "high_frequency",
+                                                  "training_preferences",
+                                                  "interview_session",
+                                                  "personal_document",
+                                                  "personal_conversation",
+                                                  "profile_baseline",
+                                                  "profile_event",
+                                                  "profile_artifact",
+                                                  "copilot_prep",
+                                                  "copilot_session"
+                                                ]
+                                              },
+                                              "id": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 200,
+                                                "pattern": "^[A-Za-z0-9_-]+$"
+                                              }
+                                            },
+                                            "required": [
+                                              "type",
+                                              "id"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "revision": {
+                                            "type": "string",
+                                            "pattern": "^(0|[1-9][0-9]{0,18})$"
+                                          }
+                                        },
+                                        "default": null,
+                                        "required": [
+                                          "key",
+                                          "revision"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "conflict_id",
+                                      "key",
+                                      "base",
+                                      "local",
+                                      "server",
+                                      "device_id",
+                                      "op_id",
+                                      "resolved"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "conflict"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "seq",
+                          "group_id",
+                          "device_id",
+                          "op_id",
+                          "event"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "epoch",
+                    "from_cursor",
+                    "next_cursor",
+                    "high_water",
+                    "has_more",
+                    "changes"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SyncDPoP": [],
+            "DPoPProof": []
+          }
+        ]
+      }
+    },
+    "/api/sync/v1/push": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "protocol_version": {
+                    "type": "number",
+                    "enum": [
+                      1
+                    ]
+                  },
+                  "epoch": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "group_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "replica_generation": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,18})$"
+                  },
+                  "operations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "op_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "key": {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "resume_document",
+                                "resume_pdf",
+                                "knowledge_topic",
+                                "knowledge_document",
+                                "high_frequency",
+                                "training_preferences",
+                                "interview_session",
+                                "personal_document",
+                                "personal_conversation",
+                                "profile_baseline",
+                                "profile_event",
+                                "profile_artifact",
+                                "copilot_prep",
+                                "copilot_session"
+                              ]
+                            },
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200,
+                              "pattern": "^[A-Za-z0-9_-]+$"
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "id"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "base_revision": {
+                          "type": "string",
+                          "pattern": "^(0|[1-9][0-9]{0,18})$"
+                        },
+                        "base_content": {
+                          "type": "object",
+                          "nullable": true,
+                          "properties": {
+                            "schema_version": {
+                              "type": "number",
+                              "enum": [
+                                1
+                              ]
+                            },
+                            "deleted": {
+                              "type": "boolean"
+                            },
+                            "payload": {
+                              "$ref": "#/components/schemas/SyncValue"
+                            },
+                            "blobs": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "handle": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "hash": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  },
+                                  "size": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 52428800
+                                  },
+                                  "media_type": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                  }
+                                },
+                                "required": [
+                                  "handle",
+                                  "hash",
+                                  "size",
+                                  "media_type"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 50
+                            }
+                          },
+                          "required": [
+                            "schema_version",
+                            "deleted",
+                            "payload",
+                            "blobs"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "content": {
+                          "type": "object",
+                          "properties": {
+                            "schema_version": {
+                              "type": "number",
+                              "enum": [
+                                1
+                              ]
+                            },
+                            "deleted": {
+                              "type": "boolean"
+                            },
+                            "payload": {
+                              "$ref": "#/components/schemas/SyncValue"
+                            },
+                            "blobs": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "handle": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "hash": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  },
+                                  "size": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 52428800
+                                  },
+                                  "media_type": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                  }
+                                },
+                                "required": [
+                                  "handle",
+                                  "hash",
+                                  "size",
+                                  "media_type"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 50
+                            }
+                          },
+                          "required": [
+                            "schema_version",
+                            "deleted",
+                            "payload",
+                            "blobs"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "resolves": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "maxItems": 100,
+                          "default": []
+                        }
+                      },
+                      "required": [
+                        "op_id",
+                        "key",
+                        "base_revision",
+                        "base_content",
+                        "content"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 100
+                  }
+                },
+                "required": [
+                  "protocol_version",
+                  "epoch",
+                  "group_id",
+                  "replica_generation",
+                  "operations"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Durable terminal receipts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "receipts": {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "accepted"
+                                ]
+                              },
+                              "op_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "entity": {
+                                "type": "object",
+                                "properties": {
+                                  "key": {
+                                    "type": "object",
+                                    "properties": {
+                                      "type": {
+                                        "type": "string",
+                                        "enum": [
+                                          "resume_document",
+                                          "resume_pdf",
+                                          "knowledge_topic",
+                                          "knowledge_document",
+                                          "high_frequency",
+                                          "training_preferences",
+                                          "interview_session",
+                                          "personal_document",
+                                          "personal_conversation",
+                                          "profile_baseline",
+                                          "profile_event",
+                                          "profile_artifact",
+                                          "copilot_prep",
+                                          "copilot_session"
+                                        ]
+                                      },
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200,
+                                        "pattern": "^[A-Za-z0-9_-]+$"
+                                      }
+                                    },
+                                    "required": [
+                                      "type",
+                                      "id"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "revision": {
+                                    "type": "string",
+                                    "pattern": "^(0|[1-9][0-9]{0,18})$"
+                                  },
+                                  "content": {
+                                    "type": "object",
+                                    "properties": {
+                                      "schema_version": {
+                                        "type": "number",
+                                        "enum": [
+                                          1
+                                        ]
+                                      },
+                                      "deleted": {
+                                        "type": "boolean"
+                                      },
+                                      "payload": {
+                                        "$ref": "#/components/schemas/SyncValue"
+                                      },
+                                      "blobs": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "handle": {
+                                              "type": "string",
+                                              "format": "uuid"
+                                            },
+                                            "hash": {
+                                              "type": "string",
+                                              "pattern": "^[a-f0-9]{64}$"
+                                            },
+                                            "size": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 52428800
+                                            },
+                                            "media_type": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            }
+                                          },
+                                          "required": [
+                                            "handle",
+                                            "hash",
+                                            "size",
+                                            "media_type"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 50
+                                      }
+                                    },
+                                    "required": [
+                                      "schema_version",
+                                      "deleted",
+                                      "payload",
+                                      "blobs"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "key",
+                                  "revision",
+                                  "content"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "status",
+                              "op_id",
+                              "entity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "conflict"
+                                ]
+                              },
+                              "op_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "conflict": {
+                                "type": "object",
+                                "properties": {
+                                  "conflict_id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "key": {
+                                    "type": "object",
+                                    "properties": {
+                                      "type": {
+                                        "type": "string",
+                                        "enum": [
+                                          "resume_document",
+                                          "resume_pdf",
+                                          "knowledge_topic",
+                                          "knowledge_document",
+                                          "high_frequency",
+                                          "training_preferences",
+                                          "interview_session",
+                                          "personal_document",
+                                          "personal_conversation",
+                                          "profile_baseline",
+                                          "profile_event",
+                                          "profile_artifact",
+                                          "copilot_prep",
+                                          "copilot_session"
+                                        ]
+                                      },
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200,
+                                        "pattern": "^[A-Za-z0-9_-]+$"
+                                      }
+                                    },
+                                    "required": [
+                                      "type",
+                                      "id"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "base": {
+                                    "type": "object",
+                                    "nullable": true,
+                                    "properties": {
+                                      "schema_version": {
+                                        "type": "number",
+                                        "enum": [
+                                          1
+                                        ]
+                                      },
+                                      "deleted": {
+                                        "type": "boolean"
+                                      },
+                                      "payload": {
+                                        "$ref": "#/components/schemas/SyncValue"
+                                      },
+                                      "blobs": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "handle": {
+                                              "type": "string",
+                                              "format": "uuid"
+                                            },
+                                            "hash": {
+                                              "type": "string",
+                                              "pattern": "^[a-f0-9]{64}$"
+                                            },
+                                            "size": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 52428800
+                                            },
+                                            "media_type": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            }
+                                          },
+                                          "required": [
+                                            "handle",
+                                            "hash",
+                                            "size",
+                                            "media_type"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 50
+                                      }
+                                    },
+                                    "required": [
+                                      "schema_version",
+                                      "deleted",
+                                      "payload",
+                                      "blobs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "local": {
+                                    "type": "object",
+                                    "properties": {
+                                      "schema_version": {
+                                        "type": "number",
+                                        "enum": [
+                                          1
+                                        ]
+                                      },
+                                      "deleted": {
+                                        "type": "boolean"
+                                      },
+                                      "payload": {
+                                        "$ref": "#/components/schemas/SyncValue"
+                                      },
+                                      "blobs": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "handle": {
+                                              "type": "string",
+                                              "format": "uuid"
+                                            },
+                                            "hash": {
+                                              "type": "string",
+                                              "pattern": "^[a-f0-9]{64}$"
+                                            },
+                                            "size": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 52428800
+                                            },
+                                            "media_type": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            }
+                                          },
+                                          "required": [
+                                            "handle",
+                                            "hash",
+                                            "size",
+                                            "media_type"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 50
+                                      }
+                                    },
+                                    "required": [
+                                      "schema_version",
+                                      "deleted",
+                                      "payload",
+                                      "blobs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "server": {
+                                    "type": "object",
+                                    "nullable": true,
+                                    "properties": {
+                                      "key": {
+                                        "type": "object",
+                                        "properties": {
+                                          "type": {
+                                            "type": "string",
+                                            "enum": [
+                                              "resume_document",
+                                              "resume_pdf",
+                                              "knowledge_topic",
+                                              "knowledge_document",
+                                              "high_frequency",
+                                              "training_preferences",
+                                              "interview_session",
+                                              "personal_document",
+                                              "personal_conversation",
+                                              "profile_baseline",
+                                              "profile_event",
+                                              "profile_artifact",
+                                              "copilot_prep",
+                                              "copilot_session"
+                                            ]
+                                          },
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200,
+                                            "pattern": "^[A-Za-z0-9_-]+$"
+                                          }
+                                        },
+                                        "required": [
+                                          "type",
+                                          "id"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "revision": {
+                                        "type": "string",
+                                        "pattern": "^(0|[1-9][0-9]{0,18})$"
+                                      },
+                                      "content": {
+                                        "type": "object",
+                                        "properties": {
+                                          "schema_version": {
+                                            "type": "number",
+                                            "enum": [
+                                              1
+                                            ]
+                                          },
+                                          "deleted": {
+                                            "type": "boolean"
+                                          },
+                                          "payload": {
+                                            "$ref": "#/components/schemas/SyncValue"
+                                          },
+                                          "blobs": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "handle": {
+                                                  "type": "string",
+                                                  "format": "uuid"
+                                                },
+                                                "hash": {
+                                                  "type": "string",
+                                                  "pattern": "^[a-f0-9]{64}$"
+                                                },
+                                                "size": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 52428800
+                                                },
+                                                "media_type": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 200
+                                                }
+                                              },
+                                              "required": [
+                                                "handle",
+                                                "hash",
+                                                "size",
+                                                "media_type"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "maxItems": 50
+                                          }
+                                        },
+                                        "required": [
+                                          "schema_version",
+                                          "deleted",
+                                          "payload",
+                                          "blobs"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "key",
+                                      "revision",
+                                      "content"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "device_id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "op_id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "resolved": {
+                                    "type": "boolean"
+                                  },
+                                  "resolution": {
+                                    "type": "object",
+                                    "nullable": true,
+                                    "properties": {
+                                      "key": {
+                                        "type": "object",
+                                        "properties": {
+                                          "type": {
+                                            "type": "string",
+                                            "enum": [
+                                              "resume_document",
+                                              "resume_pdf",
+                                              "knowledge_topic",
+                                              "knowledge_document",
+                                              "high_frequency",
+                                              "training_preferences",
+                                              "interview_session",
+                                              "personal_document",
+                                              "personal_conversation",
+                                              "profile_baseline",
+                                              "profile_event",
+                                              "profile_artifact",
+                                              "copilot_prep",
+                                              "copilot_session"
+                                            ]
+                                          },
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200,
+                                            "pattern": "^[A-Za-z0-9_-]+$"
+                                          }
+                                        },
+                                        "required": [
+                                          "type",
+                                          "id"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "revision": {
+                                        "type": "string",
+                                        "pattern": "^(0|[1-9][0-9]{0,18})$"
+                                      }
+                                    },
+                                    "default": null,
+                                    "required": [
+                                      "key",
+                                      "revision"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "conflict_id",
+                                  "key",
+                                  "base",
+                                  "local",
+                                  "server",
+                                  "device_id",
+                                  "op_id",
+                                  "resolved"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "status",
+                              "op_id",
+                              "conflict"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "maxItems": 100
+                    }
+                  },
+                  "required": [
+                    "receipts"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SyncDPoP": [],
+            "DPoPProof": []
+          }
+        ]
+      }
+    },
+    "/api/sync/v1/snapshot": {
+      "get": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "epoch",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "snapshot_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "nullable": true,
+              "minimum": 0,
+              "default": 0
+            },
+            "required": false,
+            "name": "offset",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Immutable bootstrap snapshot page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "snapshot_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "epoch": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "cursor": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]{0,18})$"
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "next_offset": {
+                      "type": "integer",
+                      "nullable": true,
+                      "minimum": 0
+                    },
+                    "entities": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "resume_document",
+                                  "resume_pdf",
+                                  "knowledge_topic",
+                                  "knowledge_document",
+                                  "high_frequency",
+                                  "training_preferences",
+                                  "interview_session",
+                                  "personal_document",
+                                  "personal_conversation",
+                                  "profile_baseline",
+                                  "profile_event",
+                                  "profile_artifact",
+                                  "copilot_prep",
+                                  "copilot_session"
+                                ]
+                              },
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "pattern": "^[A-Za-z0-9_-]+$"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "revision": {
+                            "type": "string",
+                            "pattern": "^(0|[1-9][0-9]{0,18})$"
+                          },
+                          "content": {
+                            "type": "object",
+                            "properties": {
+                              "schema_version": {
+                                "type": "number",
+                                "enum": [
+                                  1
+                                ]
+                              },
+                              "deleted": {
+                                "type": "boolean"
+                              },
+                              "payload": {
+                                "$ref": "#/components/schemas/SyncValue"
+                              },
+                              "blobs": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "handle": {
+                                      "type": "string",
+                                      "format": "uuid"
+                                    },
+                                    "hash": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    },
+                                    "size": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 52428800
+                                    },
+                                    "media_type": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 200
+                                    }
+                                  },
+                                  "required": [
+                                    "handle",
+                                    "hash",
+                                    "size",
+                                    "media_type"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50
+                              }
+                            },
+                            "required": [
+                              "schema_version",
+                              "deleted",
+                              "payload",
+                              "blobs"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "revision",
+                          "content"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "conflicts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "conflict_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "key": {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "resume_document",
+                                  "resume_pdf",
+                                  "knowledge_topic",
+                                  "knowledge_document",
+                                  "high_frequency",
+                                  "training_preferences",
+                                  "interview_session",
+                                  "personal_document",
+                                  "personal_conversation",
+                                  "profile_baseline",
+                                  "profile_event",
+                                  "profile_artifact",
+                                  "copilot_prep",
+                                  "copilot_session"
+                                ]
+                              },
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "pattern": "^[A-Za-z0-9_-]+$"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "base": {
+                            "type": "object",
+                            "nullable": true,
+                            "properties": {
+                              "schema_version": {
+                                "type": "number",
+                                "enum": [
+                                  1
+                                ]
+                              },
+                              "deleted": {
+                                "type": "boolean"
+                              },
+                              "payload": {
+                                "$ref": "#/components/schemas/SyncValue"
+                              },
+                              "blobs": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "handle": {
+                                      "type": "string",
+                                      "format": "uuid"
+                                    },
+                                    "hash": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    },
+                                    "size": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 52428800
+                                    },
+                                    "media_type": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 200
+                                    }
+                                  },
+                                  "required": [
+                                    "handle",
+                                    "hash",
+                                    "size",
+                                    "media_type"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50
+                              }
+                            },
+                            "required": [
+                              "schema_version",
+                              "deleted",
+                              "payload",
+                              "blobs"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "local": {
+                            "type": "object",
+                            "properties": {
+                              "schema_version": {
+                                "type": "number",
+                                "enum": [
+                                  1
+                                ]
+                              },
+                              "deleted": {
+                                "type": "boolean"
+                              },
+                              "payload": {
+                                "$ref": "#/components/schemas/SyncValue"
+                              },
+                              "blobs": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "handle": {
+                                      "type": "string",
+                                      "format": "uuid"
+                                    },
+                                    "hash": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    },
+                                    "size": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 52428800
+                                    },
+                                    "media_type": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 200
+                                    }
+                                  },
+                                  "required": [
+                                    "handle",
+                                    "hash",
+                                    "size",
+                                    "media_type"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50
+                              }
+                            },
+                            "required": [
+                              "schema_version",
+                              "deleted",
+                              "payload",
+                              "blobs"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "server": {
+                            "type": "object",
+                            "nullable": true,
+                            "properties": {
+                              "key": {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "resume_document",
+                                      "resume_pdf",
+                                      "knowledge_topic",
+                                      "knowledge_document",
+                                      "high_frequency",
+                                      "training_preferences",
+                                      "interview_session",
+                                      "personal_document",
+                                      "personal_conversation",
+                                      "profile_baseline",
+                                      "profile_event",
+                                      "profile_artifact",
+                                      "copilot_prep",
+                                      "copilot_session"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200,
+                                    "pattern": "^[A-Za-z0-9_-]+$"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "id"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "revision": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]{0,18})$"
+                              },
+                              "content": {
+                                "type": "object",
+                                "properties": {
+                                  "schema_version": {
+                                    "type": "number",
+                                    "enum": [
+                                      1
+                                    ]
+                                  },
+                                  "deleted": {
+                                    "type": "boolean"
+                                  },
+                                  "payload": {
+                                    "$ref": "#/components/schemas/SyncValue"
+                                  },
+                                  "blobs": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "handle": {
+                                          "type": "string",
+                                          "format": "uuid"
+                                        },
+                                        "hash": {
+                                          "type": "string",
+                                          "pattern": "^[a-f0-9]{64}$"
+                                        },
+                                        "size": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 52428800
+                                        },
+                                        "media_type": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        }
+                                      },
+                                      "required": [
+                                        "handle",
+                                        "hash",
+                                        "size",
+                                        "media_type"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "maxItems": 50
+                                  }
+                                },
+                                "required": [
+                                  "schema_version",
+                                  "deleted",
+                                  "payload",
+                                  "blobs"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "key",
+                              "revision",
+                              "content"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "device_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "op_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "resolved": {
+                            "type": "boolean"
+                          },
+                          "resolution": {
+                            "type": "object",
+                            "nullable": true,
+                            "properties": {
+                              "key": {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "resume_document",
+                                      "resume_pdf",
+                                      "knowledge_topic",
+                                      "knowledge_document",
+                                      "high_frequency",
+                                      "training_preferences",
+                                      "interview_session",
+                                      "personal_document",
+                                      "personal_conversation",
+                                      "profile_baseline",
+                                      "profile_event",
+                                      "profile_artifact",
+                                      "copilot_prep",
+                                      "copilot_session"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200,
+                                    "pattern": "^[A-Za-z0-9_-]+$"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "id"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "revision": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]{0,18})$"
+                              }
+                            },
+                            "default": null,
+                            "required": [
+                              "key",
+                              "revision"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "conflict_id",
+                          "key",
+                          "base",
+                          "local",
+                          "server",
+                          "device_id",
+                          "op_id",
+                          "resolved"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_id",
+                    "epoch",
+                    "cursor",
+                    "offset",
+                    "next_offset",
+                    "entities",
+                    "conflicts"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SyncDPoP": [],
+            "DPoPProof": []
+          }
+        ]
+      }
+    },
+    "/api/sync/v1/ack": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "epoch": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,18})$"
+                  }
+                },
+                "required": [
+                  "epoch",
+                  "cursor"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Device cursor recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SyncDPoP": [],
+            "DPoPProof": []
           }
         ]
       }

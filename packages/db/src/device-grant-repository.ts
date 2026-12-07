@@ -163,7 +163,7 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
       throw new AppError('Device token generation produced invalid attributes', 500, 'invalid_token_generation')
     const now = this.now(), accessEnd = Math.min(tokens.accessExpiresAt, now + 600_000, device.expiresAt)
     const refreshEnd = Math.min(tokens.refreshExpiresAt, now + 30 * DAY, device.expiresAt)
-    if (accessEnd <= now || refreshEnd <= now) throw new AppError('Tokens have already expired', 401, 'invalid_grant')
+    if (accessEnd - now < 1000 || refreshEnd <= now) throw new AppError('Tokens have already expired', 401, 'invalid_grant')
     this.database.query('INSERT INTO sync_access_tokens VALUES (?,?,?,?,?,?,?)').run(authTokenHash(tokens.accessToken), device.accountId,
       device.id, familyId, device.authVersion, device.generation, accessEnd)
     this.database.query('INSERT INTO sync_refresh_tokens(token_hash,account_id,device_id,family_id,expires_at) VALUES (?,?,?,?,?)')

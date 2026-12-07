@@ -68,6 +68,17 @@ export const SyncSnapshotPageSchema = z.strictObject({
   offset: z.number().int().nonnegative(), next_offset: z.number().int().nonnegative().nullable(),
   entities: z.array(SyncEntitySchema), conflicts: z.array(SyncConflictSchema),
 }).refine(value => value.entities.length + value.conflicts.length <= SYNC_MAX_OPERATIONS, 'Snapshot page exceeds item limit')
+export const SyncCapabilitiesSchema = z.strictObject({ instanceId: z.string().uuid(), epoch: z.string().uuid(), protocolVersion: z.literal(SYNC_PROTOCOL_VERSION) })
+export const SyncAckSchema = z.strictObject({ epoch: z.string().uuid(), cursor: SyncCounterSchema })
+/** Private sidecar-to-main transport commands carry sync DTOs only, never a URL, headers, or credentials. */
+export const SyncHttpCommandSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('capabilities') }),
+  z.strictObject({ kind: z.literal('changes'), epoch: z.string().uuid(), cursor: SyncCounterSchema, high_water: SyncCounterSchema.optional() }),
+  z.strictObject({ kind: z.literal('push'), request: SyncPushSchema }),
+  z.strictObject({ kind: z.literal('snapshot'), epoch: z.string().uuid(), snapshot_id: z.string().uuid().optional(), offset: z.number().int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal('ack'), epoch: z.string().uuid(), cursor: SyncCounterSchema }),
+])
+export const SyncBridgeRequestSchema = z.strictObject({ local_account_id: z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/), command: SyncHttpCommandSchema })
 export type SyncValue = z.infer<typeof SyncValueSchema>
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>
 export type SyncEntityKey = z.infer<typeof SyncEntityKeySchema>
@@ -80,3 +91,4 @@ export type SyncReceipt = z.infer<typeof SyncReceiptSchema>
 export type SyncChange = z.infer<typeof SyncChangeSchema>
 export type SyncChangesPage = z.infer<typeof SyncChangesPageSchema>
 export type SyncSnapshotPage = z.infer<typeof SyncSnapshotPageSchema>
+export type SyncHttpCommand = z.infer<typeof SyncHttpCommandSchema>

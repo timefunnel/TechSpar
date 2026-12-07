@@ -660,6 +660,609 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sync/v1/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Authorized sync protocol and server identity */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            instanceId: string;
+                            /** Format: uuid */
+                            epoch: string;
+                            /** @enum {number} */
+                            protocolVersion: 1;
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/v1/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query: {
+                    epoch: string;
+                    cursor: string;
+                    high_water?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Fixed high-water change page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            epoch: string;
+                            from_cursor: string;
+                            next_cursor: string;
+                            high_water: string;
+                            has_more: boolean;
+                            changes: {
+                                seq: string;
+                                /** Format: uuid */
+                                group_id: string;
+                                /** Format: uuid */
+                                device_id: string | null;
+                                /** Format: uuid */
+                                op_id: string | null;
+                                event: {
+                                    /** @enum {string} */
+                                    kind: "entity";
+                                    entity: {
+                                        key: {
+                                            /** @enum {string} */
+                                            type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                            id: string;
+                                        };
+                                        revision: string;
+                                        content: {
+                                            /** @enum {number} */
+                                            schema_version: 1;
+                                            deleted: boolean;
+                                            payload: components["schemas"]["SyncValue"];
+                                            blobs: {
+                                                /** Format: uuid */
+                                                handle: string;
+                                                hash: string;
+                                                size: number;
+                                                media_type: string;
+                                            }[];
+                                        };
+                                    };
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "conflict";
+                                    conflict: {
+                                        /** Format: uuid */
+                                        conflict_id: string;
+                                        key: {
+                                            /** @enum {string} */
+                                            type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                            id: string;
+                                        };
+                                        base: {
+                                            /** @enum {number} */
+                                            schema_version: 1;
+                                            deleted: boolean;
+                                            payload: components["schemas"]["SyncValue"];
+                                            blobs: {
+                                                /** Format: uuid */
+                                                handle: string;
+                                                hash: string;
+                                                size: number;
+                                                media_type: string;
+                                            }[];
+                                        } | null;
+                                        local: {
+                                            /** @enum {number} */
+                                            schema_version: 1;
+                                            deleted: boolean;
+                                            payload: components["schemas"]["SyncValue"];
+                                            blobs: {
+                                                /** Format: uuid */
+                                                handle: string;
+                                                hash: string;
+                                                size: number;
+                                                media_type: string;
+                                            }[];
+                                        };
+                                        server: {
+                                            key: {
+                                                /** @enum {string} */
+                                                type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                                id: string;
+                                            };
+                                            revision: string;
+                                            content: {
+                                                /** @enum {number} */
+                                                schema_version: 1;
+                                                deleted: boolean;
+                                                payload: components["schemas"]["SyncValue"];
+                                                blobs: {
+                                                    /** Format: uuid */
+                                                    handle: string;
+                                                    hash: string;
+                                                    size: number;
+                                                    media_type: string;
+                                                }[];
+                                            };
+                                        } | null;
+                                        /** Format: uuid */
+                                        device_id: string;
+                                        /** Format: uuid */
+                                        op_id: string;
+                                        resolved: boolean;
+                                        /** @default null */
+                                        resolution: {
+                                            key: {
+                                                /** @enum {string} */
+                                                type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                                id: string;
+                                            };
+                                            revision: string;
+                                        } | null;
+                                    };
+                                };
+                            }[];
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/v1/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {number} */
+                        protocol_version: 1;
+                        /** Format: uuid */
+                        epoch: string;
+                        /** Format: uuid */
+                        group_id: string;
+                        replica_generation: string;
+                        operations: {
+                            /** Format: uuid */
+                            op_id: string;
+                            key: {
+                                /** @enum {string} */
+                                type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                id: string;
+                            };
+                            base_revision: string;
+                            base_content: {
+                                /** @enum {number} */
+                                schema_version: 1;
+                                deleted: boolean;
+                                payload: components["schemas"]["SyncValue"];
+                                blobs: {
+                                    /** Format: uuid */
+                                    handle: string;
+                                    hash: string;
+                                    size: number;
+                                    media_type: string;
+                                }[];
+                            } | null;
+                            content: {
+                                /** @enum {number} */
+                                schema_version: 1;
+                                deleted: boolean;
+                                payload: components["schemas"]["SyncValue"];
+                                blobs: {
+                                    /** Format: uuid */
+                                    handle: string;
+                                    hash: string;
+                                    size: number;
+                                    media_type: string;
+                                }[];
+                            };
+                            /** @default [] */
+                            resolves?: string[];
+                        }[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Durable terminal receipts */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            receipts: ({
+                                /** @enum {string} */
+                                status: "accepted";
+                                /** Format: uuid */
+                                op_id: string;
+                                entity: {
+                                    key: {
+                                        /** @enum {string} */
+                                        type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                        id: string;
+                                    };
+                                    revision: string;
+                                    content: {
+                                        /** @enum {number} */
+                                        schema_version: 1;
+                                        deleted: boolean;
+                                        payload: components["schemas"]["SyncValue"];
+                                        blobs: {
+                                            /** Format: uuid */
+                                            handle: string;
+                                            hash: string;
+                                            size: number;
+                                            media_type: string;
+                                        }[];
+                                    };
+                                };
+                            } | {
+                                /** @enum {string} */
+                                status: "conflict";
+                                /** Format: uuid */
+                                op_id: string;
+                                conflict: {
+                                    /** Format: uuid */
+                                    conflict_id: string;
+                                    key: {
+                                        /** @enum {string} */
+                                        type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                        id: string;
+                                    };
+                                    base: {
+                                        /** @enum {number} */
+                                        schema_version: 1;
+                                        deleted: boolean;
+                                        payload: components["schemas"]["SyncValue"];
+                                        blobs: {
+                                            /** Format: uuid */
+                                            handle: string;
+                                            hash: string;
+                                            size: number;
+                                            media_type: string;
+                                        }[];
+                                    } | null;
+                                    local: {
+                                        /** @enum {number} */
+                                        schema_version: 1;
+                                        deleted: boolean;
+                                        payload: components["schemas"]["SyncValue"];
+                                        blobs: {
+                                            /** Format: uuid */
+                                            handle: string;
+                                            hash: string;
+                                            size: number;
+                                            media_type: string;
+                                        }[];
+                                    };
+                                    server: {
+                                        key: {
+                                            /** @enum {string} */
+                                            type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                            id: string;
+                                        };
+                                        revision: string;
+                                        content: {
+                                            /** @enum {number} */
+                                            schema_version: 1;
+                                            deleted: boolean;
+                                            payload: components["schemas"]["SyncValue"];
+                                            blobs: {
+                                                /** Format: uuid */
+                                                handle: string;
+                                                hash: string;
+                                                size: number;
+                                                media_type: string;
+                                            }[];
+                                        };
+                                    } | null;
+                                    /** Format: uuid */
+                                    device_id: string;
+                                    /** Format: uuid */
+                                    op_id: string;
+                                    resolved: boolean;
+                                    /** @default null */
+                                    resolution: {
+                                        key: {
+                                            /** @enum {string} */
+                                            type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                            id: string;
+                                        };
+                                        revision: string;
+                                    } | null;
+                                };
+                            })[];
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/v1/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query: {
+                    epoch: string;
+                    snapshot_id?: string;
+                    offset?: number | null;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Immutable bootstrap snapshot page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            snapshot_id: string;
+                            /** Format: uuid */
+                            epoch: string;
+                            cursor: string;
+                            offset: number;
+                            next_offset: number | null;
+                            entities: {
+                                key: {
+                                    /** @enum {string} */
+                                    type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                    id: string;
+                                };
+                                revision: string;
+                                content: {
+                                    /** @enum {number} */
+                                    schema_version: 1;
+                                    deleted: boolean;
+                                    payload: components["schemas"]["SyncValue"];
+                                    blobs: {
+                                        /** Format: uuid */
+                                        handle: string;
+                                        hash: string;
+                                        size: number;
+                                        media_type: string;
+                                    }[];
+                                };
+                            }[];
+                            conflicts: {
+                                /** Format: uuid */
+                                conflict_id: string;
+                                key: {
+                                    /** @enum {string} */
+                                    type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                    id: string;
+                                };
+                                base: {
+                                    /** @enum {number} */
+                                    schema_version: 1;
+                                    deleted: boolean;
+                                    payload: components["schemas"]["SyncValue"];
+                                    blobs: {
+                                        /** Format: uuid */
+                                        handle: string;
+                                        hash: string;
+                                        size: number;
+                                        media_type: string;
+                                    }[];
+                                } | null;
+                                local: {
+                                    /** @enum {number} */
+                                    schema_version: 1;
+                                    deleted: boolean;
+                                    payload: components["schemas"]["SyncValue"];
+                                    blobs: {
+                                        /** Format: uuid */
+                                        handle: string;
+                                        hash: string;
+                                        size: number;
+                                        media_type: string;
+                                    }[];
+                                };
+                                server: {
+                                    key: {
+                                        /** @enum {string} */
+                                        type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                        id: string;
+                                    };
+                                    revision: string;
+                                    content: {
+                                        /** @enum {number} */
+                                        schema_version: 1;
+                                        deleted: boolean;
+                                        payload: components["schemas"]["SyncValue"];
+                                        blobs: {
+                                            /** Format: uuid */
+                                            handle: string;
+                                            hash: string;
+                                            size: number;
+                                            media_type: string;
+                                        }[];
+                                    };
+                                } | null;
+                                /** Format: uuid */
+                                device_id: string;
+                                /** Format: uuid */
+                                op_id: string;
+                                resolved: boolean;
+                                /** @default null */
+                                resolution: {
+                                    key: {
+                                        /** @enum {string} */
+                                        type: "resume_document" | "resume_pdf" | "knowledge_topic" | "knowledge_document" | "high_frequency" | "training_preferences" | "interview_session" | "personal_document" | "personal_conversation" | "profile_baseline" | "profile_event" | "profile_artifact" | "copilot_prep" | "copilot_session";
+                                        id: string;
+                                    };
+                                    revision: string;
+                                } | null;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/v1/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        epoch: string;
+                        cursor: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Device cursor recorded */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            status: "ok";
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -7787,6 +8390,9 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SyncValue: string | number | boolean | unknown | (components["schemas"]["SyncValue"] & unknown)[] | {
+            [key: string]: components["schemas"]["SyncValue"] & unknown;
+        };
         JobPrepPreviewResponse: {
             session_id: string;
             preview: {

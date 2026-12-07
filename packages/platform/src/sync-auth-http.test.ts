@@ -3,26 +3,30 @@ import { Database } from 'bun:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { AuthService, WebSessionService, type KnowledgeUseCases, type QuotaUseCases, type ResumeUseCases, type SettingsUseCases } from '@techspar/core'
-import { BunNativeGrantRepository, BunUserRepository, BunWebSessionRepository } from '@techspar/db'
+import { BunNativeGrantRepository, BunUserRepository, BunWebSessionRepository, BunSyncRepository } from '@techspar/db'
 import { AesGcmSyncSecretCodec, JoseDeviceProofVerifier, JoseTokenService, NativeOAuthProtocol } from '@techspar/platform'
 import { createApp } from '../../../apps/api/src/app.ts'
 import { WEB_SESSION_COOKIE } from '../../../apps/api/src/http/browser-session.ts'
+import { fixtureAdapter, value as sourceValue } from '../../../tests-ts/sync/helpers/replica-harness.ts'
 
 const origin = 'https://sync.example.test'
 const account = 'synthetic-owner'
 const passwords = { async hash(value: string) { return `test-only:${value}` }, async verify(value: string, hash: string) { return hash === `test-only:${value}` } }
 let db: Database, users: BunUserRepository, sessions: WebSessionService, grants: BunNativeGrantRepository, app: ReturnType<typeof createApp>
 let cookie: string, csrf: string
+let sync: BunSyncRepository
 beforeEach(async () => {
   db = new Database(':memory:')
   users = new BunUserRepository(db, 'owner@example.test'); users.initialize()
   await users.create({ id: account, email: 'owner@example.test', password: 'test-only:synthetic-password', name: '测试账户' })
   sessions = new WebSessionService(users, new BunWebSessionRepository(db))
+  db.exec('CREATE TABLE fixture_source(account TEXT,type TEXT,id TEXT,content TEXT,PRIMARY KEY(account,type,id))')
+  sync = new BunSyncRepository(db, [fixtureAdapter('training_preferences')], { mode: 'server', authorize: principal => grants.validPrincipal(principal) })
   grants = new BunNativeGrantRepository(db, new AesGcmSyncSecretCodec(randomBytes(32).toString('base64url')),
-    () => ({ instanceId: '299bbdab-f3b7-4438-b25a-9bdd36c4760f', epoch: '9f5d910f-7c7e-4e26-9d88-25ffbe7e04e7' }))
+    () => sync.info())
   const registration = { allowRegistration: false }
   app = createApp({ auth: new AuthService(users, passwords, sessions, { next: () => crypto.randomUUID() }, registration), registration,
-    tokens: sessions, browserAuthentication: { sessions, origin }, nativeAuthorization: new NativeOAuthProtocol(grants, new JoseDeviceProofVerifier(), origin),
+    tokens: sessions, browserAuthentication: { sessions, origin }, nativeAuthorization: new NativeOAuthProtocol(grants, new JoseDeviceProofVerifier(), origin), syncServer: sync,
     settings: { async getSettings() { return {} } } as unknown as SettingsUseCases, quota: {} as QuotaUseCases,
     knowledge: {} as KnowledgeUseCases, resume: {} as ResumeUseCases })
   const response = await request('/api/auth/login', 'POST', { email: 'owner@example.test', password: 'synthetic-password' }, false)
@@ -99,9 +103,33 @@ describe('web and native authorization HTTP boundary', () => {
     const issued = await exchange(challenge.headers.get('dpop-nonce')!), result = await issued.json()
     expect(issued.status).toBe(200); expect(result.device_id).toBe(deviceId)
     expect((await request('/api/auth/me', 'GET', undefined, false, { authorization: `DPoP ${result.access_token}` })).status).toBe(401)
+    const resource = async (path: string, method = 'GET', body?: unknown) => {
+      const proof = await new SignJWT({ jti: crypto.randomUUID(), iat: Math.floor(Date.now() / 1000), htm: method, htu: `${origin}${path.split('?', 1)[0]}`,
+        nonce: challenge.headers.get('dpop-nonce'), ath: createHash('sha256').update(result.access_token).digest('base64url') })
+        .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk }).sign(pair.privateKey)
+      return app.request(`${origin}${path}`, { method, headers: { authorization: `DPoP ${result.access_token}`, dpop: proof, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    }
+    expect((await request('/api/sync/v1/capabilities')).status).toBe(401)
+    expect(await (await resource('/api/sync/v1/capabilities')).json()).toEqual(sync.info())
+    const push = { protocol_version: 1, epoch: result.epoch, replica_generation: result.replica_generation, group_id: crypto.randomUUID(),
+      operations: [{ op_id: crypto.randomUUID(), key: { type: 'training_preferences', id: 'preferences' }, base_revision: '0', base_content: null,
+        content: sourceValue({ num_questions: 20, divergence: 5 }), resolves: [] }] }
+    const pushed = await resource('/api/sync/v1/push', 'POST', push)
+    expect(pushed.status).toBe(200); const terminal = await pushed.json()
+    expect(terminal.receipts[0].status).toBe('accepted')
+    expect(await (await resource('/api/sync/v1/push', 'POST', push)).json()).toEqual(terminal)
+    const changes = await (await resource(`/api/sync/v1/changes?epoch=${result.epoch}&cursor=0`)).json()
+    expect(changes.changes).toHaveLength(1); expect(changes.changes[0].event.entity.content.payload).toEqual({ num_questions: 20, divergence: 5 })
+    expect((await resource('/api/sync/v1/ack', 'POST', { epoch: result.epoch, cursor: changes.next_cursor })).status).toBe(200)
+    expect((db.query<{ cursor: string }, []>('SELECT cursor FROM sync_device_cursors').get())?.cursor).toBe(changes.next_cursor)
+    expect((await resource('/api/sync/v1/ack', 'POST', { epoch: result.epoch, cursor: '99999' })).status).toBe(409)
+    const snapshot = await (await resource(`/api/sync/v1/snapshot?epoch=${result.epoch}`)).json()
+    expect(snapshot.entities).toHaveLength(1)
     expect((await request('/api/auth/devices')).status).toBe(200)
     expect((await request(`/api/auth/devices/${deviceId}`, 'DELETE')).status).toBe(200)
     expect(grants.access(result.access_token)).toBeUndefined(); expect(grants.refresh(result.refresh_token)).toBeUndefined()
+    expect((await resource('/api/sync/v1/capabilities')).status).toBe(401)
   })
   test('rejects token content type and duplicate form keys before exchanging', async () => {
     expect((await request('/api/auth/token', 'POST', {})).status).toBe(415)
@@ -114,5 +142,6 @@ describe('web and native authorization HTTP boundary', () => {
     expect(document.paths['/api/auth/requests/{id}/approve'].post.security).toEqual([{ WebSession: [], CSRF: [] }])
     expect(document.paths['/api/auth/token'].post.security).toEqual([{ DPoPProof: [] }])
     expect(document.paths['/api/auth/authorize'].get.security).toBeUndefined()
+    expect(document.paths['/api/sync/v1/capabilities'].get.security).toEqual([{ SyncDPoP: [], DPoPProof: [] }])
   })
 })

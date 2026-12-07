@@ -7,6 +7,7 @@ import {
   AppError,
   DeviceNonceChallenge,
   type NativeAuthorizationUseCases,
+  type SyncServerUseCases,
   type AuthPolicy,
   type AuthUseCases,
   type KnowledgeUseCases,
@@ -42,6 +43,7 @@ import { createOpenApiDocument } from './http/openapi.ts'
 import { fastApiValidationBody } from './http/validation.ts'
 import { browserSessionMiddleware, type BrowserAuthentication } from './http/browser-session.ts'
 import { registerNativeAuthorizationRoutes } from './routes/sync-devices.ts'
+import { registerSyncRoutes } from './routes/sync.ts'
 
 export type AppDependencies = {
   auth: AuthUseCases
@@ -52,6 +54,7 @@ export type AppDependencies = {
   tokens: TokenService
   browserAuthentication?: BrowserAuthentication
   nativeAuthorization?: NativeAuthorizationUseCases
+  syncServer?: SyncServerUseCases
   knowledge: KnowledgeUseCases
   resume: ResumeUseCases
   interview?: InterviewUseCases
@@ -103,6 +106,10 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
 
   registerAuthRoutes(app, deps)
   if (deps.nativeAuthorization) registerNativeAuthorizationRoutes(app, deps.nativeAuthorization)
+  if (deps.syncServer) {
+    if (!deps.nativeAuthorization) throw new Error('Sync API requires native device authentication')
+    registerSyncRoutes(app, deps.nativeAuthorization, deps.syncServer)
+  }
   registerSettingsRoutes(app, deps)
   registerKnowledgeRoutes(app, deps)
   registerResumeRoutes(app, deps)
