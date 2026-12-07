@@ -5,7 +5,7 @@ import { AppError, canonicalSyncJson, type SourceMutationScope, type TaskExecuti
 import type { BunSessionSourceRepository } from './session-source-repository.ts'
 
 type TaskInput = Parameters<TaskRepository['upsert']>[0]
-export interface TaskSourceHooks { register(input: TaskInput, write: () => boolean): void }
+export interface TaskSourceHooks { readonly storageByteLimit?: number; register(input: TaskInput, write: () => boolean): void }
 const sessionTasks = new Set(['resume_review', 'drill_review', 'jd_review', 'recording_review'])
 const supportedTasks = new Set([...sessionTasks, 'copilot_prep', 'retrospective'])
 const canonical = (value: unknown) => canonicalSyncJson(SyncValueSchema.parse(value))
@@ -13,6 +13,7 @@ const fingerprint = (type: string, payload: Record<string, unknown>) => createHa
 
 /** Durable task input authority shares the source database; restart cannot invent a new user authorization. */
 export class BunTaskSourceAuthority implements TaskSourceHooks {
+  get storageByteLimit(): number { return this.sessions.storageByteLimit }
   constructor(private readonly database: Database, private readonly scope: SourceMutationScope, private readonly sessions: BunSessionSourceRepository) {
     database.exec('CREATE TABLE IF NOT EXISTS task_source_authorizations(user_id TEXT NOT NULL,task_id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(user_id,task_id));')
   }
@@ -21,10 +22,11 @@ export class BunTaskSourceAuthority implements TaskSourceHooks {
       const writer = this.scope.current()
       if (!writer || !this.scope.permits(input.userId)) throw new AppError('任务登记缺少有效的源写授权', 401, 'source_writer_revoked')
       if (!supportedTasks.has(input.type)) throw new AppError('任务类型没有明确的源写授权规则', 422, 'task_source_type_unsupported')
+      if (!write()) return
       const authority = TaskSourceAuthoritySchema.parse({ version: 1, operation_id: crypto.randomUUID(), task_hash: fingerprint(input.type, input.payload),
         auth_version: writer.authVersion, expires_at: writer.expiresAt, ...(writer.webSessionId ? { web_session_id: writer.webSessionId } : {}),
         fences: sessionTasks.has(input.type) ? [this.sessions.captureFence(input.userId, input.taskId)] : [] })
-      if (write()) this.database.query('INSERT INTO task_source_authorizations VALUES (?,?,?) ON CONFLICT(user_id,task_id) DO UPDATE SET content=excluded.content').run(input.userId, input.taskId, canonical(authority))
+      this.database.query('INSERT INTO task_source_authorizations VALUES (?,?,?) ON CONFLICT(user_id,task_id) DO UPDATE SET content=excluded.content').run(input.userId, input.taskId, canonical(authority))
       if (!this.scope.permits(input.userId)) throw new AppError('任务登记提交前源写授权已失效', 401, 'source_writer_revoked')
     }).immediate()
   }

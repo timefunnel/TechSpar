@@ -251,11 +251,99 @@ test('malformed saved resume state or transcript is reported explicitly without 
   }
 })
 
+test('a checkpoint publication quota failure can retain a smaller resume proposal within the same account budget', async () => {
+  const f = await fixture(); await f.activate(false); const id = crypto.randomUUID(), limit = f.blobs.storageByteLimit
+  await f.edit(() => f.sessions.createResumeCheckpoint({ sessionId: id, userId: f.accountId, meta: { job_description: '合成大岗位说明'.repeat(10000) }, state: resumeState(), opening: '合成开场' }))
+  const state = (await f.states.load(id, f.accountId))!
+  await f.edit(() => f.sessions.appendMessage(id, f.accountId, 'user', '已保存输入'))
+  state.messages.push({ role: 'user', content: '已保存输入' }, { role: 'assistant', content: '待恢复的模型成果' })
+  const principal = { accountId: f.accountId, deviceId: crypto.randomUUID(), generation: '1', authVersion: 0 }
+  const reserve = (size: number) => f.blobs.begin(principal, f.sync.info().epoch, { handle: crypto.randomUUID(), hash: '0'.repeat(64), size, media_type: 'application/pdf' })
+  reserve(50 * 1024 * 1024)
+  const usage = f.database.query<{ bytes: number }, []>('SELECT sum(size) AS bytes FROM sync_blobs').get()!.bytes
+  reserve(limit - usage - 5000)
+  const before = f.content(id)
+  await expect(f.edit(() => f.states.save(id, f.accountId, state))).rejects.toThrow('只读恢复材料')
+  expect(f.content(id)).toEqual(before)
+  const candidate = f.database.query<{ content: string }, []>('SELECT content FROM resume_state_candidates').get()!.content
+  expect(JSON.parse(candidate).messages.at(-1).content).toBe('待恢复的模型成果')
+  const bytes = f.database.query<{ bytes: number }, []>('SELECT sum(size) AS bytes FROM sync_blobs').get()!.bytes + new TextEncoder().encode(candidate).byteLength
+  expect(bytes).toBeLessThanOrEqual(limit)
+})
+
 const gate = () => { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done }); return { promise, resolve } }
 async function waitFor(predicate: () => boolean | Promise<boolean>): Promise<void> {
   const until = Date.now() + 2000
   while (!await predicate()) { if (Date.now() > until) throw new Error('task source timeout'); await new Promise(done => setTimeout(done, 5)) }
 }
+test('review submission commits answers, source status, drafts and durable task authority together; a registration failure rolls all of them back', async () => {
+  const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
+  await f.edit(() => f.sessions.create({ sessionId: id, userId: f.accountId, mode: 'topic_drill', topic: 'java', questions: [{ id: 'q1', question: '合成原题' }] }))
+  await f.edit(() => f.sessions.saveAnswers(id, f.accountId, [{ question_id: 'q1', answer: '已保存的原回答' }]))
+  const session = (await f.sessions.get(id, f.accountId))!, before = f.content(id), meta = f.meta(id), sequence = f.sync.workspaceStatus(f.accountId).localSequence
+  const blobs = f.database.query('SELECT 1 FROM sync_blobs').all().length, drafts = f.database.query('SELECT * FROM sync_drafts').all()
+  const input = { taskId: id, userId: f.accountId, type: 'drill_review', payload: { session_id: id }, prepareSource: () => f.sessions.prepareReview(session, [{ question_id: 'q1', answer: '本次最终回答' }]) }
+  f.database.exec("CREATE TRIGGER reject_review_authority BEFORE INSERT ON task_source_authorizations BEGIN SELECT RAISE(ABORT,'synthetic registration failure'); END;")
+  await expect(f.edit(() => f.scopedTasks.upsert(input))).rejects.toThrow('synthetic registration failure')
+  expect(f.content(id)).toEqual(before); expect(f.meta(id)).toEqual(meta)
+  expect(await f.sessions.get(id, f.accountId)).toMatchObject({ status: 'ongoing' })
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(sequence); expect(f.database.query('SELECT * FROM sync_drafts').all()).toEqual(drafts)
+  expect(f.database.query('SELECT 1 FROM sync_blobs').all()).toHaveLength(blobs)
+  expect(f.database.query('SELECT 1 FROM tasks').all()).toHaveLength(0); expect(f.database.query('SELECT 1 FROM task_source_authorizations').all()).toHaveLength(0)
+  f.database.exec('DROP TRIGGER reject_review_authority')
+  await f.edit(() => f.scopedTasks.upsert(input))
+  expect(await f.sessions.get(id, f.accountId)).toMatchObject({ status: 'reviewing', transcript: [{ role: 'assistant', content: '合成原题' }, { role: 'user', content: '本次最终回答' }] })
+  expect(f.content(id).payload).toMatchObject({ status: 'ended' })
+  const authority = f.database.query<{ content: string }, []>('SELECT content FROM task_source_authorizations').get()!.content
+  expect(JSON.parse(authority).fences[0].revision).toBe(String(f.meta(id).revision))
+  expect(authority).not.toContain('prepareSource')
+})
+
+test('editing a batch answer starts a new descendant message chain; unchanged saved answers keep their identities and original times', async () => {
+  const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
+  await f.edit(() => f.sessions.create({ sessionId: id, userId: f.accountId, mode: 'topic_drill', questions: [{ id: 'q1', question: '合成第一题' }, { id: 'q2', question: '合成第二题' }] }))
+  const initialAnswers = [{ question_id: 'q1', answer: '原回答' }, { question_id: 'q2', answer: '第二题回答' }]
+  await f.edit(() => f.sessions.saveAnswers(id, f.accountId, initialAnswers))
+  const before = (await f.sessions.get(id, f.accountId))!.transcript
+  await new Promise(done => setTimeout(done, 5))
+  await f.edit(() => f.sessions.saveAnswers(id, f.accountId, initialAnswers))
+  expect((await f.sessions.get(id, f.accountId))!.transcript).toEqual(before)
+  await f.edit(() => f.sessions.saveAnswers(id, f.accountId, [{ question_id: 'q1', answer: '修改后的回答' }, initialAnswers[1]!]))
+  const after = (await f.sessions.get(id, f.accountId))!.transcript
+  expect(after[0]).toEqual(before[0])
+  for (let index = 1; index < after.length; index++) {
+    expect(after[index]!.message_id).not.toBe(before[index]!.message_id)
+    expect(after[index]!.parent_message_id).toBe(after[index - 1]!.message_id)
+  }
+})
+
+for (const change of ['source changed', 'another task running'] as const) test(`review source preparation refuses ${change} without changing the existing task or source`, async () => {
+  const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
+  await f.edit(() => f.sessions.create({ sessionId: id, userId: f.accountId, mode: 'resume' }))
+  const session = (await f.sessions.get(id, f.accountId))!
+  if (change === 'source changed') await f.edit(() => f.sessions.appendMessage(id, f.accountId, 'user', '另一个输入'))
+  else {
+    await f.edit(() => f.scopedTasks.upsert({ taskId: id, userId: f.accountId, type: 'resume_review', payload: {} }))
+    await f.scopedTasks.claim(id, f.accountId, { owner: 'existing-worker', durationMs: 30000 })
+  }
+  const before = f.content(id), task = await f.scopedTasks.get(id, f.accountId), authorization = f.database.query('SELECT * FROM task_source_authorizations').all()
+  await expect(f.edit(() => f.scopedTasks.upsert({ taskId: id, userId: f.accountId, type: 'resume_review', payload: { session_id: id }, prepareSource: () => f.sessions.prepareReview(session) }))).rejects.toThrow(change === 'source changed' ? '内容或状态已变化' : '任务仍在运行')
+  expect(f.content(id)).toEqual(before); expect(await f.scopedTasks.get(id, f.accountId)).toEqual(task)
+  expect(f.database.query('SELECT * FROM task_source_authorizations').all()).toEqual(authorization)
+})
+
+test('an asynchronous task source callback is rejected and its synchronous SQL effects are rolled back', async () => {
+  const f = await fixture(), id = 'legacy-task-callback'
+  await f.legacy.create({ sessionId: id, userId: f.accountId, mode: 'resume' })
+  const plain = new BunTaskRepository(f.database); plain.initialize()
+  await expect(plain.upsert({ taskId: id, userId: f.accountId, type: 'resume_review', payload: {}, prepareSource: (() => {
+    f.database.query("UPDATE sessions SET status='ended' WHERE session_id=?").run(id)
+    return Promise.resolve()
+  }) as unknown as () => undefined })).rejects.toThrow('同步事务操作')
+  expect(await f.legacy.get(id, f.accountId)).toMatchObject({ status: 'ongoing' })
+  expect(await plain.get(id, f.accountId)).toBeUndefined()
+})
+
 test('recovered pending tasks use their durable authorization and source fence, allowing their own sequential source commits', async () => {
   const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
   await f.edit(() => f.sessions.create({ sessionId: id, userId: f.accountId, mode: 'topic_drill', topic: 'java' }))

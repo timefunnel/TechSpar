@@ -8,6 +8,7 @@ import type { SyncSourceAdapter } from './sync-repository.ts'
 import { initializeInterviewSchema } from './interview-repositories.ts'
 
 export type SessionSourceHooks = {
+  readonly storageByteLimit?: number
   mutate<T>(account: string, id: string, action: () => T, create?: boolean, remove?: boolean, clearReviewState?: boolean): T
   localMutation<T>(account: string, action: () => T, lease?: boolean): T
   expireReviewing(account: string | undefined, maxAgeSeconds: number): number
@@ -49,10 +50,11 @@ function messages(value: unknown, prior: unknown, id: () => string): SyncSession
   for (const [index, raw] of value.entries()) {
     if (!object(raw) || Object.keys(raw).some(key => !['role', 'content', 'time', 'message_id', 'parent_message_id'].includes(key))) return fail('会话消息含未识别字段，原材料保留')
     const old = before[index]
-    const identity = Object.hasOwn(raw, 'message_id') ? raw.message_id : object(old) && old.role === raw.role && old.content === raw.content ? old.message_id : id()
     const parent = result[index - 1]?.message_id ?? null
+    const reuse = !Object.hasOwn(raw, 'message_id') && object(old) && old.role === raw.role && old.content === raw.content && old.parent_message_id === parent
+    const identity = Object.hasOwn(raw, 'message_id') ? raw.message_id : reuse ? old.message_id : id()
     if (Object.hasOwn(raw, 'parent_message_id') && raw.parent_message_id !== parent) return fail('会话消息祖先关系无效')
-    result.push(SyncSessionMessageSchema.parse({ ...raw, message_id: identity, parent_message_id: parent }))
+    result.push(SyncSessionMessageSchema.parse({ ...raw, ...(reuse && typeof old.time === 'string' ? { time: old.time } : {}), message_id: identity, parent_message_id: parent }))
   }
   return result
 }
@@ -99,6 +101,7 @@ export function readCommittedSessionSource(database: Database, account: string, 
 
 /** Mutable business fields stay in sessions/state; immutable checkpoint bytes are the versioned transport snapshot. */
 export class BunSessionSourceRepository implements SessionSourceHooks {
+  get storageByteLimit(): number { return this.blobs.storageByteLimit }
   readonly sources: readonly SyncSourceAdapter[]
   constructor(readonly database: Database, private readonly blobs: BunSyncBlobRepository, private readonly unitOfWork: SourceUnitOfWork,
     private readonly instanceId: string | (() => string), private readonly mutationToken: () => string | null, private readonly authorizeLocal: (account: string) => boolean, private readonly paused: (account: string) => boolean,
@@ -207,9 +210,9 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
       if (!object(json(row.payload, {})) || row.result !== null && !object(json(row.result, {}))) fail('旧任务输入或结果不是 JSON 对象，原记录保留')
       control(row.user_id, 'tasks', row)
     }
-    for (const table of ['task_source_authorizations', 'task_result_candidates', 'resume_state_candidates']) {
+    for (const table of ['task_source_authorizations', 'task_result_candidates', 'resume_state_candidates', 'job_prep_candidates']) {
       if (!database.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue
-      const order = table === 'resume_state_candidates' ? 'user_id,session_id,candidate_id' : `user_id,task_id${table === 'task_result_candidates' ? ',attempt,owner,hash' : ''}`
+      const order = table === 'resume_state_candidates' ? 'user_id,session_id,candidate_id' : table === 'job_prep_candidates' ? 'user_id,operation_key,owner,candidate_id' : `user_id,task_id${table === 'task_result_candidates' ? ',attempt,owner,hash' : ''}`
       for (const row of sqlRows<{ user_id: string }>(database, `SELECT * FROM ${table} ORDER BY ${order}`)) {
         if (!known.has(row.user_id)) fail('旧任务控制资料缺少账户归属，原记录保留', 'source_migration_account_mapping_required')
         control(row.user_id, table, row)

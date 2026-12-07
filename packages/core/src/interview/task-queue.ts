@@ -1,6 +1,6 @@
 import { AppError } from '../kernel/errors.ts'
 import type { TaskRecord } from './model.ts'
-import type { PersistentTaskDispatcher, TaskExecution, TaskRepository } from './ports.ts'
+import type { PersistentTaskDispatcher, TaskExecution, TaskRepository, TaskSubmission } from './ports.ts'
 
 export type TaskHandler = (task: TaskRecord, execution: TaskExecution) => Promise<Record<string, unknown> | undefined>
 export class TaskLeaseLostError extends AppError {
@@ -74,7 +74,7 @@ export class PersistentTaskQueue implements PersistentTaskDispatcher {
       }
     } finally { this.recovering = false }
   }
-  async enqueue(input: { taskId: string; userId: string; type: string; payload: Record<string, unknown> }): Promise<TaskRecord> {
+  async enqueue(input: TaskSubmission): Promise<TaskRecord> {
     const task = await this.repository.upsert(input)
     if (task.status === 'pending') this.schedule(task.task_id, task.user_id)
     return task

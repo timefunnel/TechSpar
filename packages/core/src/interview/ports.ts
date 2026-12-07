@@ -21,12 +21,15 @@ import type {
   TaskRecord,
 } from './model.ts'
 
+export type JobPreparationResult = { sessionId: string; meta: Record<string, unknown>; questions: InterviewQuestion[]; existing: boolean; expectedSession?: InterviewSession }
+
 export interface InterviewSessionRepository {
   initialize(): void
   claimJobPrep(input: { userId: string; key: string; fingerprint: string; owner: string }): Promise<{ state: 'claimed' | 'busy' | 'conflict' | 'done'; sessionId?: string }>
   renewJobPrep(userId: string, key: string, owner: string): Promise<void>
   releaseJobPrep(userId: string, key: string, owner: string): Promise<void>
-  completeJobPrep(input: { userId: string; key: string; owner: string; sessionId: string; meta: Record<string, unknown>; questions: InterviewQuestion[]; existing: boolean }): Promise<boolean>
+  completeJobPrep(input: JobPreparationResult & { userId: string; key: string; owner: string }): Promise<boolean>
+  preserveJobPrepResult(userId: string, key: string, owner: string, input: unknown, result: JobPreparationResult, reason: string): Promise<string>
   create(input: { sessionId: string; userId: string; mode: InterviewMode; topic?: string; questions?: InterviewQuestion[]; meta?: Record<string, unknown>; status?: 'ongoing' | 'prepared' }): Promise<void>
   createResumeCheckpoint(input: { sessionId: string; userId: string; topic?: string; meta: Record<string, unknown>; state: ResumeInterviewState; opening: string }): Promise<void>
   confirmResumeDrillPlan(input: { sessionId: string; userId: string; expectedRevision: number; plan: ResumeDrillPlan }): Promise<boolean>
@@ -37,6 +40,8 @@ export interface InterviewSessionRepository {
   saveQuestions(sessionId: string, userId: string, questions: InterviewQuestion[]): Promise<boolean>
   saveAnswers(sessionId: string, userId: string, answers: InterviewAnswer[]): Promise<boolean>
   updateStatus(sessionId: string, userId: string, status: SessionStatus, options?: { reviewError?: string; clearError?: boolean }): Promise<boolean>
+  /** Runs synchronously inside the task repository's shared source transaction. */
+  prepareReview(session: InterviewSession, answers?: InterviewAnswer[]): undefined
   saveReview(input: { sessionId: string; userId: string; review: string; scores?: Array<Record<string, unknown>>; weakPoints?: unknown[]; overall?: Record<string, unknown> }): Promise<boolean>
   updateMeta(sessionId: string, userId: string, patch: Record<string, unknown>): Promise<boolean>
   saveReferenceAnswer(sessionId: string, userId: string, questionId: string, answer: string): Promise<boolean>
@@ -56,11 +61,12 @@ export interface ResumeInterviewStateRepository {
 }
 
 export type TaskLease = Readonly<{ owner: string; durationMs: number }>
+export type TaskSubmission = { taskId: string; userId: string; type: string; payload: Record<string, unknown>; prepareSource?: () => undefined }
 export type TaskExecution = Readonly<{ signal: AbortSignal; owner: string; attempt: number; assertActive(): void; addGuard(guard: () => void): void; preserveCandidate(result: Record<string, unknown>, reason: string): Promise<void> }>
 
 export interface TaskRepository {
   initialize(): void
-  upsert(input: { taskId: string; userId: string; type: string; payload: Record<string, unknown> }): Promise<TaskRecord>
+  upsert(input: TaskSubmission): Promise<TaskRecord>
   get(taskId: string, userId: string): Promise<TaskRecord | undefined>
   claim(taskId: string, userId: string, lease: TaskLease): Promise<TaskRecord | undefined>
   renew(taskId: string, userId: string, lease: TaskLease): Promise<boolean>
@@ -73,7 +79,7 @@ export interface TaskRepository {
 }
 
 export interface PersistentTaskDispatcher {
-  enqueue(input: { taskId: string; userId: string; type: string; payload: Record<string, unknown> }): Promise<TaskRecord>
+  enqueue(input: TaskSubmission): Promise<TaskRecord>
   get(taskId: string, userId: string): Promise<TaskRecord | undefined>
 }
 
@@ -116,4 +122,5 @@ export type InterviewDependencies = {
   settings: ProviderSettingsRepository
   profile: CandidateProfilePort
   maxQuestionsPerPhase?: number
+  jobPrepHeartbeatMs?: number
 }

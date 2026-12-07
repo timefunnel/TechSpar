@@ -4,7 +4,7 @@ import { AppError, AuthenticationError, ProviderResponseError } from '../kernel/
 import { parseJsonResponse } from '../kernel/json.ts'
 import { finiteNumber, identifier, objectArray, record, requiredText, stringArray, textValue, StructuredOutputError, uniqueIds } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
-import type { InterviewUseCases, InterviewDependencies, TaskExecution } from './ports.ts'
+import type { InterviewUseCases, InterviewDependencies, JobPreparationResult, TaskExecution } from './ports.ts'
 import { commitTaskResult, rejectedTaskWrite } from './task-queue.ts'
 import type { InterviewDraftResult, InterviewResumeResult, InterviewReviewSubmissionResult, InterviewStartResult, JobPrepPreview, JobPrepStartResult, TaskStatusResult } from './results.ts'
 import type {
@@ -188,9 +188,12 @@ function userId(context: RequestContext): string {
 
 export class InterviewService implements InterviewUseCases {
   private readonly resumeEngine: ResumeInterviewEngine
+  private readonly jobPrepHeartbeatMs: number
 
   constructor(private readonly deps: InterviewDependencies) {
     this.resumeEngine = new ResumeInterviewEngine(deps.ai, deps.states, deps.profile, deps.maxQuestionsPerPhase)
+    this.jobPrepHeartbeatMs = deps.jobPrepHeartbeatMs ?? 30_000
+    if (!Number.isSafeInteger(this.jobPrepHeartbeatMs) || this.jobPrepHeartbeatMs <= 0 || this.jobPrepHeartbeatMs >= 120_000) throw new Error('Job preparation heartbeat must be shorter than its lease')
   }
 
   private async generateJobPreview(context: RequestContext, input: JobPrepInput): Promise<JobPrepPreview> {
@@ -208,7 +211,7 @@ export class InterviewService implements InterviewUseCases {
 
   // The operation and its session are committed together. A lost HTTP response
   // can be retried without another model call, including after a server restart.
-  private async jobOperation(context: RequestContext, key: string, input: unknown, generate: (context: RequestContext) => Promise<{ sessionId: string; meta: Record<string, unknown>; questions: InterviewQuestion[]; existing: boolean }>): Promise<InterviewSession> {
+  private async jobOperation(context: RequestContext, key: string, input: unknown, generate: (context: RequestContext) => Promise<JobPreparationResult>): Promise<InterviewSession> {
     const id = userId(context)
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)))
     const fingerprint = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -221,19 +224,42 @@ export class InterviewService implements InterviewUseCases {
       if (!session) throw new AppError('备面记录已删除，请重新分析。', 404)
       return session
     }
-    const heartbeat = setInterval(() => void this.deps.sessions.renewJobPrep(id, key, owner).catch(() => undefined), 30_000)
+    const controller = new AbortController()
+    let renewal: Promise<void> | undefined, renewalFailure: unknown, result: JobPreparationResult | undefined
+    const heartbeat = setInterval(() => {
+      if (renewal) return
+      renewal = Promise.resolve().then(() => this.deps.sessions.renewJobPrep(id, key, owner)).catch(error => { renewalFailure = error; controller.abort(error) }).finally(() => { renewal = undefined })
+    }, this.jobPrepHeartbeatMs)
     try {
       // Closing a browser must not cancel an already accepted generation.
-      const result = await generate({ ...context, signal: AbortSignal.timeout(600_000) })
+      result = await generate({ ...context, signal: AbortSignal.any([AbortSignal.timeout(600_000), controller.signal]) })
+      if (renewal) await renewal
+      if (renewalFailure !== undefined) throw renewalFailure
       if (!await this.deps.sessions.completeJobPrep({ ...result, userId: id, key, owner })) {
-        throw new AppError('备面记录已变更或删除，请刷新历史记录。', 409)
+        throw new AppError('备面记录或执行租约已变更，请刷新历史记录。', 409, 'source_writer_fenced')
       }
       const session = await this.deps.sessions.get(result.sessionId, id)
       if (!session) throw new AppError('备面记录已删除，请重新分析。', 404)
       return session
     } catch (error) {
-      await this.deps.sessions.releaseJobPrep(id, key, owner)
-      throw error
+      error = renewalFailure ?? error
+      let failure: unknown = error
+      if (result) {
+        try {
+          const candidateId = await this.deps.sessions.preserveJobPrepResult(id, key, owner, input, result, error instanceof AppError && error.code ? error.code : 'job_prep_commit_failed')
+          failure = new AppError(`${error instanceof Error ? error.message : String(error)}；模型结果已保全为只读恢复材料`, error instanceof AppError ? error.status : 500, error instanceof AppError ? error.code : 'job_prep_commit_failed', { candidate_id: candidateId })
+        } catch (preservationError) {
+          failure = preservationError instanceof AppError
+            ? new AppError(`${error instanceof Error ? error.message : String(error)}；${preservationError.message}`, preservationError.status, preservationError.code)
+            : new AggregateError([error, preservationError], '备面写入失败，模型结果未能保全为恢复材料')
+        }
+      }
+      try { await this.deps.sessions.releaseJobPrep(id, key, owner) }
+      catch (cleanupError) {
+        if (failure instanceof AppError) throw new AppError(`${failure.message}；执行登记未能释放，请检查原错误后重试`, failure.status, failure.code, { original_details: failure.details, cleanup_error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) })
+        throw new AggregateError([failure, cleanupError], '备面生成已停止，执行登记未能释放；原错误及已保存恢复材料保留')
+      }
+      throw failure
     } finally {
       clearInterval(heartbeat)
     }
@@ -280,7 +306,7 @@ export class InterviewService implements InterviewUseCases {
         { role: 'user', content: fill(JOB_QUESTION_PROMPT, { preview: JSON.stringify(preview, null, 2).slice(0, 5000), jd_text: jd.slice(0, 5000), resume_context: resumeContext || '未启用简历联动', user_profile: await this.deps.profile.summary(id) }) },
       ], STRUCTURED_CHAT_OPTIONS)), 8)
       if (generated.length < 4) throw new AppError('JD 备面出题失败，生成的问题数量不足。请重试。', 500)
-      return { sessionId: saved?.session_id || this.deps.ids.next(), meta: this.jobMeta(effective, preview), questions: generated, existing: Boolean(saved) }
+      return { sessionId: saved?.session_id || this.deps.ids.next(), meta: this.jobMeta(effective, preview), questions: generated, existing: Boolean(saved), ...(saved ? { expectedSession: saved } : {}) }
     })
     return fromSession(session)
   }
@@ -360,8 +386,8 @@ export class InterviewService implements InterviewUseCases {
   }
 
   private async dispatch(session: InterviewSession, answersOverride?: InterviewAnswer[], profileOnly = false): Promise<InterviewReviewSubmissionResult> {
-    await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'reviewing', { clearError: true })
-    await this.deps.tasks.enqueue({ taskId: session.session_id, userId: session.user_id, type: this.taskType(session.mode), payload: { session_id: session.session_id, ...(answersOverride !== undefined ? { answers_override: answersOverride } : {}), ...(profileOnly ? { profile_only: true } : {}) } })
+    await this.deps.tasks.enqueue({ taskId: session.session_id, userId: session.user_id, type: this.taskType(session.mode), payload: { session_id: session.session_id, ...(answersOverride !== undefined ? { answers_override: answersOverride } : {}), ...(profileOnly ? { profile_only: true } : {}) },
+      prepareSource: () => this.deps.sessions.prepareReview(session, answersOverride) })
     return { session_id: session.session_id, mode: session.mode, status: 'pending' }
   }
 
@@ -374,8 +400,6 @@ export class InterviewService implements InterviewUseCases {
     if (session.status === 'reviewed') return { session_id: sessionId, mode: session.mode, status: 'done' }
     if (session.status === 'reviewing') return { session_id: sessionId, mode: session.mode, status: 'pending' }
     const batchMode = session.mode === 'topic_drill' || session.mode === 'jd_prep'
-    if (batchMode) await this.deps.sessions.saveAnswers(sessionId, id, answers)
-    if (session.status === 'ongoing') { await this.deps.sessions.updateStatus(sessionId, id, 'ended'); session.status = 'ended' }
     return this.dispatch(session, batchMode ? answers : undefined)
   }
 
@@ -386,7 +410,7 @@ export class InterviewService implements InterviewUseCases {
     if (session.mode !== 'topic_drill' && session.mode !== 'jd_prep') throw new AppError('Only batch-mode sessions support drafts.', 400)
     if (session.meta.drill_learning || session.meta.resume_drill_plan) throw new AppError('带教训练的回答只能通过逐题评估保存。', 409)
     if (session.status !== 'ongoing') return { session_id: sessionId, status: session.status, saved: false }
-    await this.deps.sessions.saveAnswers(sessionId, id, answers)
+    if (!await this.deps.sessions.saveAnswers(sessionId, id, answers)) throw new AppError('会话已变化或删除，回答未保存', 409, 'source_writer_fenced')
     return { session_id: sessionId, status: 'ongoing', saved: true }
   }
 

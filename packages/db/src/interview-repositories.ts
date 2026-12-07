@@ -4,6 +4,7 @@ import { AppError, assertJsonStructure, canonicalSyncJson } from '@techspar/core
 import { SyncResumeInterviewCheckpointSchema, SyncSessionMessageSchema, SyncValueSchema } from '@techspar/contracts'
 import type { SessionSourceHooks } from './session-source-repository.ts'
 import type { TaskSourceHooks } from './task-source-authority.ts'
+import { requireRecoveryCapacity } from './recovery-capacity.ts'
 import type {
   InterviewAnswer,
   DrillState,
@@ -12,6 +13,7 @@ import type {
   InterviewQuestion,
   InterviewSession,
   InterviewSessionRepository,
+  JobPreparationResult,
   ResumeInterviewState,
   ResumeInterviewStateRepository,
   SessionStatus,
@@ -19,6 +21,7 @@ import type {
   TaskRecord,
   TaskRepository,
   TaskLease,
+  TaskSubmission,
   TaskStatus,
 } from '@techspar/core'
 
@@ -66,6 +69,11 @@ function asSession(row: SessionRow): InterviewSession {
     updated_at: row.updated_at || '',
   }
 }
+function sessionSnapshot(value: InterviewSession): string {
+  const { profile_extract_failed: _runtime, ...meta } = value.meta
+  return canonicalSyncJson(SyncValueSchema.parse({ mode: value.mode, topic: value.topic, meta, questions: value.questions,
+    transcript: value.transcript, scores: value.scores, weak_points: value.weak_points, overall: value.overall, reference_answers: value.reference_answers, review: value.review, status: value.status }))
+}
 
 export function initializeInterviewSchema(database: Database): void {
   database.exec(`
@@ -102,6 +110,7 @@ export function initializeInterviewSchema(database: Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_resume_state_user ON resume_interview_state(user_id);
     CREATE TABLE IF NOT EXISTS resume_state_candidates(user_id TEXT NOT NULL,session_id TEXT NOT NULL,candidate_id TEXT NOT NULL,content TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(user_id,session_id,candidate_id));
+    CREATE TABLE IF NOT EXISTS job_prep_candidates(user_id TEXT NOT NULL,operation_key TEXT NOT NULL,owner TEXT NOT NULL,candidate_id TEXT NOT NULL,content TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(user_id,operation_key,owner,candidate_id));
   `)
   const columns = new Set(database.query<{ name: string }, []>('PRAGMA table_info(sessions)').all().map((row) => row.name))
   const additions: Array<[string, string]> = [
@@ -156,7 +165,8 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
 
   async renewJobPrep(userId: string, key: string, owner: string): Promise<void> {
     return this.localMutation(userId, () => {
-      this.sqlite.query('UPDATE job_prep_operations SET updated_at = ? WHERE user_id = ? AND operation_key = ? AND owner = ? AND session_id IS NULL').run(Date.now(), userId, key, owner)
+      if (this.sqlite.query('UPDATE job_prep_operations SET updated_at=? WHERE user_id=? AND operation_key=? AND owner=? AND session_id IS NULL AND updated_at>?').run(Date.now(), userId, key, owner, Date.now() - 120_000).changes !== 1)
+        throw new AppError('备面生成的执行租约已失效，迟到结果不会提交', 409, 'job_prep_lease_lost')
 
     }, true)
   }
@@ -168,13 +178,16 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
     }, true)
   }
 
-  async completeJobPrep(input: { userId: string; key: string; owner: string; sessionId: string; meta: Record<string, unknown>; questions: InterviewQuestion[]; existing: boolean }): Promise<boolean> {
+  async completeJobPrep(input: JobPreparationResult & { userId: string; key: string; owner: string }): Promise<boolean> {
     return this.writeMutation(input.userId, input.sessionId, () => {
       return this.sqlite.transaction(() => {
-        const owned = this.sqlite.query('SELECT 1 FROM job_prep_operations WHERE user_id = ? AND operation_key = ? AND owner = ? AND session_id IS NULL').get(input.userId, input.key, input.owner)
+        const owned = this.sqlite.query('SELECT 1 FROM job_prep_operations WHERE user_id=? AND operation_key=? AND owner=? AND session_id IS NULL AND updated_at>?').get(input.userId, input.key, input.owner, Date.now() - 120_000)
         if (!owned) return false
         const status = input.questions.length ? 'ongoing' : 'prepared'
         if (input.existing) {
+          const row = this.sqlite.query<SessionRow, [string, string]>('SELECT * FROM sessions WHERE session_id=? AND user_id=?').get(input.sessionId, input.userId)
+          if (!input.expectedSession || !row || sessionSnapshot(this.present(row)) !== sessionSnapshot(input.expectedSession))
+            throw new AppError('岗位方案在生成期间已变化，迟到题目未提交', 409, 'source_writer_fenced')
           const changed = this.sqlite.query(`UPDATE sessions SET questions = ?, status = ?, updated_at = CURRENT_TIMESTAMP
             WHERE session_id = ? AND user_id = ? AND mode = 'jd_prep' AND status = 'prepared'`)
             .run(JSON.stringify(input.questions), status, input.sessionId, input.userId).changes
@@ -189,6 +202,18 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
       }).immediate()
 
     }, !input.existing)
+  }
+  async preserveJobPrepResult(userId: string, key: string, owner: string, input: unknown, result: JobPreparationResult, reason: string): Promise<string> {
+    const { expectedSession: _expected, ...generated } = result
+    assertJsonStructure({ input, result: generated })
+    const content = canonicalSyncJson(SyncValueSchema.parse(JSON.parse(JSON.stringify({ input, result: generated })))), size = new TextEncoder().encode(content).byteLength
+    const candidateId = createHash('sha256').update(content).digest('hex')
+    this.sqlite.transaction(() => {
+      if (this.sqlite.query('SELECT 1 FROM job_prep_candidates WHERE user_id=? AND operation_key=? AND owner=? AND candidate_id=?').get(userId, key, owner, candidateId)) return
+      requireRecoveryCapacity(this.sqlite, userId, size, this.hooks?.storageByteLimit ?? 2 * 1024 * 1024 * 1024)
+      this.sqlite.query('INSERT INTO job_prep_candidates VALUES (?,?,?,?,?,?,?)').run(userId, key, owner, candidateId, content, reason, new Date().toISOString())
+    }).immediate()
+    return candidateId
   }
 
   async create(input: { sessionId: string; userId: string; mode: InterviewMode; topic?: string; questions?: InterviewQuestion[]; meta?: Record<string, unknown>; status?: 'ongoing' | 'prepared' }): Promise<void> {
@@ -284,34 +309,47 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
   }
 
   async saveAnswers(sessionId: string, userId: string, answers: InterviewAnswer[]): Promise<boolean> {
-    return this.writeMutation(userId, sessionId, () => {
-      const transaction = this.sqlite.transaction(() => {
-        const row = this.sqlite.query<{ questions: string | null }, { $id: string; $userId: string }>('SELECT questions FROM sessions WHERE session_id = $id AND user_id = $userId').get({ $id: sessionId, $userId: userId })
-        if (!row) return false
-        const questions = json<InterviewQuestion[]>(row.questions, [])
-        const answerMap = new Map(answers.map((answer) => [String(answer.question_id), answer.answer]))
-        const now = new Date().toISOString()
-        const transcript = questions.flatMap((question) => {
-          const answer = answerMap.get(String(question.id)) || ''
-          return [{ role: 'assistant', content: question.question, time: now }, ...(answer ? [{ role: 'user', content: answer, time: now }] : [])]
-        })
-        this.sqlite.query('UPDATE sessions SET transcript = $transcript, updated_at = CURRENT_TIMESTAMP WHERE session_id = $id AND user_id = $userId').run({ $transcript: JSON.stringify(transcript), $id: sessionId, $userId: userId })
-        return true
-      })
-      return transaction()
-
+    return this.writeMutation(userId, sessionId, () => this.sqlite.transaction(() => this.replaceAnswers(sessionId, userId, answers)).immediate())
+  }
+  private replaceAnswers(sessionId: string, userId: string, answers: InterviewAnswer[]): boolean {
+    const row = this.sqlite.query<{ questions: string | null }, [string, string]>('SELECT questions FROM sessions WHERE session_id=? AND user_id=?').get(sessionId, userId)
+    if (!row) return false
+    const questions = json<InterviewQuestion[]>(row.questions, [])
+    const answerMap = new Map(answers.map(answer => [String(answer.question_id), answer.answer])), now = new Date().toISOString()
+    const transcript = questions.flatMap(question => {
+      const answer = answerMap.get(String(question.id)) || ''
+      return [{ role: 'assistant', content: question.question, time: now }, ...(answer ? [{ role: 'user', content: answer, time: now }] : [])]
     })
+    this.sqlite.query('UPDATE sessions SET transcript=?,updated_at=CURRENT_TIMESTAMP WHERE session_id=? AND user_id=?').run(JSON.stringify(transcript), sessionId, userId)
+    return true
   }
 
   async updateStatus(sessionId: string, userId: string, status: SessionStatus, options?: { reviewError?: string; clearError?: boolean }): Promise<boolean> {
     return this.writeMutation(userId, sessionId, () => {
-      const reviewError = options?.clearError ? null : options?.reviewError
-      const result = reviewError !== undefined || options?.clearError
-        ? this.sqlite.query('UPDATE sessions SET status = $status, review_error = $error, updated_at = CURRENT_TIMESTAMP WHERE session_id = $id AND user_id = $userId').run({ $status: status, $error: reviewError ?? null, $id: sessionId, $userId: userId })
-        : this.sqlite.query('UPDATE sessions SET status = $status, updated_at = CURRENT_TIMESTAMP WHERE session_id = $id AND user_id = $userId').run({ $status: status, $id: sessionId, $userId: userId })
-      return result.changes > 0
-
+      return this.setStatus(sessionId, userId, status, options)
     }, false, false, status !== 'reviewing' && status !== 'review_failed')
+  }
+  private setStatus(sessionId: string, userId: string, status: SessionStatus, options?: { reviewError?: string; clearError?: boolean }): boolean {
+    const reviewError = options?.clearError ? null : options?.reviewError
+    const result = reviewError !== undefined || options?.clearError
+      ? this.sqlite.query('UPDATE sessions SET status=?,review_error=?,updated_at=CURRENT_TIMESTAMP WHERE session_id=? AND user_id=?').run(status, reviewError ?? null, sessionId, userId)
+      : this.sqlite.query('UPDATE sessions SET status=?,updated_at=CURRENT_TIMESTAMP WHERE session_id=? AND user_id=?').run(status, sessionId, userId)
+    return result.changes > 0
+  }
+  prepareReview(session: InterviewSession, answers?: InterviewAnswer[]): undefined {
+    this.assertAccess()
+    this.sqlite.transaction(() => {
+      this.writeMutation(session.user_id, session.session_id, () => {
+        const row = this.sqlite.query<SessionRow, [string, string]>('SELECT * FROM sessions WHERE session_id=? AND user_id=?').get(session.session_id, session.user_id)
+        if (!row || sessionSnapshot(this.present(row)) !== sessionSnapshot(session)) throw new AppError('会话内容或状态已变化，复盘任务未登记，请重新加载后确认', 409, 'source_writer_fenced')
+        if (answers && !this.replaceAnswers(session.session_id, session.user_id, answers)) throw new AppError('会话已删除，回答未保存', 404, 'session_source_deleted')
+        if (session.status === 'ongoing') this.setStatus(session.session_id, session.user_id, 'ended')
+      }, false, false, session.status === 'ongoing')
+      this.writeMutation(session.user_id, session.session_id, () => {
+        if (!this.setStatus(session.session_id, session.user_id, 'reviewing', { clearError: true })) throw new AppError('会话已删除，复盘任务未登记', 404, 'session_source_deleted')
+      })
+    }).immediate()
+    return undefined
   }
 
   async saveReview(input: { sessionId: string; userId: string; review: string; scores?: Array<Record<string, unknown>>; weakPoints?: unknown[]; overall?: Record<string, unknown> }): Promise<boolean> {
@@ -491,14 +529,12 @@ export class BunResumeInterviewStateRepository implements ResumeInterviewStateRe
     }).immediate()
     try { if (this.hooks) this.hooks.mutate(userId, sessionId, save); else save() }
     catch (error) {
-      if (!(error instanceof AppError) || !error.code || !['source_writer_fenced', 'session_source_deleted', 'session_read_only', 'source_writer_revoked'].includes(error.code)) throw error
+      if (!(error instanceof AppError) || !error.code || !['source_writer_fenced', 'session_source_deleted', 'session_read_only', 'source_writer_revoked', 'quota_exceeded', 'sync_bootstrap_in_progress'].includes(error.code)) throw error
       assertJsonStructure(state)
       const content = canonicalSyncJson(SyncValueSchema.parse(persisted)), size = new TextEncoder().encode(content).byteLength
-      if (size > 50 * 1024 * 1024) throw new AppError('迟到面试结果超过 50 MB，未提交，原输入保留', 413, 'resume_candidate_too_large')
       const candidateId = crypto.randomUUID()
       this.sqlite.transaction(() => {
-        const usage = this.sqlite.query<{ count: number; bytes: number }, [string]>('SELECT count(*) AS count,COALESCE(sum(length(CAST(content AS BLOB))),0) AS bytes FROM resume_state_candidates WHERE user_id=?').get(userId)!
-        if (usage.count >= 128 || usage.bytes + size > 2 * 1024 * 1024 * 1024) throw new AppError('面试恢复材料容量已满，未提交，原输入保留', 413, 'resume_candidate_capacity')
+        requireRecoveryCapacity(this.sqlite, userId, size, this.hooks?.storageByteLimit ?? 2 * 1024 * 1024 * 1024)
         this.sqlite.query('INSERT INTO resume_state_candidates VALUES (?,?,?,?,?,?)').run(userId, sessionId, candidateId, content, error.code!, new Date().toISOString())
       }).immediate()
       throw new AppError(`${error.message}；模型结果已保全为只读恢复材料`, error.status, error.code, { candidate_id: candidateId })
@@ -529,11 +565,19 @@ export class BunTaskRepository implements TaskRepository {
     this.sqlite.exec('CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(status, lease_expires_at)')
     this.sqlite.exec(`CREATE TABLE IF NOT EXISTS task_result_candidates(user_id TEXT NOT NULL,task_id TEXT NOT NULL,attempt INTEGER NOT NULL,owner TEXT NOT NULL,hash TEXT NOT NULL,result TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(user_id,task_id,attempt,owner,hash));`)
   }
-  async upsert(input: { taskId: string; userId: string; type: string; payload: Record<string, unknown> }): Promise<TaskRecord> {
+  async upsert(input: TaskSubmission): Promise<TaskRecord> {
     if (!this.hooks && this.sqlite.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_migrations'").get() && this.sqlite.query("SELECT 1 FROM source_migrations WHERE module='interview_sessions'").get()) throw new AppError('会话源已迁移，旧任务登记 writer 已禁用', 503, 'legacy_task_writer_disabled')
     const now = this.clock().toISOString()
-    const write = () => this.sqlite.query(`INSERT INTO tasks (task_id, user_id, type, status, payload, result, error, attempts, lease_owner, lease_expires_at, updated_at) VALUES ($id, $userId, $type, 'pending', $payload, NULL, NULL, 0, NULL, NULL, CURRENT_TIMESTAMP) ON CONFLICT(task_id, user_id) DO UPDATE SET type = excluded.type, status = 'pending', payload = excluded.payload, result = NULL, error = NULL, lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE tasks.status != 'running' OR tasks.lease_expires_at IS NULL OR tasks.lease_expires_at <= $now`).run({ $id: input.taskId, $userId: input.userId, $type: input.type, $payload: JSON.stringify(input.payload), $now: now }).changes > 0
-    if (this.hooks) this.hooks.register(input, write); else write()
+    const write = () => {
+      const written = this.sqlite.query(`INSERT INTO tasks (task_id, user_id, type, status, payload, result, error, attempts, lease_owner, lease_expires_at, updated_at) VALUES ($id, $userId, $type, 'pending', $payload, NULL, NULL, 0, NULL, NULL, CURRENT_TIMESTAMP) ON CONFLICT(task_id, user_id) DO UPDATE SET type = excluded.type, status = 'pending', payload = excluded.payload, result = NULL, error = NULL, lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE tasks.status != 'running' OR tasks.lease_expires_at IS NULL OR tasks.lease_expires_at <= $now`).run({ $id: input.taskId, $userId: input.userId, $type: input.type, $payload: JSON.stringify(input.payload), $now: now }).changes > 0
+      if (input.prepareSource) {
+        if (!written) throw new AppError('任务仍在运行，新的源提交未应用，请刷新后确认', 409, 'task_already_running')
+        const prepared: unknown = input.prepareSource()
+        if (prepared !== undefined) throw new AppError('任务源提交必须是同步事务操作，登记已回滚', 500, 'invalid_task_source_transaction')
+      }
+      return written
+    }
+    if (this.hooks) this.hooks.register(input, write); else this.sqlite.transaction(write).immediate()
     return (await this.get(input.taskId, input.userId))!
   }
   async get(taskId: string, userId: string): Promise<TaskRecord | undefined> {
@@ -569,8 +613,12 @@ export class BunTaskRepository implements TaskRepository {
   async preserveCandidate(task: TaskRecord, result: Record<string, unknown>, reason: string): Promise<void> {
     assertJsonStructure(result)
     const content = canonicalSyncJson(SyncValueSchema.parse(result))
-    if (new TextEncoder().encode(content).byteLength > 50 * 1024 * 1024) throw new AppError('任务候选结果超过 50 MB 上限', 413, 'task_candidate_too_large')
-    this.sqlite.query('INSERT OR IGNORE INTO task_result_candidates VALUES (?,?,?,?,?,?,?,?)').run(task.user_id, task.task_id, task.attempts, task.lease_owner ?? '', createHash('sha256').update(content).digest('hex'), content, reason.slice(0, 500), this.clock().toISOString())
+    const hash = createHash('sha256').update(content).digest('hex')
+    this.sqlite.transaction(() => {
+      if (this.sqlite.query('SELECT 1 FROM task_result_candidates WHERE user_id=? AND task_id=? AND attempt=? AND owner=? AND hash=?').get(task.user_id, task.task_id, task.attempts, task.lease_owner ?? '', hash)) return
+      requireRecoveryCapacity(this.sqlite, task.user_id, new TextEncoder().encode(content).byteLength, this.hooks?.storageByteLimit ?? 2 * 1024 * 1024 * 1024)
+      this.sqlite.query('INSERT INTO task_result_candidates VALUES (?,?,?,?,?,?,?,?)').run(task.user_id, task.task_id, task.attempts, task.lease_owner ?? '', hash, content, reason.slice(0, 500), this.clock().toISOString())
+    }).immediate()
   }
   close(): void { if (this.ownsDatabase) this.sqlite.close() }
 }

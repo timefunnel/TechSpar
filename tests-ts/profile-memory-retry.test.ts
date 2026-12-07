@@ -203,7 +203,7 @@ describe('retryable profile memory projection', () => {
       await sessions.saveReview({ sessionId: saved.session_id, userId: saved.user_id, review: saved.review!, scores: saved.scores, overall: saved.overall })
       const queued: TaskRecord[] = []
       const tasks: InterviewDependencies['tasks'] = {
-        async enqueue(input) { const task: TaskRecord = { task_id: input.taskId, user_id: input.userId, type: input.type, payload: input.payload, status: 'pending', result: null, error: null, attempts: 0, created_at: '', updated_at: '' }; queued.push(task); return task },
+        async enqueue(input) { input.prepareSource?.(); const task: TaskRecord = { task_id: input.taskId, user_id: input.userId, type: input.type, payload: input.payload, status: 'pending', result: null, error: null, attempts: 0, created_at: '', updated_at: '' }; queued.push(task); return task },
         async get() { return undefined },
       }
       let reviewCalls = 0

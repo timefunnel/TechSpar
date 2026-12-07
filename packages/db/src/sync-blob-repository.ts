@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobChunkSchema, SyncBlobReferenceSchema,
   type SyncBlobChunk, type SyncBlobReference, type SyncBlobStatus } from '@techspar/contracts'
 import { AppError, canonicalSyncJson, type ReplicaBlobSink, type SyncBlobServerUseCases, type SyncPrincipal } from '@techspar/core'
+import { recoveryMaterialUsage } from './recovery-capacity.ts'
 
 type BlobRow = { handle: string; hash: string; size: number; media_type: string; complete: number; received_bytes: number }
 type Options = { accountByteLimit: number; serverEpoch(): string; authorizeSource(accountId: string): boolean; authorizeDevice(principal: SyncPrincipal): boolean }
@@ -12,6 +13,7 @@ const statusOf = (row: BlobRow): SyncBlobStatus => ({ reference: referenceOf(row
 
 /** Immutable, account-owned bytes live in bounded SQLite chunks, sharing the source backup and transaction boundary. */
 export class BunSyncBlobRepository implements SyncBlobServerUseCases {
+  get storageByteLimit(): number { return this.options.accountByteLimit }
   constructor(readonly database: Database, private readonly options: Options) {
     if (!Number.isSafeInteger(options.accountByteLimit) || options.accountByteLimit < 50 * 1024 * 1024) throw new Error('Sync blob account limit must support the existing 50 MiB PDF boundary')
     database.exec(`CREATE TABLE IF NOT EXISTS sync_blobs (
@@ -45,7 +47,7 @@ export class BunSyncBlobRepository implements SyncBlobServerUseCases {
       return statusOf(existing)
     }
     const usage = this.database.query<{ bytes: number; count: number }, [string]>('SELECT COALESCE(SUM(size),0) AS bytes,COUNT(*) AS count FROM sync_blobs WHERE account_id=?').get(accountId)!
-    if (usage.bytes + reference.size > this.options.accountByteLimit || usage.count >= 20000) fail('账户附件容量或数量已达上限，本地资料保留', 'quota_exceeded', 413)
+    if (usage.bytes + recoveryMaterialUsage(this.database, accountId).bytes + reference.size > this.options.accountByteLimit || usage.count >= 20000) fail('账户附件与恢复材料总容量或附件数量已达上限，本地资料保留', 'quota_exceeded', 413)
     this.database.query('INSERT INTO sync_blobs(account_id,handle,hash,size,media_type) VALUES (?,?,?,?,?)').run(accountId, reference.handle, reference.hash, reference.size, reference.media_type)
     return { reference, complete: false, received_bytes: 0 }
   }

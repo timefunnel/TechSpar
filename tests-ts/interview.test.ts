@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Database } from 'bun:sqlite'
 import {
   InterviewService,
   PersistentTaskQueue,
@@ -56,6 +57,7 @@ const profile: CandidateProfilePort = {
 function taskDispatcher(dispatched: TaskRecord[] = []): PersistentTaskDispatcher {
   return {
     async enqueue(input) {
+      input.prepareSource?.()
       const task = { task_id: input.taskId, user_id: input.userId, type: input.type, status: 'pending' as const, payload: input.payload, result: null, error: null, attempts: 0, created_at: '', updated_at: '' }
       dispatched.push(task)
       return task
@@ -237,7 +239,7 @@ describe('interview application service', () => {
     const ai = new FakeAi(['欢迎，请做自我介绍。'])
     const dispatched: TaskRecord[] = []
     const tasks: PersistentTaskDispatcher = {
-      async enqueue(input) { const task = { task_id: input.taskId, user_id: input.userId, type: input.type, status: 'pending' as const, payload: input.payload, result: null, error: null, attempts: 0, created_at: '', updated_at: '' }; dispatched.push(task); return task },
+      async enqueue(input) { input.prepareSource?.(); const task = { task_id: input.taskId, user_id: input.userId, type: input.type, status: 'pending' as const, payload: input.payload, result: null, error: null, attempts: 0, created_at: '', updated_at: '' }; dispatched.push(task); return task },
       async get() { return undefined },
     }
     const knowledgeStore: KnowledgeStore = {
@@ -489,9 +491,42 @@ describe('job preparation saved lifecycle', () => {
     await started
     await service.delete(context, plan.session_id)
     release(questions)
-    await expect(pending).rejects.toThrow('变更或删除')
+    await expect(pending).rejects.toThrow('只读恢复材料')
     expect(await service.history(context, {})).toEqual({ items: [], total: 0 })
     h.sessions.close(); h.states.close()
+  })
+
+  for (const change of ['lease stolen', 'lease expired', 'plan changed'] as const) test(`preserves generated questions without committing after ${change}`, async () => {
+    const h = await setup([preview]), plan = await h.service.previewJob(context, input)
+    let release!: (value: string) => void, entered!: () => void, signal: AbortSignal | undefined
+    const waiting = new Promise<void>(done => { entered = done })
+    const ai = { async complete(ctx: RequestContext) { signal = ctx.signal; entered(); return new Promise<string>(done => { release = done }) }, async *stream() {} }
+    const service = new InterviewService({ ...h.deps, ai, jobPrepHeartbeatMs: change === 'lease stolen' ? 5 : 30_000 })
+    const pending = service.startJob(context, { ...input, session_id: plan.session_id })
+    await waiting
+    const db = new Database(h.path)
+    try {
+      if (change === 'lease stolen') {
+        db.query('UPDATE job_prep_operations SET owner=? WHERE session_id IS NULL').run('new-owner')
+        const until = Date.now() + 1000
+        while (!signal!.aborted) { if (Date.now() > until) throw new Error('job heartbeat did not cancel the provider'); await new Promise(done => setTimeout(done, 5)) }
+      } else if (change === 'lease expired') db.query('UPDATE job_prep_operations SET updated_at=? WHERE session_id IS NULL').run(Date.now() - 120_001)
+      else await h.sessions.updateMeta(plan.session_id, 'user-a', { jd_text: '另一次操作已修改的合成岗位说明。'.repeat(8) })
+      const before = await h.sessions.get(plan.session_id, 'user-a')
+      // This provider deliberately ignores AbortSignal to exercise late-result fencing.
+      release(questions)
+      await expect(pending).rejects.toThrow('只读恢复材料')
+      expect(await h.sessions.get(plan.session_id, 'user-a')).toEqual(before)
+      expect(before).toMatchObject({ status: 'prepared', questions: [] })
+      const candidates = db.query<{ content: string; reason: string }, []>('SELECT content,reason FROM job_prep_candidates').all()
+      expect(candidates).toHaveLength(1)
+      expect(JSON.parse(candidates[0]!.content).result.questions).toHaveLength(4)
+      expect(candidates[0]!.content).not.toContain('expectedSession')
+      if (change === 'lease stolen') {
+        expect(candidates[0]!.reason).toBe('job_prep_lease_lost')
+        expect(db.query<{ owner: string }, []>('SELECT owner FROM job_prep_operations WHERE session_id IS NULL').get()!.owner).toBe('new-owner')
+      }
+    } finally { release(questions); db.close(); h.sessions.close(); h.states.close() }
   })
 
   for (const operation of ['preview', 'start'] as const) test(`reports deletion after ${operation} commits as 404, not a TypeError`, async () => {

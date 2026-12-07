@@ -33,11 +33,11 @@ export class MemoryProfileRepository implements CandidateProfileRepository {
 export async function realServiceHarness(replies: string[] = []) {
   const directory = await mkdtemp(join(tmpdir(), 'techspar-response-contract-'))
   const path = join(directory, 'contracts.db')
-  const sessions = new BunInterviewSessionRepository(path)
-  const states = new BunResumeInterviewStateRepository(path)
-  const tasks = new BunTaskRepository(path)
-  sessions.initialize(); states.initialize(); tasks.initialize()
   const sqlite = new Database(path)
+  const sessions = new BunInterviewSessionRepository(sqlite)
+  const states = new BunResumeInterviewStateRepository(sqlite)
+  const tasks = new BunTaskRepository(sqlite)
+  sessions.initialize(); states.initialize(); tasks.initialize()
   const repository = new MemoryProfileRepository()
   const remaining = [...replies]
   const ai: TextGenerationUseCases = {
