@@ -88,8 +88,9 @@ test('malformed JSON, unknown metadata, orphan state and changed SQL backup bloc
   await expect(f.activate()).rejects.toThrow('父会话'); await f.legacyStates.delete('missing-parent', f.accountId)
   const seed = f.sync.seed.bind(f.sync); f.sync.seed = () => { throw new Error('interrupt') }
   await expect(f.activate()).rejects.toThrow('interrupt')
+  const originalUpdatedAt=f.database.query<{updated_at:string},[string]>('SELECT updated_at FROM sessions WHERE session_id=?').get(id)!.updated_at
   await f.legacy.updateMeta(id, f.accountId, { target_role: 'changed' }); await expect(f.activate()).rejects.toThrow('旧资料发生变化')
-  f.database.query('UPDATE sessions SET meta=? WHERE session_id=?').run('{}', id)
+  f.database.query('UPDATE sessions SET meta=?,updated_at=? WHERE session_id=?').run('{}',originalUpdatedAt,id)
   const backup = f.database.query<{ backup_path: string }, []>('SELECT backup_path FROM source_migration_runs').get()!.backup_path
   const altered = new Database(join(backup, 'database.sqlite'))
   altered.query('UPDATE sessions SET topic=? WHERE session_id=?').run('altered', id); altered.close()

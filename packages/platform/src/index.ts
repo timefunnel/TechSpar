@@ -184,3 +184,5 @@ export * from './training-source-migration.ts'
 export * from './sync-sidecar-transport.ts'
 export * from './resume-source-migration.ts'
 export * from './knowledge-source-migration.ts'
+
+export * from './personal-source-migration.ts'

@@ -7551,6 +7551,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/personal-agent/documents/{document_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    expected_hash?: string;
+                };
+                header?: never;
+                path: {
+                    document_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Original document */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/octet-stream": string;
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/personal-agent/documents/{document_id}": {
         parameters: {
             query?: never;
@@ -7739,6 +7787,12 @@ export interface paths {
                     "application/json": {
                         conversation_id?: string | null;
                         message: string;
+                        /** Format: uuid */
+                        request_id?: string;
+                        /** Format: uuid */
+                        parent_message_id?: string | null;
+                        /** Format: uuid */
+                        retry_message_id?: string | null;
                     };
                 };
             };
@@ -7753,6 +7807,10 @@ export interface paths {
                             conversation_id: string;
                             title: string;
                             message: {
+                                /** Format: uuid */
+                                message_id?: string;
+                                /** Format: uuid */
+                                parent_message_id?: string | null;
                                 /** @enum {string} */
                                 role: "user" | "assistant";
                                 content: string;
@@ -7760,8 +7818,11 @@ export interface paths {
                                 sources?: {
                                     document_id: string;
                                     filename: string;
+                                    document_hash?: string;
+                                    excerpt?: string;
                                 }[];
                             };
+                            cached?: boolean;
                         };
                     };
                 };

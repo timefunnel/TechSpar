@@ -14,6 +14,14 @@ export function registerPersonalAgentRoutes(app: OpenAPIHono, deps: { personalAg
   app.openapi(createRoute({ method: 'post', path: '/api/personal-agent/documents', request: { body: { content: { 'multipart/form-data': { schema: PersonalDocumentUploadSchema } } } }, responses: { 200: { content: { 'application/json': { schema: PersonalAgentObjectSchema } }, description: 'Upload document' } } }),
     async (c) => { const file = c.req.valid('form').file; return c.json(await deps.personalAgent.upload(await authenticatedContext(c, deps.tokens), file.name || 'document', new Uint8Array(await file.arrayBuffer()))) })
 
+  app.openapi(createRoute({ method: 'get', path: '/api/personal-agent/documents/{document_id}/file',
+    request: { params: DocumentPath, query: z.object({ expected_hash: z.string().regex(/^[0-9a-f]{64}$/).optional() }) },
+    responses: { 200: { content: { 'application/octet-stream': { schema: z.string().openapi({ format: 'binary' }) } }, description: 'Original document' } },
+  }),async c=>{
+    const file=await deps.personalAgent.documentFile(await authenticatedContext(c,deps.tokens),c.req.valid('param').document_id,c.req.valid('query').expected_hash)
+    return new Response(new Uint8Array(file.bytes),{headers:{'content-type':'application/octet-stream','content-disposition':`attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,'x-content-type-options':'nosniff','cache-control':'no-store'}})
+  })
+
   app.openapi(createRoute({ method: 'delete', path: '/api/personal-agent/documents/{document_id}', request: { params: DocumentPath }, responses: { 200: { content: { 'application/json': { schema: OkSchema } }, description: 'Delete document' } } }),
     async (c) => c.json(await deps.personalAgent.deleteDocument(await authenticatedContext(c, deps.tokens), c.req.valid('param').document_id)))
 
@@ -27,5 +35,5 @@ export function registerPersonalAgentRoutes(app: OpenAPIHono, deps: { personalAg
     async (c) => c.json(await deps.personalAgent.deleteConversation(await authenticatedContext(c, deps.tokens), c.req.valid('param').conversation_id)))
 
   app.openapi(createRoute({ method: 'post', path: '/api/personal-agent/chat', request: { body: { content: { 'application/json': { schema: PersonalAgentChatSchema } } } }, responses: { 200: { content: { 'application/json': { schema: PersonalAgentChatResponseSchema } }, description: 'Personal agent chat' } } }),
-    async (c) => { const body = c.req.valid('json'); return c.json(await deps.personalAgent.chat(await authenticatedContext(c, deps.tokens), body.message, body.conversation_id ?? undefined)) })
+    async (c) => { const body = c.req.valid('json'); return c.json(await deps.personalAgent.chat(await authenticatedContext(c, deps.tokens), body.message, body.conversation_id ?? undefined,{requestId:body.request_id,parentMessageId:body.parent_message_id,retryMessageId:body.retry_message_id})) })
 }

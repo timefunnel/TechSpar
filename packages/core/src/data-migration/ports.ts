@@ -1,3 +1,4 @@
+import type { PersonalArchiveSnapshot, PersonalArchiveStore } from '../personal-agent/ports.ts'
 import type { UserRepository } from '../account/ports.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { CandidateProfileRepository } from '../profile/ports.ts'
@@ -36,6 +37,7 @@ export interface MigrationDatabase {
   trainingSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, TrainingSettings>>
   resumeSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, ResumeArchiveSnapshot>>
   knowledgeSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, KnowledgeArchiveSnapshot>>
+  personalSnapshot?(bytes:Uint8Array,expectedOwner?:string,files?:ReadonlyMap<string,Uint8Array>):Promise<Map<string,PersonalArchiveSnapshot>>
   sessionSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, SessionArchiveSnapshot>>
 }
 
@@ -62,4 +64,5 @@ export type DataMigrationDependencies = {
   resumes?: ResumeArchiveStore
   knowledge?: KnowledgeArchiveStore
   sessions?: SessionArchiveStore
+  personal?: PersonalArchiveStore
 }

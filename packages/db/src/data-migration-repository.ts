@@ -3,8 +3,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, MAX_EDITOR_STATE_BYTES, MAX_KNOWLEDGE_UPLOAD_BYTES, MAX_RESUME_BYTES, decodeSessionSource, encodeSessionSource, decodeSyncResume, type KnowledgeArchiveSnapshot, type MigrationDatabase, type ResumeArchiveSnapshot, type SessionArchiveSnapshot, type TrainingSettings } from '@techspar/core'
+import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, MAX_EDITOR_STATE_BYTES, MAX_KNOWLEDGE_UPLOAD_BYTES, MAX_RESUME_BYTES, decodeSessionSource, encodeSessionSource, decodeSyncResume, type KnowledgeArchiveSnapshot, type MigrationDatabase, type PersonalArchiveSnapshot, type ResumeArchiveSnapshot, type SessionArchiveSnapshot, type TrainingSettings } from '@techspar/core'
 import { ResumeEditorStateSchema, SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncHighFrequencyPayloadSchema, SyncKnowledgeDocumentIdSchema, SyncKnowledgeDocumentPayloadSchema, SyncKnowledgeTopicPayloadSchema, SyncResumePdfPayloadSchema, SyncSessionCheckpointSchema, SyncSessionPayloadSchema, TrainingSettingsSchema, type SyncBlobReference, type SyncContent, type SyncSessionPayload } from '@techspar/contracts'
+import { personalArchiveSnapshot, personalTables } from './personal-archive.ts'
+import { initializePersonalBusinessSchema } from './personal-agent-repository.ts'
+import { readCommittedPersonalSource } from './personal-source-repository.ts'
 import { captureStoredSession, legacySessionMessages, readCommittedSessionSource, type StoredSessionRow } from './session-source-repository.ts'
 
 const TABLES = {
@@ -61,6 +64,27 @@ function copySessionSource(source: Database, target: Database, owner: string): v
     }
   }
   if (source.query('SELECT 1 FROM resume_interview_state r LEFT JOIN sessions s ON s.session_id=r.session_id AND s.user_id=r.user_id WHERE r.user_id=? AND s.session_id IS NULL LIMIT 1').get(owner)) throw new AppError('会话恢复状态缺少父记录，导出停止', 409, 'source_archive_incomplete')
+}
+function copyPersonalAgent(source:Database,target:Database,owner:string):void{
+  if(!exists(source,'personal_source_state'))return
+  if(!exists(source,'source_migrations')||!source.query("SELECT 1 FROM source_migrations WHERE module='personal_agent' AND schema_version=1").get())throw new AppError('个人资料源尚未激活，导出停止',409,'source_archive_incomplete')
+  initializePersonalBusinessSchema(target)
+  target.exec('CREATE TABLE personal_archive_sources(user_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(user_id,entity_type,entity_id));CREATE TABLE personal_archive_state(user_id TEXT PRIMARY KEY,schema_version INTEGER NOT NULL)')
+  target.query('INSERT INTO personal_archive_state VALUES (?,1)').run(owner)
+  for(const table of ['sync_blobs','sync_blob_chunks'] as const)if(!exists(target,table))target.exec(RESUME_TABLES[table])
+  for(const [type,definition] of Object.entries(personalTables) as Array<[keyof typeof personalTables,typeof personalTables[keyof typeof personalTables]]>){
+    if(columns(source,definition.table).length!==definition.fields.length||!definition.fields.every(field=>columns(source,definition.table).includes(field)))throw new AppError('个人资料字段无法安全导出，请升级',409,'archive_upgrade_required')
+    for(const row of archiveRows<Record<string,unknown>>(source,`SELECT * FROM ${definition.table} WHERE user_id=? ORDER BY ${definition.key}`,owner)){
+      const content=readCommittedPersonalSource(source,type,owner,String(row[definition.key]),ref=>snapshotBlob(source,owner,ref,{label:'个人原件',code:'invalid_archive_personal'}))!
+      if(type==='personal_document'){row.status='needs_reindex';row.chunk_count=0;row.error=null}
+      target.query(`INSERT INTO ${definition.table}(${definition.fields.join(',')}) VALUES (${definition.fields.map(()=>'?').join(',')})`).run(...definition.fields.map(field=>row[field] as never))
+      target.query('INSERT INTO personal_archive_sources VALUES (?,?,?,?)').run(owner,type,String(row[definition.key]),canonicalSyncJson(content))
+      for(const reference of content.blobs){
+        if(target.query('SELECT 1 FROM sync_blobs WHERE account_id=? AND handle=?').get(owner,reference.handle))continue
+        for(const table of ['sync_blobs','sync_blob_chunks'] as const){const fields=RESUME_COLUMNS[table];if(columns(source,table).length!==fields.length||!fields.every(field=>columns(source,table).includes(field)))throw new AppError('个人原件附件结构无法导出，请升级',409,'archive_upgrade_required');for(const blob of archiveRows<Record<string,unknown>>(source,`SELECT * FROM ${table} WHERE account_id=? AND handle=?`,owner,reference.handle))target.query(`INSERT INTO ${table}(${fields.join(',')}) VALUES (${fields.map(()=>'?').join(',')})`).run(...fields.map(field=>blob[field] as never))}
+      }
+    }
+  }
 }
 function copyPersonalKnowledge(source: Database, target: Database, owner: string): void {
   if (!exists(source, 'knowledge_topics')) return
@@ -156,6 +180,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
       source.transaction(() => {
         for (const [table, spec] of Object.entries(EXPORT_TABLES)) {
           if (table === 'sessions' && exists(source, 'session_source_state')) continue
+          if ((table === 'personal_documents' || table === 'personal_conversations') && exists(source,'personal_source_state')) continue
           target.exec(spec.ddl)
           if (!exists(source, table)) continue
           const common = columns(source, table).filter((column) => columns(target, table).includes(column))
@@ -167,6 +192,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
         copyPersonalResumes(source, target, userId)
         copyPersonalKnowledge(source, target, userId)
         copySessionSource(source, target, userId)
+        copyPersonalAgent(source,target,userId)
       }).deferred()
       target.exec('VACUUM')
       target.close(); source.close()
@@ -376,6 +402,11 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     } finally { db?.close(); await rm(directory, { recursive: true }) }
   }
 
+  async personalSnapshot(bytes:Uint8Array,expectedOwner?:string,files?:ReadonlyMap<string,Uint8Array>):Promise<Map<string,PersonalArchiveSnapshot>>{
+    const directory=await mkdtemp(join(tmpdir(),'techspar-personal-snapshot-')),path=join(directory,'snapshot.sqlite')
+    let db:Database|undefined
+    try{await Bun.write(path,bytes);db=new Database(path,{readonly:true});return personalArchiveSnapshot(db,(owner,ref)=>snapshotBlob(db!,owner,ref,{label:'个人原件',code:'invalid_archive_personal'}),expectedOwner,files)}finally{db?.close();await rm(directory,{recursive:true,force:true})}
+  }
   async importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite', sourceModules: readonly string[] = []) {
     const directory = await mkdtemp(join(tmpdir(), 'techspar-import-db-')); const sourcePath = join(directory, 'interviews.db'); await Bun.write(sourcePath, bytes)
     const source = new Database(sourcePath, { readonly: true }); const target = new Database(this.path, { create: true }); target.exec('PRAGMA journal_mode = WAL'); target.exec('PRAGMA busy_timeout = 5000')
@@ -384,6 +415,8 @@ export class BunDataMigrationRepository implements MigrationDatabase {
       target.transaction(() => {
         for (const [table, spec] of Object.entries(TABLES)) {
           if (table === 'sessions' && sourceModules.includes('interview_sessions')) continue
+          if((table==='personal_documents'||table==='personal_conversations')&&sourceModules.includes('personal_agent'))continue
+          if((table==='personal_documents'||table==='personal_conversations')&&exists(target,'source_migrations')&&target.query("SELECT 1 FROM source_migrations WHERE module='personal_agent'").get())throw new AppError('个人资料源已激活，归档必须通过源事务导入',409,'source_archive_unavailable')
           if (table === 'sessions' && exists(target, 'source_migrations') && target.query("SELECT 1 FROM source_migrations WHERE module='interview_sessions'").get()) throw new AppError('会话源已激活，归档必须通过源事务导入', 409, 'source_archive_unavailable')
           target.exec(spec.ddl)
           if (!exists(source, table)) continue
@@ -448,7 +481,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     try {
       if (exists(database, 'memory_vectors')) database.query('DELETE FROM memory_vectors WHERE user_id = $userId').run({ $userId: userId })
       if (exists(database, 'question_embeddings')) database.query('DELETE FROM question_embeddings WHERE user_id = $userId').run({ $userId: userId })
-      if (exists(database, 'personal_documents')) database.query("UPDATE personal_documents SET status = 'needs_reindex', chunk_count = 0, error = NULL, updated_at = CURRENT_TIMESTAMP WHERE user_id = $userId").run({ $userId: userId })
+      if (exists(database, 'personal_documents') && !(exists(database,'source_migrations') && database.query("SELECT 1 FROM source_migrations WHERE module='personal_agent'").get())) database.query("UPDATE personal_documents SET status = 'needs_reindex', chunk_count = 0, error = NULL, updated_at = CURRENT_TIMESTAMP WHERE user_id = $userId").run({ $userId: userId })
     } finally { database.close() }
   }
 }

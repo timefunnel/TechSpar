@@ -1,9 +1,6 @@
-export const PERSONAL_DOCUMENT_EXTENSIONS = new Set([
-  '.pdf', '.docx', '.pptx', '.xlsx', '.txt', '.md', '.markdown', '.csv', '.tsv', '.json',
-  '.yaml', '.yml', '.xml', '.html', '.htm', '.rtf', '.log', '.py', '.js', '.jsx', '.ts', '.tsx',
-  '.java', '.go', '.rs', '.sql', '.css', '.sh',
-])
-export const MAX_PERSONAL_DOCUMENT_BYTES = 20 * 1024 * 1024
+import { PERSONAL_DOCUMENT_EXTENSION_VALUES } from '@techspar/contracts'
+export { MAX_PERSONAL_DOCUMENT_BYTES } from '@techspar/contracts'
+export const PERSONAL_DOCUMENT_EXTENSIONS = new Set<string>(PERSONAL_DOCUMENT_EXTENSION_VALUES)
 
 export type PersonalDocument = {
   document_id: string
@@ -17,19 +14,25 @@ export type PersonalDocument = {
   error?: string | null
   created_at: string
   updated_at: string
+  source_hash?: string
+  index_signature?: string | null
+  index_generation?: number
 }
 
 export type AgentMessage = {
+  message_id?: string
+  parent_message_id?: string | null
   role: 'user' | 'assistant'
   content: string
   created_at: string
-  sources?: Array<{ document_id: string; filename: string }>
+  sources?: Array<{ document_id: string; filename: string; document_hash?: string; excerpt?: string }>
 }
 
 export type PersonalAgentChatResult = {
   conversation_id: string
   title: string
   message: AgentMessage
+  cached?: boolean
 }
 
 export type PersonalConversation = {
@@ -39,6 +42,8 @@ export type PersonalConversation = {
   messages: AgentMessage[]
   created_at: string
   updated_at: string
+  pending_input?: {message_id:string;status:'running'|'failed'|'unknown'}
+  source_revision?: string
 }
 
-export type PersonalDocumentHit = { document_id: string; source: string; content: string; score: number }
+export type PersonalDocumentHit = { document_id: string; source: string; content: string; score: number; document_hash?: string }

@@ -25949,6 +25949,57 @@
         ]
       }
     },
+    "/api/personal-agent/documents/{document_id}/file": {
+      "get": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "name": "document_id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "required": false,
+            "name": "expected_hash",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original document",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": []
+          }
+        ]
+      }
+    },
     "/api/personal-agent/documents/{document_id}": {
       "delete": {
         "parameters": [
@@ -26137,6 +26188,20 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 12000
+                  },
+                  "request_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "parent_message_id": {
+                    "type": "string",
+                    "nullable": true,
+                    "format": "uuid"
+                  },
+                  "retry_message_id": {
+                    "type": "string",
+                    "nullable": true,
+                    "format": "uuid"
                   }
                 },
                 "required": [
@@ -26164,6 +26229,15 @@
                     "message": {
                       "type": "object",
                       "properties": {
+                        "message_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "parent_message_id": {
+                          "type": "string",
+                          "nullable": true,
+                          "format": "uuid"
+                        },
                         "role": {
                           "type": "string",
                           "enum": [
@@ -26187,6 +26261,13 @@
                               },
                               "filename": {
                                 "type": "string"
+                              },
+                              "document_hash": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                              },
+                              "excerpt": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -26201,6 +26282,9 @@
                         "content",
                         "created_at"
                       ]
+                    },
+                    "cached": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

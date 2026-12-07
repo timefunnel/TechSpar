@@ -4,8 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
-import { BunInterviewSessionRepository, BunTaskRepository, BunUserRepository } from '@techspar/db'
-import { BcryptPasswordHasher } from '@techspar/platform'
+import { BunInterviewSessionRepository, BunPersonalAgentRepository, legacyPersonalId, BunTaskRepository, BunUserRepository } from '@techspar/db'
+import { BcryptPasswordHasher, FilePersonalDocumentStore } from '@techspar/platform'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
@@ -16,6 +16,7 @@ async function launch(directory: string, provider: string) {
     TECHSPAR_DESKTOP_MODE: '1', TECHSPAR_AUTH_MODE: 'bearer', TECHSPAR_SOURCE_MIGRATION: '1', HOST: '127.0.0.1', PORT: '0',
     TECHSPAR_PRIVATE_SYNC_CAPABILITY: randomBytes(32).toString('base64url'),
     JWT_SECRET: 'synthetic-entry-secret', DEFAULT_EMAIL: 'entry@example.test', DEFAULT_PASSWORD: 'synthetic-entry-password',
+    PLATFORM_EMBEDDING_API_BASE: provider, PLATFORM_EMBEDDING_API_KEY:'synthetic-embedding-key',PLATFORM_EMBEDDING_MODEL:'synthetic-embedding-model',
     PLATFORM_LLM_API_BASE: provider, PLATFORM_LLM_API_KEY: 'synthetic-provider-key', PLATFORM_LLM_MODEL: 'synthetic-entry-model',
   } })
   const errors = new Response(child.stderr).text()
@@ -59,11 +60,19 @@ test('the real desktop API entry migrates old SQL, persists new checkpoints and 
   const legacy = new BunInterviewSessionRepository(db); legacy.initialize()
   await legacy.createResumeCheckpoint({ sessionId: 'old-session', userId: 'entry-user', meta: { target_role: '合成岗位' }, state: { messages: [{ role: 'assistant', content: '旧开场' }], phase: 'self_intro', target_role: '合成岗位', job_description: '', resume_context: '', questions_asked: [], phase_question_count: 0, is_finished: false, last_eval: {}, eval_history: [] }, opening: '旧开场' })
   const tasks = new BunTaskRepository(db); tasks.initialize(); await tasks.upsert({ taskId: 'old-session', userId: 'entry-user', type: 'resume_review', payload: {} })
+  const personal=new BunPersonalAgentRepository(db);personal.initialize();const original=new TextEncoder().encode('合成个人文档原件')
+  await new FilePersonalDocumentStore(join(directory,'data')).save('entry-user','legacy-notes.md',original)
+  await personal.createDocument({documentId:'legacy-document',userId:'entry-user',filename:'notes.md',storedName:'legacy-notes.md',extension:'.md',sizeBytes:original.length})
+  await personal.createConversation({conversationId:'legacy-conversation',userId:'entry-user',title:'个人历史'})
+  await personal.saveConversation('legacy-conversation','entry-user',[{role:'user',content:'旧个人消息',created_at:''}])
   db.close()
+  let paidCalls=0
   let release!: () => void, entered!: () => void
   const waiting = new Promise<void>(done => { entered = done }), gate = new Promise<void>(done => { release = done })
   const provider = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    if(new URL(request.url).pathname.endsWith('/embeddings'))return Response.json({object:'list',model:'synthetic-embedding-model',data:[{object:'embedding',index:0,embedding:Buffer.from(new Float32Array([1,0]).buffer).toString('base64')}]})
     const body = await request.json() as { messages: Array<{ content: string }> }
+    if(body.messages.some(message=>message.content.includes('个人成长 Agent')))paidCalls++
     if (body.messages.some(message => message.content === '等待期间删除')) { entered(); await gate }
     return Response.json({ id: 'synthetic-completion', object: 'chat.completion', created: 0, model: 'synthetic-entry-model', choices: [{ index: 0, message: { role: 'assistant', content: '合成模型成果' }, finish_reason: 'stop' }] })
   } }); cleanup.push(async () => { release(); await provider.stop(true) })
@@ -82,9 +91,23 @@ test('the real desktop API entry migrates old SQL, persists new checkpoints and 
   const review = await second.request(`/api/interview/end/${id}`, 'POST'); expect(review.status).toBe(200)
   const snapshot = new Database(path, { readonly: true })
   try {
-    expect(snapshot.query('SELECT 1 FROM source_migrations').all()).toHaveLength(4)
+    expect(snapshot.query('SELECT 1 FROM source_migrations').all()).toHaveLength(5)
     expect(snapshot.query('SELECT 1 FROM task_source_authorizations WHERE task_id=?').all(id)).toHaveLength(1)
   } finally { snapshot.close() }
+  const documentId=legacyPersonalId('document','legacy-document'),conversationId=legacyPersonalId('conversation','legacy-conversation')
+  const documents=await (await second.request('/api/personal-agent/documents')).json(),document=documents.items.find((item:{document_id:string})=>item.document_id===documentId)
+  expect(document).toMatchObject({status:'needs_reindex',filename:'notes.md'})
+  const file=await second.request(`/api/personal-agent/documents/${documentId}/file?expected_hash=${document.source_hash}`)
+  expect(file.status).toBe(200);expect(new Uint8Array(await file.arrayBuffer())).toEqual(original)
+  const conversation=await (await second.request(`/api/personal-agent/conversations/${conversationId}`)).json()
+  expect(conversation.messages[0].message_id).toBeString()
+  const callsBefore=paidCalls
+  expect((await second.request('/api/personal-agent/chat','POST',{message:'缺少身份',conversation_id:conversationId})).status).toBe(409);expect(paidCalls).toBe(callsBefore)
+  const request={message:'真实入口个人输入',conversation_id:conversationId,request_id:crypto.randomUUID(),parent_message_id:conversation.messages.at(-1).message_id}
+  const response=await second.request('/api/personal-agent/chat','POST',request);if(response.status!==200)throw new Error(`Personal chat failed: ${await response.text()}`)
+  const reply=await response.json();expect(reply.message).toMatchObject({content:'合成模型成果',parent_message_id:expect.any(String)})
+  expect(await (await second.request('/api/personal-agent/chat','POST',request)).json()).toMatchObject({...reply,cached:true})
+  expect(paidCalls).toBe(callsBefore+1)
   const lateStart = await second.request('/api/interview/start', 'POST', { mode: 'resume', target_role: '合成岗位' }); expect(lateStart.status).toBe(200)
   const lateId = (await lateStart.json()).session_id as string
   const late = second.request('/api/interview/chat', 'POST', { session_id: lateId, message: '等待期间删除' })

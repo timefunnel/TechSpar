@@ -90,3 +90,6 @@ export * from './resume-source-repository.ts'
 export * from './knowledge-source-repository.ts'
 export * from './session-source-repository.ts'
 export * from './task-source-authority.ts'
+
+export * from './personal-source-repository.ts'
+export * from './personal-source-model.ts'

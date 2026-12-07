@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleHelp,
   Database,
+  Download,
   FileText,
   Loader2,
   MessageSquare,
@@ -27,6 +28,8 @@ import { cn } from "@/lib/utils";
 import {
   deleteConversation,
   deleteDocument,
+  downloadDocument,
+  PersonalAgentRequestError,
   getConversation,
   getConversations,
   getDocuments,
@@ -36,6 +39,9 @@ import {
   type ConversationSummary,
   type DocumentItem,
 } from "@/api/personalAgent";
+
+import { readSession } from '@/lib/authSession';
+import { clearPendingPersonalChat, readPendingPersonalChat, savePendingPersonalChat, type PendingPersonalChat } from '@/lib/pendingPersonalChat';
 
 const PAGE_CLASS = "flex-1 w-full max-w-[1800px] mx-auto px-4 py-5 md:px-7 md:py-6 xl:px-8";
 const ACCEPTED_DOCUMENTS = ".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.xml,.html,.htm,.rtf,.log,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.sql,.css,.sh";
@@ -64,6 +70,7 @@ interface DocumentLibraryProps {
   onChooseFile: () => void;
   onFile: (file?: File) => void;
   onRemove: (documentId: string) => void;
+  onDownload: (document:DocumentItem)=>void;
   headerAction?: ReactNode;
 }
 
@@ -73,6 +80,7 @@ function DocumentLibrary({
   onChooseFile,
   onFile,
   onRemove,
+  onDownload,
   headerAction,
 }: DocumentLibraryProps) {
   const [dragging, setDragging] = useState(false);
@@ -189,6 +197,7 @@ function DocumentLibrary({
                     )}
                   </div>
                 </div>
+                <button type="button" aria-label={`下载原件：${document.filename}`} onClick={()=>onDownload(document)} className="rounded-md p-1.5 text-dim hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-primary"><Download size={14}/></button>
                 <button
                   type="button"
                   aria-label="删除文档"
@@ -212,7 +221,13 @@ export default function PersonalAgent() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState("");
+  const [pending,setPending]=useState<PendingPersonalChat|null>(null);
+  const [pendingInput,setPendingInput]=useState<{message_id:string;status:"running"|"failed"|"unknown"}|undefined>();
+  const drafts=useRef(new Map<string,string>());
+  const account=readSession()?.user.id;
+
   const [loading, setLoading] = useState(true);
+  const [loadedAccount,setLoadedAccount]=useState<string|undefined>();
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -227,22 +242,20 @@ export default function PersonalAgent() {
   );
 
   useEffect(() => {
-    Promise.all([getDocuments(), getConversations()])
-      .then(([documentData, conversationData]) => {
-        setDocuments(documentData.items);
-        setConversations(conversationData.items);
-        if (conversationData.items[0]) {
-          setActiveId(conversationData.items[0].conversation_id);
-          return getConversation(conversationData.items[0].conversation_id);
-        }
-        return null;
-      })
-      .then((conversation) => {
-        if (conversation) setMessages(conversation.messages);
-      })
-      .catch((reason: Error) => setError(reason.message))
-      .finally(() => setLoading(false));
-  }, []);
+    let canceled=false;
+    Promise.resolve().then(async()=>{
+      const saved=account?readPendingPersonalChat(account):null;
+      const [documentData,conversationData]=await Promise.all([getDocuments(),getConversations()]);
+      const selected=saved?.knownConversationId??saved?.conversationId??conversationData.items[0]?.conversation_id;
+      const detail=selected?await getConversation(selected):null;
+      if(canceled)return;
+      setDocuments(documentData.items);setConversations(conversationData.items);setPending(saved);setInput(saved?.message??"");setActiveId(selected??null);setMessages(detail?.messages??[]);setPendingInput(detail?.pending_input);
+    }).catch(reason=>{
+      if(canceled)return;
+      setDocuments([]);setConversations([]);setMessages([]);setActiveId(null);setPending(null);setInput("");setPendingInput(undefined);setError(reason instanceof Error?reason.message:String(reason));
+    }).finally(()=>{if(!canceled){setLoading(false);setLoadedAccount(account)}});
+    return()=>{canceled=true};
+  },[account]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -257,10 +270,10 @@ export default function PersonalAgent() {
   async function openConversation(conversationId: string) {
     if (sending) return;
     setError("");
-    setActiveId(conversationId);
+    drafts.current.set(activeId??"new",input);
     try {
       const conversation = await getConversation(conversationId);
-      setMessages(conversation.messages);
+      setActiveId(conversationId);setMessages(conversation.messages);setPendingInput(conversation.pending_input);setInput(drafts.current.get(conversationId)??"");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "加载对话失败");
     }
@@ -268,13 +281,12 @@ export default function PersonalAgent() {
 
   function newConversation() {
     if (sending) return;
-    setActiveId(null);
-    setMessages([]);
-    setInput("");
+    drafts.current.set(activeId??"new",input);setActiveId(null);setMessages([]);setPendingInput(undefined);setInput(drafts.current.get("new")??"");
     setError("");
   }
 
   async function removeConversation(conversationId: string) {
+    if(sending)return;
     if (!window.confirm("删除这段对话？此操作不可恢复。")) return;
     try {
       await deleteConversation(conversationId);
@@ -323,32 +335,41 @@ export default function PersonalAgent() {
     }
   }
 
-  async function submit(text = input) {
-    const value = text.trim();
-    if (!value || sending) return;
-    const optimistic: AgentMessage = {
-      role: "user",
-      content: value,
-      created_at: new Date().toISOString(),
-    };
-    setMessages((current) => [...current, optimistic]);
-    setInput("");
-    setSending(true);
-    setError("");
-    try {
-      const result = await sendAgentMessage(value, activeId);
-      setMessages((current) => [...current, result.message]);
-      await refreshConversations(result.conversation_id);
-    } catch (reason) {
-      setMessages((current) => current.filter((message) => message !== optimistic));
-      setInput(value);
-      setError(reason instanceof Error ? reason.message : "Agent 暂时没有回复");
-    } finally {
-      setSending(false);
-    }
+  async function download(document:Pick<DocumentItem,"document_id"|"filename"|"source_hash">){
+    try{await downloadDocument(document.document_id,document.filename,document.source_hash)}catch(reason){setError(reason instanceof Error?reason.message:"原件下载失败")}
+  }
+  async function submit(text=input,existing?:PendingPersonalChat){
+    const value=text.trim();if(!value||sending)return;
+    if(!account){setError("请登录后再提交");return}
+    if(pending&&!existing){setError("上次提交仍需确认，请先读取它的结果或显式重新生成回复");return}
+    const parent=messages.at(-1)?.message_id??null;
+    if(activeId&&messages.length&&!parent){setError("历史消息缺少身份，请重新加载对话后再提交");return}
+    const request=existing??{message:value,conversationId:activeId,requestId:crypto.randomUUID(),parentMessageId:parent};
+    try{savePendingPersonalChat(account,request)}catch(reason){setError(`提交记录未能保存在本机，输入保留：${String(reason)}`);return}
+    setPending(request);setSending(true);setError("");
+    let known=request.knownConversationId??request.conversationId;
+    try{
+      const result=await sendAgentMessage(request.message,request.conversationId,request);known=result.conversation_id;
+      const detail=await getConversation(result.conversation_id);
+      clearPendingPersonalChat(account);setPending(null);setActiveId(result.conversation_id);setMessages(detail.messages);setPendingInput(detail.pending_input);
+      setInput(current=>current.trim()===request.message?"":current);drafts.current.set(result.conversation_id,"");
+      try{await refreshConversations(result.conversation_id)}catch(reason){setError(`回复已保存，但对话列表刷新失败：${String(reason)}`)}
+    }catch(reason){
+      if(reason instanceof PersonalAgentRequestError&&reason.conversationId)known=reason.conversationId;
+      const retained={...request,...(known?{knownConversationId:known}:{})};setPending(retained);
+      let message=reason instanceof Error?reason.message:"Agent 暂时没有回复";
+      try{savePendingPersonalChat(account,retained)}catch(storageError){message+=`；待确认记录更新失败：${String(storageError)}`}
+      if(known){try{const detail=await getConversation(known);setActiveId(known);setMessages(detail.messages);setPendingInput(detail.pending_input)}catch(loadError){message+=`；读取已保存输入失败：${String(loadError)}`}}
+      setError(message);
+    }finally{setSending(false)}
+  }
+  function retrySavedInput(){
+    const last=messages.at(-1);if(!activeId||!last?.message_id||last.role!=="user"||sending)return;
+    if(!window.confirm("重新调用模型回复这条已保存输入？若上次请求仍在其他设备执行，可能产生额外费用。"))return;
+    void submit(last.content,{message:last.content,conversationId:activeId,requestId:crypto.randomUUID(),parentMessageId:last.message_id,retryMessageId:last.message_id});
   }
 
-  if (loading) {
+  if (loading||loadedAccount!==account) {
     return (
       <div className={cn(PAGE_CLASS, "flex items-center justify-center text-dim")}>
         <Loader2 className="animate-spin" size={22} />
@@ -387,10 +408,13 @@ export default function PersonalAgent() {
       </div>
 
       {error && (
-        <div className="mb-3 rounded-xl border border-red/25 bg-red/8 px-4 py-2.5 text-sm text-red">
+        <div role="alert" className="mb-3 rounded-xl border border-red/25 bg-red/8 px-4 py-2.5 text-sm text-red">
           {error}
         </div>
       )}
+
+      {pending&&<div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-hover/60 px-4 py-3 text-sm" role="status"><span className="min-w-0 flex-1 break-words">上次消息的结果尚未确认，输入已保留。</span><Button variant="outline" size="sm" disabled={sending} onClick={()=>submit(pending.message,pending)}>确认上次提交结果</Button></div>}
+      {pendingInput&&<div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-border px-4 py-3 text-sm"><span className="min-w-0 flex-1">{pendingInput.status==="running"?"这条消息正在本机生成回复。":"输入已保存，还没有回复。"}</span><Button variant="outline" size="sm" disabled={sending||pendingInput.status==="running"} onClick={retrySavedInput}>重新生成回复</Button></div>}
 
       <input
         ref={fileRef}
@@ -408,7 +432,7 @@ export default function PersonalAgent() {
             : "xl:grid-cols-[230px_minmax(0,1fr)_52px]",
         )}
       >
-        <Card className="min-h-0 overflow-hidden xl:h-[calc(100vh-155px)]">
+        <Card className="min-h-[180px] max-h-[240px] overflow-hidden xl:min-h-0 xl:max-h-none xl:h-[calc(100vh-155px)]">
           <CardContent className="flex h-full flex-col p-3">
             <Button variant="outline" className="mb-3 w-full" onClick={newConversation}>
               <Plus size={16} /> 新对话
@@ -488,7 +512,7 @@ export default function PersonalAgent() {
               ) : (
                 <div className="mx-auto max-w-3xl space-y-5">
                   {messages.map((message, index) => (
-                    <div key={`${message.created_at}-${index}`}>
+                    <div key={message.message_id??`${message.created_at}-${index}`}>
                       {message.role === "user" ? (
                         <div className="flex justify-end">
                           <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-primary px-4 py-2.5 text-[14px] leading-6 text-white shadow-sm dark:text-primary-foreground">
@@ -506,10 +530,13 @@ export default function PersonalAgent() {
                             </div>
                             {!!message.sources?.length && (
                               <div className="mt-3 flex flex-wrap gap-1.5">
-                                {Array.from(new Map(message.sources.map((source) => [source.document_id, source])).values()).map((source) => (
-                                  <span key={source.document_id} className="inline-flex items-center gap-1 rounded-full border border-border bg-hover/60 px-2.5 py-1 text-[11px] text-dim">
-                                    <FileText size={11} /> {source.filename}
-                                  </span>
+                                {message.sources.map((source,index)=>(
+                                  <details key={`${source.document_id}-${source.document_hash??"legacy"}-${index}`} className="min-w-0 max-w-full rounded-lg border border-border bg-hover/60 px-3 py-2 text-xs text-dim">
+                                    <summary className="cursor-pointer break-all focus-visible:ring-2 focus-visible:ring-primary">{source.filename} · 查看引用</summary>
+                                    {source.excerpt&&<p className="mt-2 max-w-[65ch] whitespace-pre-wrap break-words leading-6 text-text">{source.excerpt}</p>}
+                                    {!source.document_hash&&<p className="mt-2">这条历史引用未记录原文版本，下载的是当前原件。</p>}
+                                    <Button variant="outline" size="sm" className="mt-2" onClick={()=>download({document_id:source.document_id,filename:source.filename,source_hash:source.document_hash})}><Download size={14}/>下载引用原件</Button>
+                                  </details>
                                 ))}
                               </div>
                             )}
@@ -541,6 +568,8 @@ export default function PersonalAgent() {
                       submit();
                     }
                   }}
+                  aria-label="个人 Agent 消息"
+                  maxLength={12000}
                   placeholder="问点什么，或让 Agent 根据你的情况主动分析…"
                   className="min-h-[48px] max-h-32 resize-none rounded-2xl"
                   rows={1}
@@ -550,7 +579,7 @@ export default function PersonalAgent() {
                   size="icon"
                   className="h-12 w-12 shrink-0 rounded-2xl"
                   onClick={() => submit()}
-                  disabled={!input.trim() || sending}
+                  disabled={!input.trim() || sending || Boolean(pending)}
                 >
                   {sending ? <Loader2 className="animate-spin" /> : <Send />}
                 </Button>
@@ -571,6 +600,7 @@ export default function PersonalAgent() {
                 onChooseFile={() => fileRef.current?.click()}
                 onFile={handleUpload}
                 onRemove={removeDocument}
+                onDownload={download}
                 headerAction={(
                   <Button
                     type="button"
@@ -619,6 +649,7 @@ export default function PersonalAgent() {
               onChooseFile={() => fileRef.current?.click()}
               onFile={handleUpload}
               onRemove={removeDocument}
+                onDownload={download}
               headerAction={(
                 <Dialog.Close asChild>
                   <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label="关闭资料库">

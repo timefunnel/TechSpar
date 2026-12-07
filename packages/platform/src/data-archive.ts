@@ -176,7 +176,7 @@ async function atomicBytes(path: string, bytes: Uint8Array): Promise<void> {
 }
 
 export class FileMigrationStore implements MigrationFileStore {
-  constructor(private readonly dataDir: string, private readonly voiceprintMasterKey?: string, private readonly migratedTraining = false, private readonly migratedResume = false, private readonly migratedKnowledge = false) {}
+  constructor(private readonly dataDir: string, private readonly voiceprintMasterKey?: string, private readonly migratedTraining = false, private readonly migratedResume = false, private readonly migratedKnowledge = false, private readonly migratedPersonal = false) {}
   private users(): string { return join(this.dataDir, 'users') }
   private user(userId: string): string { return inside(this.users(), safeUser(userId)) }
 
@@ -188,6 +188,7 @@ export class FileMigrationStore implements MigrationFileStore {
         const path = join(directory, entry.name)
         const archivePath = `${archivePrefix}/${relative(root, path).split(sep).join('/')}`
         if (this.migratedKnowledge && /^data\/users\/[A-Za-z0-9_-]+\/(?:topics\.json$|\.preset_topics_state\.json$|knowledge(?:\/|$)|high_freq(?:\/|$))/.test(archivePath)) continue
+        if (this.migratedPersonal && /^data\/users\/[A-Za-z0-9_-]+\/library(?:\/|$)/.test(archivePath)) continue
         if (this.migratedResume && /^data\/users\/[A-Za-z0-9_-]+\/resume(?:\/|$)/.test(archivePath)) continue
         if (entry.isDirectory()) await walk(path)
         else if (entry.isFile() && (includeSensitive || !SENSITIVE_FILES.has(entry.name))) {
@@ -204,12 +205,14 @@ export class FileMigrationStore implements MigrationFileStore {
   exportSystem(): Promise<Map<string, Uint8Array>> { return this.collect(this.users(), 'data/users', true) }
   exists(userId: string, relativePath: string): Promise<boolean> {
     if (this.migratedKnowledge && /^(?:topics\.json$|\.preset_topics_state\.json$|knowledge(?:\/|$)|high_freq(?:\/|$))/.test(relativePath)) return Promise.reject(new Error('Knowledge source migrated; legacy knowledge files are disabled'))
+    if(this.migratedPersonal && (relativePath==='library'||relativePath.startsWith('library/')))return Promise.reject(new Error('Personal source migrated; legacy library files are disabled'))
     if (this.migratedResume && (relativePath === 'resume' || relativePath.startsWith('resume/'))) return Promise.reject(new Error('Resume source migrated; legacy resume files are disabled'))
     if (this.migratedTraining && relativePath === 'settings.json') return Promise.reject(new Error('Training source migrated; legacy preference files are disabled'))
     return present(inside(this.user(userId), relativePath))
   }
   write(userId: string, relativePath: string, bytes: Uint8Array): Promise<void> {
     if (this.migratedKnowledge && /^(?:topics\.json$|\.preset_topics_state\.json$|knowledge(?:\/|$)|high_freq(?:\/|$))/.test(relativePath)) return Promise.reject(new Error('Knowledge source migrated; legacy knowledge files are disabled'))
+    if(this.migratedPersonal && (relativePath==='library'||relativePath.startsWith('library/')))return Promise.reject(new Error('Personal source migrated; legacy library files are disabled'))
     if (this.migratedResume && (relativePath === 'resume' || relativePath.startsWith('resume/'))) return Promise.reject(new Error('Resume source migrated; legacy resume files are disabled'))
     if (this.migratedTraining && relativePath === 'settings.json') return Promise.reject(new Error('Training source migrated; legacy preference files are disabled'))
     return atomicBytes(inside(this.user(userId), relativePath), relativePath === 'voiceprint.json' && this.voiceprintMasterKey ? voiceprintFromPortable(bytes, this.voiceprintMasterKey) : bytes)

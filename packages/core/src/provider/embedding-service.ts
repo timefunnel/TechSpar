@@ -1,5 +1,5 @@
 import type { RequestContext } from '../kernel/context.ts'
-import { ProviderNotConfigured } from '../kernel/errors.ts'
+import { AppError, ProviderNotConfigured } from '../kernel/errors.ts'
 import { embeddingModeOf, embeddingTarget, resolveEmbeddingConfig } from './config.ts'
 import type { PlatformProviderConfig, ResolvedEmbeddingConfig } from './model.ts'
 import type { EmbeddingDriver, EmbeddingDriverFactory, EmbeddingUseCases, ProviderSettingsRepository } from './ports.ts'
@@ -25,10 +25,10 @@ export class EmbeddingService implements EmbeddingUseCases {
     private readonly drivers: EmbeddingDriverFactory,
   ) {}
 
-  private async config(context: RequestContext): Promise<ResolvedEmbeddingConfig> {
+  private async config(context: RequestContext,requireAvailable=true): Promise<ResolvedEmbeddingConfig> {
     const stored = context.userId ? await this.settings.loadProvider(context.userId) : undefined
     const config = resolveEmbeddingConfig(stored?.embedding, this.platform)
-    if (embeddingModeOf(config) === 'api' && !config.api_key) throw new ProviderNotConfigured('Embedding')
+    if (requireAvailable && embeddingModeOf(config) === 'api' && !config.api_key) throw new ProviderNotConfigured('Embedding')
     return config
   }
 
@@ -42,11 +42,18 @@ export class EmbeddingService implements EmbeddingUseCases {
       cached = { signature, driver: this.drivers.create(config) }
       this.cache.set(key, cached)
     }
-    return (await cached.driver).embed(texts, context.signal)
+    const vectors=await (await cached.driver).embed(texts,context.signal),dimension=vectors[0]?.length
+    if(vectors.length!==texts.length||!dimension||vectors.some(vector=>vector.length!==dimension||[...vector].some(value=>!Number.isFinite(value))))throw new AppError('Embedding 服务返回的向量数量、维度或数值无效',502,'invalid_embedding_response')
+    return vectors
   }
 
   async signature(context: RequestContext): Promise<string> {
-    return embeddingTarget(await this.config(context))
+    const config=await this.config(context,false),mode=embeddingModeOf(config)
+    let endpoint=config.api_base
+    if(mode==='api'&&endpoint){const url=new URL(endpoint);url.username='';url.password='';url.search='';url.hash='';endpoint=url.toString()}
+    const identity=JSON.stringify({version:1,backend:mode,source:config.source,endpoint:mode==='api'?endpoint:null,target:embeddingTarget(config),local_model:mode==='local'?config.local_model:null,local_path:mode==='local'?config.local_path:null})
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(identity))
+    return `embedding-config-v1:${[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('')}`
   }
 
   reset(userId?: string): void {

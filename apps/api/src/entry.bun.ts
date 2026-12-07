@@ -29,12 +29,11 @@ import {
   SettingsOperationsService,
   type PlatformProviderConfig,
 } from '@techspar/core'
-import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunKnowledgeSourceRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunSessionSourceRepository, BunTaskRepository, BunTaskSourceAuthority, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, BunResumeSourceRepository, trainingPreferencesSource } from '@techspar/db'
+import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunKnowledgeSourceRepository, BunPersonalAgentRepository, BunPersonalSourceRepository, BunResumeInterviewStateRepository, BunSessionSourceRepository, BunTaskRepository, BunTaskSourceAuthority, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, BunResumeSourceRepository, trainingPreferencesSource } from '@techspar/db'
 import {
   BcryptPasswordHasher,
   FileProviderSettingsRepository,
   FileCandidateProfileRepository,
-  FilePersonalDocumentStore,
   JoseTokenService,
   loadConfig,
   ShortUuidGenerator,
@@ -60,6 +59,7 @@ import { withLongRequestTimeout } from './server-options.ts'
 import { activateTrainingSource } from './boot/training-source.ts'
 import { activateResumeSource } from './boot/resume-source.ts'
 import { activateKnowledgeSource } from './boot/knowledge-source.ts'
+import { activatePersonalSource } from './boot/personal-source.ts'
 import { activateSessionSource } from './boot/session-source.ts'
 import { sourceWriterResolver } from './http/source-writer.ts'
 import { backupAlignmentSources } from './boot/sync-alignment-backup.ts'
@@ -94,10 +94,11 @@ const resumeStore: BunResumeSourceRepository = new BunResumeSourceRepository(dat
 const knowledgeStore: BunKnowledgeSourceRepository = new BunKnowledgeSourceRepository(database, blobStore, { run: (account, keys, action) => syncHost.sourceTransaction(account, keys, action) }, knowledgePresetSources)
 const sessionStore: BunSessionSourceRepository = new BunSessionSourceRepository(database, blobStore, { run: (account, keys, action) => syncHost.sourceTransaction(account, keys, action) },
   () => syncHost.info().instanceId, () => sourceScope.current()?.task?.token ?? null, account => sourceScope.permits(account), account => syncHost.workspaceStatus(account).phase === 'aligning', () => sourceScope.current()?.task?.fences)
+const personalStore:BunPersonalSourceRepository=new BunPersonalSourceRepository(database,blobStore,{run:(account,keys,action)=>syncHost.sourceTransaction(account,keys,action)},account=>sourceScope.permits(account),account=>syncHost.workspaceStatus(account).phase==='aligning')
 const taskAuthority = new BunTaskSourceAuthority(database, sourceScope, sessionStore)
 const taskRepository = new BunTaskRepository(database, () => new Date(), taskAuthority)
 taskRepository.initialize()
-const syncHost: BunSyncRepository = new BunSyncRepository(database, [trainingPreferencesSource, ...resumeStore.sources, ...knowledgeStore.sources, ...sessionStore.sources], process.env.TECHSPAR_DESKTOP_MODE === '1'
+const syncHost: BunSyncRepository = new BunSyncRepository(database, [trainingPreferencesSource, ...resumeStore.sources, ...knowledgeStore.sources, ...sessionStore.sources, ...personalStore.sources], process.env.TECHSPAR_DESKTOP_MODE === '1'
   ? { mode: 'replica', authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) }
   : { mode: 'server', authorize: principal => nativeGrants?.validPrincipal(principal) ?? false, authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) })
 if (config.webAuthentication) nativeGrants = new BunNativeGrantRepository(database,
@@ -108,6 +109,7 @@ await activateTrainingSource({ dataDir: config.dataDir, repository: trainingPref
 await activateResumeSource({ dataDir: config.dataDir, repository: resumeStore, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 await activateKnowledgeSource({ dataDir: config.dataDir, repository: knowledgeStore, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 await activateSessionSource({ dataDir: config.dataDir, repository: sessionStore, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
+await activatePersonalSource({dataDir:config.dataDir,repository:personalStore,sync:syncHost,allowLegacyMigration:config.allowSourceMigration})
 const desktop = process.env.TECHSPAR_DESKTOP_MODE === '1'
 const workspace = desktop ? new SyncWorkspaceService(syncHost, (identity, assertActive) => new SidecarSyncTransport({
   origin: process.env.TECHSPAR_SYNC_HOST_ORIGIN ?? '', capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '',
@@ -163,9 +165,9 @@ interviewStates.initialize()
 const taskQueue = new PersistentTaskQueue(taskRepository, { runWithContext: (task, execution, action) => taskAuthority.run(task, execution, action), recoveryPolicy: () => 'unknown' })
 const profileRepository = new FileCandidateProfileRepository(config.dataDir)
 const profile = new ProfileService({ repository: profileRepository, sessions, tasks: taskQueue, ai, embeddings, vectors: vectorRepository, resume, knowledgeStore })
-const personalAgentRepository = new BunPersonalAgentRepository(config.dbPath)
+const personalAgentRepository = new BunPersonalAgentRepository(database,personalStore)
 personalAgentRepository.initialize()
-const personalAgent = new PersonalAgentService({ repository: personalAgentRepository, files: new FilePersonalDocumentStore(config.dataDir), extractor: new PortablePersonalDocumentExtractor(), embeddings, ai, profile, ids: new ShortUuidGenerator() })
+const personalAgent = new PersonalAgentService({ repository: personalAgentRepository, files: personalStore, extractor: new PortablePersonalDocumentExtractor(), embeddings, ai, profile, ids: new ShortUuidGenerator() })
 const settingsOperations = new SettingsOperationsService({ chats: chatDrivers, embeddingDrivers, embeddings, index: knowledgeIndex, vectors: vectorRepository, knowledge: knowledgeStore, personal: personalAgent, profile, settings: settingsRepository })
 const sessionIds = { next: () => crypto.randomUUID() }
 const interview = new InterviewService({ sessions, states: interviewStates, tasks: taskQueue, ids: sessionIds, ai, resume, knowledge: knowledgeIndex, knowledgeStore, settings: settingsRepository, profile })
@@ -178,10 +180,11 @@ const copilotAi = new AiService(settingsRepository, platform, quota, chatDrivers
 const copilotDependencies = { repository: copilotRepository, tasks: taskQueue, ids: new ShortUuidGenerator(), ai: copilotAi, embeddings, profile, resume, settings: settingsRepository, search: new TavilyWebSearchDriver(), asr: new QwenStreamingAsrFactory(), asrConfig: config.copilotAsr }
 const copilotPrep = new CopilotPrepService(copilotDependencies)
 const copilotRealtime = new CopilotRealtimeService(copilotDependencies)
-const migration = new DataMigrationService({ codec: new TarGzipArchiveCodec(), database: new BunDataMigrationRepository(config.dbPath), files: new FileMigrationStore(config.dataDir, config.voiceprintEncryptionKey, true, true, true), profiles: profileRepository, users, training: trainingPreferences,
+const migration = new DataMigrationService({ codec: new TarGzipArchiveCodec(), database: new BunDataMigrationRepository(config.dbPath), files: new FileMigrationStore(config.dataDir, config.voiceprintEncryptionKey, true, true, true, true), profiles: profileRepository, users, training: trainingPreferences,
   resumes: { prepareLegacy: prepareLegacyResumeArchive, import: (account, snapshot, overwrite) => resumeStore.importArchive(account, snapshot, overwrite) },
   knowledge: { prepareLegacy: prepareLegacyKnowledgeArchive, import: (account, snapshot, overwrite) => knowledgeStore.importArchive(account, snapshot, overwrite) },
-  sessions: { import: (account, snapshot, overwrite) => sessionStore.importArchive(account, snapshot, overwrite) } })
+  sessions: { import: (account, snapshot, overwrite) => sessionStore.importArchive(account, snapshot, overwrite) },
+  personal:{import:(account,snapshot,overwrite)=>personalStore.importArchive(account,snapshot,overwrite),invalidate:account=>personalStore.invalidateIndexes(account)} })
 taskQueue.register('resume_review', (task, execution) => interview.runReviewTask(task, execution))
 taskQueue.register('drill_review', (task, execution) => interview.runReviewTask(task, execution))
 taskQueue.register('jd_review', (task, execution) => interview.runReviewTask(task, execution))

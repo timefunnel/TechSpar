@@ -13,6 +13,7 @@ export * from './sync.ts'
 export * from './sync-resume.ts'
 export * from './sync-knowledge.ts'
 export * from './sync-session.ts'
+export * from './sync-personal.ts'
 export * from './task-source-authority.ts'
 export * from './sync-auth.ts'
 
@@ -200,14 +201,16 @@ export const TargetRoleSchema = z.object({ target_role: z.string() })
 export const ProfileFeedbackSchema = z.object({ point: z.string(), verdict: z.enum(['accurate', 'inaccurate', 'acknowledged']) })
 export const RetrospectiveTaskSchema = z.object({ task_id: z.string(), status: z.literal('pending') })
 export const PersonalDocumentUploadSchema = z.object({ file: UploadedFileSchema })
-export const PersonalAgentChatSchema = z.object({ conversation_id: z.string().nullable().optional(), message: z.string().min(1).max(12000) })
+export const PersonalAgentChatSchema = z.object({ conversation_id: z.string().nullable().optional(), message: z.string().min(1).max(12000),
+  request_id: z.string().uuid().optional(), parent_message_id: z.string().uuid().nullable().optional(), retry_message_id: z.string().uuid().nullable().optional() })
 export const PersonalAgentMessageSchema = z.object({
+  message_id: z.string().uuid().optional(), parent_message_id: z.string().uuid().nullable().optional(),
   role: z.enum(['user', 'assistant']),
   content: z.string(),
   created_at: z.string(),
-  sources: z.array(z.object({ document_id: z.string(), filename: z.string() })).optional(),
+  sources: z.array(z.object({ document_id: z.string(), filename: z.string(), document_hash: z.string().regex(/^[0-9a-f]{64}$/).optional(), excerpt: z.string().optional() })).optional(),
 })
-export const PersonalAgentChatResponseSchema = z.object({ conversation_id: z.string(), title: z.string(), message: PersonalAgentMessageSchema })
+export const PersonalAgentChatResponseSchema = z.object({ conversation_id: z.string(), title: z.string(), message: PersonalAgentMessageSchema, cached:z.boolean().optional() })
 export const PersonalAgentObjectSchema = z.record(z.string(), z.unknown())
 export const DataImportSchema = z.object({
   file: UploadedFileSchema,
