@@ -28,11 +28,11 @@ export interface SyncSourceAdapter {
   validate(content: SyncContent, entityId: string): void
   validateReferences?(database: Database, accountId: string): void
 }
-type SyncRepositoryOptions = { mode: 'replica' } | {
+type SyncRepositoryOptions = ({ mode: 'replica' } | {
   mode: 'server'
   /** Must query authoritative device/account grants using this same database transaction. */
   authorize: (principal: SyncPrincipal) => boolean
-}
+}) & { authorizeSource: (accountId: string) => boolean }
 
 function encoded(value: unknown): string { return canonicalSyncJson(value as Parameters<typeof canonicalSyncJson>[0]) }
 function digest(value: unknown): string { return createHash('sha256').update(encoded(value)).digest('hex') }
@@ -233,6 +233,7 @@ export class BunSyncRepository implements SyncReplicaStore {
 
   /** The caller mutates domain rows here. A thrown error rolls back source AND replication metadata. */
   sourceTransaction<T>(accountId: string, keys: readonly SyncEntityKey[], action: () => T): T {
+    if (!this.options.authorizeSource(accountId)) fail('Source writer authorization is no longer valid', 'source_writer_revoked', 401)
     if (this.options.mode === 'replica' && this.get('SELECT 1 FROM sync_bootstrap_state WHERE account_id=?', accountId))
       fail('Workspace editing is paused during initial alignment', 'sync_bootstrap_in_progress')
     if (action.constructor.name === 'AsyncFunction') throw new Error('Source transactions must not await asynchronous work')
@@ -265,6 +266,7 @@ export class BunSyncRepository implements SyncReplicaStore {
         }
         this.validateReferences(accountId)
         this.validateGroup(accountId, context.groupId)
+        if (!this.options.authorizeSource(accountId)) fail('Source writer authorization changed before commit', 'source_writer_revoked', 401)
         return result
       } finally { this.sourceContext = undefined }
     }).immediate()

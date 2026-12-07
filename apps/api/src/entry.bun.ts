@@ -4,6 +4,7 @@ import { Database } from 'bun:sqlite'
 import {
   AuthService,
   WebSessionService,
+  SourcedProviderSettingsRepository,
   ensureDefaultAccount,
   AiService,
   EmbeddingService,
@@ -27,7 +28,7 @@ import {
   SettingsOperationsService,
   type PlatformProviderConfig,
 } from '@techspar/core'
-import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository } from '@techspar/db'
+import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunTrainingPreferencesRepository, trainingPreferencesSource } from '@techspar/db'
 import {
   BcryptPasswordHasher,
   FileProviderSettingsRepository,
@@ -46,12 +47,15 @@ import {
   NativeOAuthProtocol,
   JoseDeviceProofVerifier,
   AesGcmSyncSecretCodec,
+  AsyncSourceMutationScope,
 } from '@techspar/platform'
 import { DashScopeLongAsrDriver, QwenStreamingAsrFactory, DashScopeShortAsrDriver, OpenAiChatDriverFactory, OpenAiEmbeddingDriverFactory, TavilyWebSearchDriver, TencentVoiceprintDriverFactory } from '@techspar/providers'
 import { createBunWebSocket, type BunWebSocketData } from 'hono/bun'
 import { createApp } from './app.ts'
 import { loadExtensions } from './extensions.ts'
 import { withLongRequestTimeout } from './server-options.ts'
+import { activateTrainingSource } from './boot/training-source.ts'
+import { sourceWriterResolver } from './http/source-writer.ts'
 
 const config = loadConfig()
 mkdirSync(dirname(config.dbPath), { recursive: true })
@@ -68,19 +72,23 @@ await ensureDefaultAccount(users, passwordHasher, ids, {
 })
 const usageRepository = new BunUsageRepository(config.dbPath)
 usageRepository.initialize()
-const settingsRepository = new FileProviderSettingsRepository(config.dataDir)
+const sourceScope = new AsyncSourceMutationScope(id => users.authorizationVersion(id))
+const trainingPreferences = new BunTrainingPreferencesRepository(database, { run: (account, keys, action) => syncHost.sourceTransaction(account, keys, action) })
+const settingsRepository = new SourcedProviderSettingsRepository(new FileProviderSettingsRepository(config.dataDir, 'disabled'), trainingPreferences)
 const persistedSystem = await settingsRepository.loadSystem()
 const registration = { allowRegistration: persistedSystem?.allow_registration ?? config.allowRegistration }
 const webSessions = config.webAuthentication ? new WebSessionService(users, new BunWebSessionRepository(database)) : undefined
-const tokens = webSessions ?? new JoseTokenService(config.jwtSecret, Date.now, id => users.authorizationVersion(id))
+const localTokens = webSessions ? undefined : new JoseTokenService(config.jwtSecret, Date.now, id => users.authorizationVersion(id))
+const tokens = webSessions ?? localTokens!
 let nativeGrants: BunNativeGrantRepository | undefined
-const syncHost = new BunSyncRepository(database, [], config.webAuthentication
-  ? { mode: 'server', authorize: principal => nativeGrants!.validPrincipal(principal) }
-  : { mode: 'replica' })
+const syncHost = new BunSyncRepository(database, [trainingPreferencesSource], process.env.TECHSPAR_DESKTOP_MODE === '1'
+  ? { mode: 'replica', authorizeSource: account => sourceScope.permits(account) }
+  : { mode: 'server', authorize: principal => nativeGrants?.validPrincipal(principal) ?? false, authorizeSource: account => sourceScope.permits(account) })
 if (config.webAuthentication) nativeGrants = new BunNativeGrantRepository(database,
   new AesGcmSyncSecretCodec(config.webAuthentication.tokenRecoveryKey), () => syncHost.info())
 const nativeAuthorization = config.webAuthentication
   ? new NativeOAuthProtocol(nativeGrants!, new JoseDeviceProofVerifier(), config.webAuthentication.origin) : undefined
+await activateTrainingSource({ dataDir: config.dataDir, repository: trainingPreferences, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 const auth = new AuthService(
   users,
   passwordHasher,
@@ -149,7 +157,7 @@ const copilotAi = new AiService(settingsRepository, platform, quota, chatDrivers
 const copilotDependencies = { repository: copilotRepository, tasks: taskQueue, ids: new ShortUuidGenerator(), ai: copilotAi, embeddings, profile, resume, settings: settingsRepository, search: new TavilyWebSearchDriver(), asr: new QwenStreamingAsrFactory(), asrConfig: config.copilotAsr }
 const copilotPrep = new CopilotPrepService(copilotDependencies)
 const copilotRealtime = new CopilotRealtimeService(copilotDependencies)
-const migration = new DataMigrationService({ codec: new TarGzipArchiveCodec(), database: new BunDataMigrationRepository(config.dbPath), files: new FileMigrationStore(config.dataDir, config.voiceprintEncryptionKey), profiles: profileRepository, users })
+const migration = new DataMigrationService({ codec: new TarGzipArchiveCodec(), database: new BunDataMigrationRepository(config.dbPath), files: new FileMigrationStore(config.dataDir, config.voiceprintEncryptionKey, true), profiles: profileRepository, users, training: trainingPreferences })
 taskQueue.register('resume_review', (task) => interview.runReviewTask(task))
 taskQueue.register('drill_review', (task) => interview.runReviewTask(task))
 taskQueue.register('jd_review', (task) => interview.runReviewTask(task))
@@ -160,6 +168,7 @@ await taskQueue.start()
 const { upgradeWebSocket, websocket } = createBunWebSocket()
 const app = createApp({ auth, registration, settings, settingsOperations, quota, tokens, knowledge, resume, interview, drill, profile, personalAgent, migration, recording, copilotPrep, copilotRealtime, websocketUpgrade: upgradeWebSocket, voiceprint,
   ...(webSessions ? { browserAuthentication: { sessions: webSessions, origin: config.webAuthentication!.origin }, nativeAuthorization } : {}),
+  sourceMutation: { scope: sourceScope, writer: sourceWriterResolver(webSessions ? { mode: 'cookie', sessions: webSessions } : { mode: 'bearer', tokens: localTokens! }) },
   extendRoutes: (instance) => extensions.routes?.(instance, extensionContext), webDir: config.webDir })
 
 const server = Bun.serve<BunWebSocketData>(withLongRequestTimeout({ hostname: config.host, port: config.port, fetch: (request, server) => app.fetch(request, server), websocket }))

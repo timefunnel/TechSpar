@@ -19,7 +19,7 @@ if (phase === 'apply-before-commit') {
 }
 const db = new Database(path)
 const store = new BunSyncRepository(db, [adapter], phase === 'server-after-commit'
-  ? { mode: 'server', authorize: () => true } : { mode: 'replica' })
+  ? { mode: 'server', authorize: () => true, authorizeSource: () => true } : { mode: 'replica', authorizeSource: () => true })
 if (phase === 'local-before-commit' || phase === 'local-after-commit') {
   store.sourceTransaction('local-user', [preferencesKey], () => {
     adapter.write(db, 'local-user', preferencesKey.id, value({ num_questions: 12, divergence: 3 }))

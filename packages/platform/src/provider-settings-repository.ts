@@ -41,7 +41,7 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
 }
 
 export class FileProviderSettingsRepository implements ProviderSettingsRepository {
-  constructor(private readonly dataDir: string) {}
+  constructor(private readonly dataDir: string, private readonly trainingSource: 'file' | 'disabled' = 'file') {}
 
   private userDir(userId: string): string {
     return join(this.dataDir, 'users', safeSegment(userId))
@@ -65,10 +65,12 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
   }
 
   async loadTraining(userId: string): Promise<TrainingSettings> {
+    if (this.trainingSource === 'disabled') throw new Error('Training preferences migrated to SQLite; legacy file reads are disabled')
     return (await readJson<TrainingSettings>(join(this.userDir(userId), 'settings.json'))) || defaultTrainingSettings()
   }
 
   async saveTraining(userId: string, value: TrainingSettings): Promise<void> {
+    if (this.trainingSource === 'disabled') throw new Error('Training preferences migrated to SQLite; legacy file writes are disabled')
     await atomicWriteJson(join(this.userDir(userId), 'settings.json'), value)
   }
 

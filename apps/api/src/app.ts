@@ -8,6 +8,8 @@ import {
   DeviceNonceChallenge,
   type NativeAuthorizationUseCases,
   type SyncServerUseCases,
+  type SourceMutationScope,
+  type SourceWriter,
   type AuthPolicy,
   type AuthUseCases,
   type KnowledgeUseCases,
@@ -55,6 +57,7 @@ export type AppDependencies = {
   browserAuthentication?: BrowserAuthentication
   nativeAuthorization?: NativeAuthorizationUseCases
   syncServer?: SyncServerUseCases
+  sourceMutation?: { scope: SourceMutationScope; writer: (c: import('hono').Context) => Promise<SourceWriter | undefined> }
   knowledge: KnowledgeUseCases
   resume: ResumeUseCases
   interview?: InterviewUseCases
@@ -86,6 +89,11 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
     app.use('/ws/*', browserSessionMiddleware(deps.browserAuthentication))
   }
   if (deps.nativeAuthorization && !deps.browserAuthentication) throw new Error('Native authorization requires browser sessions')
+  if (deps.sourceMutation) app.use('/api/*', async (c, next) => {
+    const writer = await deps.sourceMutation!.writer(c)
+    if (writer) return deps.sourceMutation!.scope.run(writer, next)
+    await next()
+  })
 
   app.onError((error, c) => {
     if (error instanceof HTTPException) {

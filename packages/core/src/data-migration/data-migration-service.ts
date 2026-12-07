@@ -2,6 +2,8 @@ import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import { defaultProfile, type CandidateProfile } from '../profile/model.ts'
 import { mergeProfiles } from '../profile/merge.ts'
+import { TrainingSettingsSchema } from '@techspar/contracts'
+import { defaultTrainingSettings, type TrainingSettings } from '../provider/model.ts'
 import {
   DATA_ARCHIVE_SCHEMA_VERSION,
   MAX_ARCHIVE_UPLOAD_BYTES,
@@ -18,24 +20,46 @@ function profileFrom(bytes: Uint8Array): CandidateProfile {
   return { ...defaultProfile(), ...value as CandidateProfile }
 }
 function record(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
+function trainingFrom(bytes: Uint8Array): TrainingSettings {
+  let value: unknown
+  try { value = JSON.parse(new TextDecoder().decode(bytes)) } catch { throw new AppError('归档训练偏好 JSON 无效', 400, 'invalid_archive_training') }
+  const result = TrainingSettingsSchema.strict().safeParse(value)
+  if (!result.success || !value || typeof value !== 'object' || Object.keys(value).length !== 2) throw new AppError('归档训练偏好字段无效', 400, 'invalid_archive_training')
+  return result.data
+}
 
 export class DataMigrationService implements DataMigrationUseCases {
   constructor(private readonly deps: DataMigrationDependencies) {}
 
   private manifest(userId: string | null, sensitive: boolean): ArchiveManifest {
-    return { schema_version: DATA_ARCHIVE_SCHEMA_VERSION, exported_at: new Date().toISOString().slice(0, 19), user_id: userId, backup_kind: userId ? 'personal' : 'system', includes_sensitive_credentials: userId ? sensitive : true, source: 'data' }
+    return { schema_version: DATA_ARCHIVE_SCHEMA_VERSION, exported_at: new Date().toISOString().slice(0, 19), user_id: userId, backup_kind: userId ? 'personal' : 'system', includes_sensitive_credentials: userId ? sensitive : true, source: 'data',
+      ...(this.deps.training ? { source_modules: ['training_preferences'] } : {}) }
+  }
+  private async trainingSnapshot(database: Uint8Array | undefined, owner?: string): Promise<Map<string, TrainingSettings>> {
+    if (!this.deps.training || !database) return new Map()
+    if (!this.deps.database.trainingSnapshot) throw new AppError('训练偏好源导出接口未配置', 500, 'source_archive_unavailable')
+    return this.deps.database.trainingSnapshot(database, owner)
+  }
+  private async addTrainingSnapshot(database: Uint8Array | undefined, files: Map<string, Uint8Array>, owner?: string): Promise<void> {
+    if (!this.deps.training) return
+    for (const path of files.keys()) if (/^data\/users\/[A-Za-z0-9_-]+\/settings\.json$/.test(path)) files.delete(path)
+    const values = await this.trainingSnapshot(database, owner)
+    if (owner && !values.has(owner)) values.set(owner, defaultTrainingSettings())
+    for (const [account, value] of values) files.set(`data/users/${account}/settings.json`, new TextEncoder().encode(JSON.stringify(value)))
   }
 
   async exportSystem(context: RequestContext) {
     const userId = id(context)
     if (!(await this.deps.users.findById(userId))?.is_admin) throw new AppError('Only administrators can export system data', 403)
     const [database, files] = await Promise.all([this.deps.database.exportSystem(), this.deps.files.exportSystem()])
+    await this.addTrainingSnapshot(database, files)
     return { filename: `techspar-backup-${timestamp()}.tar.gz`, bytes: await this.deps.codec.pack({ manifest: this.manifest(null, true), ...(database ? { database } : {}), files }) }
   }
 
   async exportPersonal(context: RequestContext, includeSensitive: boolean) {
     const userId = id(context)
     const [database, files] = await Promise.all([this.deps.database.exportPersonal(userId), this.deps.files.exportPersonal(userId, includeSensitive)])
+    await this.addTrainingSnapshot(database, files, userId)
     return { filename: `techspar-personal-${timestamp()}.tar.gz`, bytes: await this.deps.codec.pack({ manifest: this.manifest(userId, includeSensitive), ...(database ? { database } : {}), files }) }
   }
 
@@ -48,13 +72,34 @@ export class DataMigrationService implements DataMigrationUseCases {
     let archive
     try { archive = await this.deps.codec.unpack(bytes) } catch (error) { throw new AppError(`归档解析失败: ${error instanceof Error ? error.message : String(error)}`, 400) }
     if (!archive.manifest?.user_id?.trim()) throw new AppError('归档解析失败: 仅支持带 user_id 的单账户备份，不能导入整站全量归档', 400)
+    if (![1, 2].includes(archive.manifest.schema_version)) throw new AppError('归档版本无法识别，请使用兼容版本导入', 400, 'archive_upgrade_required')
+    let importedTraining: TrainingSettings | undefined
+    if (this.deps.training) {
+      importedTraining = (await this.trainingSnapshot(archive.database, archive.manifest.user_id)).get(archive.manifest.user_id)
+      for (const [path, content] of archive.files) {
+        const parts = path.split('/').filter(Boolean)
+        if (parts.length < 4 || parts[0] !== 'data' || parts[1] !== 'users') continue
+        if (parts[2] !== archive.manifest.user_id) throw new AppError('个人归档包含多个账户目录，未导入', 400, 'archive_account_mismatch')
+        if (parts.slice(3).join('/') !== 'settings.json') continue
+        const value = trainingFrom(content)
+        if (importedTraining && (value.num_questions !== importedTraining.num_questions || value.divergence !== importedTraining.divergence))
+          throw new AppError('归档训练偏好的 SQLite 与文件快照不一致，未导入', 400, 'archive_source_mismatch')
+        importedTraining = value
+      }
+    }
     const db = archive.database ? await this.deps.database.importPersonal(archive.database, userId, options.dbStrategy) : { inserted: 0, skipped: 0 }
+    let sourceImported = 0, sourceSkipped = 0
+    if (importedTraining && this.deps.training) {
+      if (!options.overwriteFiles && await this.deps.training.hasTraining(userId)) sourceSkipped++
+      else { await this.deps.training.saveTraining(userId, importedTraining); sourceImported++ }
+    }
     let copied = 0; let skipped = 0; let importedProfile: CandidateProfile | undefined
     for (const [path, content] of archive.files) {
       const parts = path.split('/').filter(Boolean)
       if (parts.length < 4 || parts[0] !== 'data' || parts[1] !== 'users') continue
       const relative = parts.slice(3).join('/')
       if (!relative || relative.split('/').some((part) => part === '..' || part === '.index_cache' || part === '__pycache__')) continue
+      if (this.deps.training && relative === 'settings.json') continue
       if (relative === 'profile/profile.json') { importedProfile = profileFrom(content); copied += 1; continue }
       if (!options.overwriteFiles && await this.deps.files.exists(userId, relative)) { skipped += 1; continue }
       await this.deps.files.write(userId, relative, content); copied += 1
@@ -75,6 +120,7 @@ export class DataMigrationService implements DataMigrationUseCases {
       profile.updated_at = new Date().toISOString()
     })
     await this.deps.database.invalidateDerivedData(userId)
-    return { ok: true, schema_version: archive.manifest.schema_version, current_schema_version: DATA_ARCHIVE_SCHEMA_VERSION, db_inserted: db.inserted, db_skipped: db.skipped, files_copied: copied, files_skipped: skipped, requires_reindex: true }
+    return { ok: true, schema_version: archive.manifest.schema_version, current_schema_version: DATA_ARCHIVE_SCHEMA_VERSION, db_inserted: db.inserted, db_skipped: db.skipped, files_copied: copied, files_skipped: skipped,
+      ...(this.deps.training ? { source_imported: sourceImported, source_skipped: sourceSkipped } : {}), requires_reindex: true }
   }
 }

@@ -21,7 +21,7 @@ beforeEach(async () => {
   await users.create({ id: account, email: 'owner@example.test', password: 'test-only:synthetic-password', name: '测试账户' })
   sessions = new WebSessionService(users, new BunWebSessionRepository(db))
   db.exec('CREATE TABLE fixture_source(account TEXT,type TEXT,id TEXT,content TEXT,PRIMARY KEY(account,type,id))')
-  sync = new BunSyncRepository(db, [fixtureAdapter('training_preferences')], { mode: 'server', authorize: principal => grants.validPrincipal(principal) })
+  sync = new BunSyncRepository(db, [fixtureAdapter('training_preferences')], { mode: 'server', authorize: principal => grants.validPrincipal(principal), authorizeSource: () => true })
   grants = new BunNativeGrantRepository(db, new AesGcmSyncSecretCodec(randomBytes(32).toString('base64url')),
     () => sync.info())
   const registration = { allowRegistration: false }

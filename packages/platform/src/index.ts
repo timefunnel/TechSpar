@@ -28,6 +28,7 @@ export type AppConfig = {
   port: number
   webDir?: string
   webAuthentication?: { origin: string; tokenRecoveryKey: string }
+  allowSourceMigration: boolean
 }
 
 const truthy = new Set(['1', 'true', 'yes', 'on'])
@@ -53,6 +54,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const baseDir = resolve(env.TECHSPAR_BASE_DIR || process.cwd())
   const dataDir = resolve(baseDir, env.TECHSPAR_DATA_DIR || 'data')
   const authMode = env.TECHSPAR_AUTH_MODE ?? 'bearer'
+  const migration = env.TECHSPAR_SOURCE_MIGRATION ?? '0'
+  if (migration !== '0' && migration !== '1') throw new Error('TECHSPAR_SOURCE_MIGRATION must be 0 or 1')
   if (authMode !== 'bearer' && authMode !== 'cookie') throw new Error('TECHSPAR_AUTH_MODE must be bearer or cookie')
   if (env.TECHSPAR_DESKTOP_MODE === '1' && authMode !== 'bearer') throw new Error('Desktop sidecar requires local bearer authentication')
   let webAuthentication: AppConfig['webAuthentication']
@@ -96,6 +99,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port: parseNonNegativeNumber(env.PORT, 8000, 'PORT'),
     ...(env.TECHSPAR_WEB_DIR ? { webDir: resolve(env.TECHSPAR_WEB_DIR) } : {}),
     ...(webAuthentication ? { webAuthentication } : {}),
+    allowSourceMigration: migration === '1',
   }
 }
 
@@ -144,6 +148,14 @@ export class JoseTokenService implements TokenService {
       throw error
     }
   }
+  async principal(token: string): Promise<{ accountId: string; authVersion: number; expiresAt: number } | undefined> {
+    try {
+      const { payload } = await jwtVerify(token, jwtKey(this.secret), { algorithms: ['HS256'], currentDate: new Date(this.now()), requiredClaims: ['sub', 'exp', 'av'] })
+      if (!payload.sub || typeof payload.av !== 'number' || !Number.isSafeInteger(payload.av) || payload.av < 0 || typeof payload.exp !== 'number' ||
+        !Number.isSafeInteger(payload.exp * 1000) || !this.authorizationVersion || this.authorizationVersion(payload.sub) !== payload.av) return undefined
+      return { accountId: payload.sub, authVersion: payload.av, expiresAt: payload.exp * 1000 }
+    } catch (error) { if (error instanceof errors.JOSEError) return undefined; throw error }
+  }
 }
 
 export class ShortUuidGenerator implements IdGenerator {
@@ -163,3 +175,5 @@ export * from './voiceprint-repository.ts'
 export * from './sync-secret-codec.ts'
 export * from './device-proof-verifier.ts'
 export * from './native-oauth-protocol.ts'
+export * from './source-mutation-scope.ts'
+export * from './training-source-migration.ts'

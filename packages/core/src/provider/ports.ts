@@ -53,6 +53,11 @@ export interface ProviderSettingsRepository {
   loadSystem(): Promise<{ allow_registration: boolean } | undefined>
   saveSystem(value: { allow_registration: boolean }): Promise<void>
 }
+export interface TrainingPreferencesStore {
+  loadTraining(userId: string): Promise<TrainingSettings>
+  saveTraining(userId: string, value: TrainingSettings): Promise<void>
+  hasTraining(userId: string): Promise<boolean>
+}
 
 export interface VectorIndexControl {
   invalidateUser(userId: string): Promise<void>

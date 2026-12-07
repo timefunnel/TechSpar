@@ -50,8 +50,8 @@ export class ReplicaHarness {
     db.exec('CREATE TABLE IF NOT EXISTS fixture_source(account TEXT,type TEXT,id TEXT,content TEXT,PRIMARY KEY(account,type,id));')
     this.databases.push(db)
     const store = new BunSyncRepository(db, this.adapters, name === 'server'
-      ? { mode: 'server', authorize: p => this.authorized && p.accountId === CLOUD_ACCOUNT && p.generation === '1' && p.authVersion === 1 }
-      : { mode: 'replica' })
+      ? { mode: 'server', authorize: p => this.authorized && p.accountId === CLOUD_ACCOUNT && p.generation === '1' && p.authVersion === 1, authorizeSource: () => true }
+      : { mode: 'replica', authorizeSource: () => true })
     this.stores.set(name, store)
     return store
   }

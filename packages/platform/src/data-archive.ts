@@ -176,7 +176,7 @@ async function atomicBytes(path: string, bytes: Uint8Array): Promise<void> {
 }
 
 export class FileMigrationStore implements MigrationFileStore {
-  constructor(private readonly dataDir: string, private readonly voiceprintMasterKey?: string) {}
+  constructor(private readonly dataDir: string, private readonly voiceprintMasterKey?: string, private readonly migratedTraining = false) {}
   private users(): string { return join(this.dataDir, 'users') }
   private user(userId: string): string { return inside(this.users(), safeUser(userId)) }
 
@@ -188,9 +188,11 @@ export class FileMigrationStore implements MigrationFileStore {
         const path = join(directory, entry.name)
         if (entry.isDirectory()) await walk(path)
         else if (entry.isFile() && (includeSensitive || !SENSITIVE_FILES.has(entry.name))) {
+          const archivePath = `${archivePrefix}/${relative(root, path).split(sep).join('/')}`
+          if (this.migratedTraining && /^data\/users\/[A-Za-z0-9_-]+\/settings\.json$/.test(archivePath)) continue
           let bytes = await readFile(path)
           if (entry.name === 'voiceprint.json' && this.voiceprintMasterKey) bytes = Buffer.from(voiceprintToPortable(bytes, this.voiceprintMasterKey))
-          output.set(`${archivePrefix}/${relative(root, path).split(sep).join('/')}`, bytes)
+          output.set(archivePath, bytes)
         }
       }
     }
@@ -198,6 +200,12 @@ export class FileMigrationStore implements MigrationFileStore {
   }
   exportPersonal(userId: string, includeSensitive: boolean): Promise<Map<string, Uint8Array>> { return this.collect(this.user(userId), `data/users/${safeUser(userId)}`, includeSensitive) }
   exportSystem(): Promise<Map<string, Uint8Array>> { return this.collect(this.users(), 'data/users', true) }
-  exists(userId: string, relativePath: string): Promise<boolean> { return present(inside(this.user(userId), relativePath)) }
-  write(userId: string, relativePath: string, bytes: Uint8Array): Promise<void> { return atomicBytes(inside(this.user(userId), relativePath), relativePath === 'voiceprint.json' && this.voiceprintMasterKey ? voiceprintFromPortable(bytes, this.voiceprintMasterKey) : bytes) }
+  exists(userId: string, relativePath: string): Promise<boolean> {
+    if (this.migratedTraining && relativePath === 'settings.json') return Promise.reject(new Error('Training source migrated; legacy preference files are disabled'))
+    return present(inside(this.user(userId), relativePath))
+  }
+  write(userId: string, relativePath: string, bytes: Uint8Array): Promise<void> {
+    if (this.migratedTraining && relativePath === 'settings.json') return Promise.reject(new Error('Training source migrated; legacy preference files are disabled'))
+    return atomicBytes(inside(this.user(userId), relativePath), relativePath === 'voiceprint.json' && this.voiceprintMasterKey ? voiceprintFromPortable(bytes, this.voiceprintMasterKey) : bytes)
+  }
 }

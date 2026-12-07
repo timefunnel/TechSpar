@@ -2,7 +2,8 @@ import { Database } from 'bun:sqlite'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import type { MigrationDatabase } from '@techspar/core'
+import { AppError, type MigrationDatabase, type TrainingSettings } from '@techspar/core'
+import { TrainingSettingsSchema } from '@techspar/contracts'
 
 const TABLES = {
   sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, mode TEXT NOT NULL, topic TEXT, meta TEXT DEFAULT '{}', questions TEXT DEFAULT '[]', transcript TEXT DEFAULT '[]', scores TEXT DEFAULT '[]', weak_points TEXT DEFAULT '[]', overall TEXT DEFAULT '{}', reference_answers TEXT DEFAULT '{}', review TEXT, status TEXT DEFAULT 'ongoing', review_error TEXT, user_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)` },
@@ -11,6 +12,7 @@ const TABLES = {
   copilot_preps: { primary: 'prep_id', ddl: `CREATE TABLE IF NOT EXISTS copilot_preps (prep_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company TEXT DEFAULT '', position TEXT DEFAULT '', jd_text TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'running', progress TEXT DEFAULT '', error TEXT DEFAULT '', result TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)` },
   copilot_realtime_sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS copilot_realtime_sessions (session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, prep_id TEXT NOT NULL, conversation TEXT NOT NULL DEFAULT '[]', last_node_id TEXT, turn_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)` },
 } as const
+const EXPORT_TABLES = { ...TABLES, training_preferences: { primary: 'user_id', ddl: 'CREATE TABLE training_preferences(user_id TEXT PRIMARY KEY,num_questions INTEGER NOT NULL,divergence INTEGER NOT NULL)' } }
 
 function exists(database: Database, table: string): boolean { return Boolean(database.query<{ present: number }, { $table: string }>("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = $table").get({ $table: table })) }
 function columns(database: Database, table: string): string[] { return database.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((row) => row.name) }
@@ -34,7 +36,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     const directory = await mkdtemp(join(tmpdir(), 'techspar-export-db-')); const destination = join(directory, 'interviews.db')
     const source = new Database(this.path, { readonly: true }); const target = new Database(destination, { create: true })
     try {
-      for (const [table, spec] of Object.entries(TABLES)) {
+      for (const [table, spec] of Object.entries(EXPORT_TABLES)) {
         target.exec(spec.ddl)
         if (!exists(source, table)) continue
         const common = columns(source, table).filter((column) => columns(target, table).includes(column))
@@ -55,6 +57,27 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     const source = new Database(this.path, { readonly: true })
     try { source.exec(`VACUUM INTO '${destination.replaceAll("'", "''")}'`); source.close(); return await readFile(destination) }
     finally { try { source.close() } catch {} await rm(directory, { recursive: true, force: true }) }
+  }
+  async trainingSnapshot(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, TrainingSettings>> {
+    const directory = await mkdtemp(join(tmpdir(), 'techspar-source-snapshot-')), path = join(directory, 'snapshot.sqlite')
+    await Bun.write(path, bytes)
+    let snapshot: Database | undefined
+    try {
+      snapshot = new Database(path, { readonly: true })
+      const result = new Map<string, TrainingSettings>()
+      if (!exists(snapshot, 'training_preferences')) return result
+      const fields = columns(snapshot, 'training_preferences')
+      if (fields.length !== 3 || !['user_id', 'num_questions', 'divergence'].every(field => fields.includes(field)))
+        throw new AppError('归档训练偏好源结构无法识别', 400, 'archive_upgrade_required')
+      const rows = snapshot.query<{ user_id: string; num_questions: number; divergence: number }, []>('SELECT user_id,num_questions,divergence FROM training_preferences').all()
+      for (const row of rows) {
+        if (!/^[A-Za-z0-9_-]{1,200}$/.test(row.user_id) || (expectedOwner !== undefined && row.user_id !== expectedOwner)) throw new AppError('归档包含其他账户的训练偏好', 400, 'archive_account_mismatch')
+        const value = TrainingSettingsSchema.strict().safeParse({ num_questions: row.num_questions, divergence: row.divergence })
+        if (!value.success) throw new AppError('归档训练偏好无效', 400, 'invalid_archive_training')
+        result.set(row.user_id, value.data)
+      }
+      return result
+    } finally { snapshot?.close(); await rm(directory, { recursive: true }) }
   }
 
   async importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite') {

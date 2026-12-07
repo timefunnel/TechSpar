@@ -68,6 +68,7 @@ async function backendLaunch(): Promise<BackendLaunch> {
     SYNC_TOKEN_RECOVERY_KEY: '',
     TECHSPAR_SYNC_HOST_ORIGIN: syncBridge!.origin,
     TECHSPAR_PRIVATE_SYNC_CAPABILITY: syncBridge!.capability,
+    TECHSPAR_SOURCE_MIGRATION: '1',
   }
   if (app.isPackaged) {
     const executable = join(process.resourcesPath, 'backend', process.platform === 'win32' ? 'techspar-api.exe' : 'techspar-api')

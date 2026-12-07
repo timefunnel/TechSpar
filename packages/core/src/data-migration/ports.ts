@@ -1,6 +1,8 @@
 import type { UserRepository } from '../account/ports.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { CandidateProfileRepository } from '../profile/ports.ts'
+import type { TrainingPreferencesStore } from '../provider/ports.ts'
+import type { TrainingSettings } from '../provider/model.ts'
 
 export const DATA_ARCHIVE_SCHEMA_VERSION = 2
 export const MAX_ARCHIVE_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -12,6 +14,7 @@ export type ArchiveManifest = {
   backup_kind: 'personal' | 'system'
   includes_sensitive_credentials: boolean
   source?: string
+  source_modules?: string[]
 }
 export type ArchiveContents = { manifest?: ArchiveManifest; database?: Uint8Array; files: Map<string, Uint8Array>; directories?: string[] }
 
@@ -26,6 +29,7 @@ export interface MigrationDatabase {
   importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite'): Promise<{ inserted: number; skipped: number }>
   rebuiltStats(userId: string): Promise<Record<string, unknown>>
   invalidateDerivedData(userId: string): Promise<void>
+  trainingSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, TrainingSettings>>
 }
 
 export interface MigrationFileStore {
@@ -47,4 +51,5 @@ export type DataMigrationDependencies = {
   files: MigrationFileStore
   profiles: CandidateProfileRepository
   users: UserRepository
+  training?: TrainingPreferencesStore
 }
