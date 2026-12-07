@@ -1,0 +1,147 @@
+import { afterEach, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { SyncWorkspaceService, type CopilotSessionState, type SourceWriterFence } from '@techspar/core'
+import { BunCopilotRepository, BunCopilotSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunUserRepository } from '@techspar/db'
+import { AsyncSourceMutationScope } from '@techspar/platform'
+import { blobTransport } from './helpers/blob-transport.ts'
+import { copilotAcceptedResult, copilotSourceAt as at } from '../helpers/copilot-source-data.ts'
+
+const databases: Database[] = []
+afterEach(() => { for (const database of databases.splice(0).reverse()) database.close() })
+async function fixture(mode: 'server' | 'replica' = 'replica', accountId = 'owner') {
+  const database = new Database(':memory:'); databases.push(database)
+  const users = new BunUserRepository(database, `${accountId}@example.test`); users.initialize(); await users.create({ id: accountId, email: `${accountId}@example.test`, password: 'unused', name: '合成 Copilot 账户' })
+  const scope = new AsyncSourceMutationScope(id => users.authorizationVersion(id)); let allowed = true, lateRevoke = false, fences: readonly SourceWriterFence[] | undefined, token: string | null = null
+  const blobs: BunSyncBlobRepository = new BunSyncBlobRepository(database, { accountByteLimit: 100 * 1024 * 1024, serverEpoch: () => sync.info().epoch, authorizeSource: id => allowed && scope.permits(id), authorizeDevice: principal => allowed && principal.accountId === accountId })
+  const repository: BunCopilotSourceRepository = new BunCopilotSourceRepository(database, blobs, { run: (id, keys, action) => sync.sourceTransaction(id, keys, action) }, () => sync.info().instanceId, id => allowed && scope.permits(id), () => false, () => token, () => fences)
+  const adapters = repository.sources.map(source => ({ ...source, validateReferences(db: Database, account: string) { source.validateReferences?.(db, account); if (lateRevoke) allowed = false } }))
+  const sync: BunSyncRepository = new BunSyncRepository(database, adapters, mode === 'server' ? { mode, authorize: principal => allowed && principal.accountId === accountId, authorizeSource: id => allowed && scope.permits(id), validateAttachment: (id, ref) => blobs.requireReference(id, ref) } : { mode, authorizeSource: id => allowed && scope.permits(id), validateAttachment: (id, ref) => blobs.requireReference(id, ref) })
+  database.query('INSERT INTO source_migrations VALUES (?,?,?,?,?)').run('copilot', 1, '{}', '', at)
+  const edit = <T>(action: () => T) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600000, guard: () => true }, action)
+  const ready = async (id = crypto.randomUUID()) => { await edit(() => repository.createPrep({ prepId: id, userId: accountId, company: '合成公司', position: '合成岗位', jdText: '合成原 JD' })); await edit(() => repository.completePrep(id, accountId, copilotAcceptedResult())); return id }
+  return { database, users, scope, accountId, blobs, repository, sync, edit, ready, revoke: () => { allowed = false }, revokeBeforeCommit: () => { lateRevoke = true }, task: (value: string | null, expected?: readonly SourceWriterFence[]) => { token = value; fences = expected } }
+}
+const state = (userId: string, prepId: string, id = crypto.randomUUID()): CopilotSessionState => ({ session_id: id, user_id: userId, prep_id: prepId, conversation: [{ role: 'hr', text: '原问题', at }], last_node_id: 'root', turn_count: 1, status: 'active', created_at: at, updated_at: at })
+function connect(server: Awaited<ReturnType<typeof fixture>>, desktop: Awaited<ReturnType<typeof fixture>>) {
+  const info = server.sync.info(), identity = { localAccountId: desktop.accountId, cloudAccountId: server.accountId, origin: 'https://sync.example.test', serverInstanceId: info.instanceId, epoch: info.epoch, generation: '1', deviceId: '1509325e-b438-4f0f-8ab5-7b67dc7166f4' }
+  const service = new SyncWorkspaceService(desktop.sync, (_id, guard) => blobTransport(server, desktop, guard), async () => {})
+  return () => service.synchronize(identity)
+}
+
+test('Copilot source writes SQL and checkpoint together, and activated legacy writers are rejected', async () => {
+  const f = await fixture(), id = await f.ready(), session = state(f.accountId, id)
+  await f.edit(() => f.repository.saveSession(session))
+  expect(session.conversation[0]!.message_id).toBeString()
+  expect(await f.repository.loadSession(session.session_id, f.accountId)).toMatchObject({ conversation: session.conversation, source_revision: '1', read_only: false })
+  const old = new BunCopilotRepository(f.database); old.initialize()
+  await expect(old.completePrep(id, f.accountId, {})).rejects.toThrow('copilot_source_write_required')
+  await expect(old.saveSession({ ...session, conversation: [] })).rejects.toThrow('copilot_source_write_required')
+  expect(await f.repository.getPrep(id, f.accountId)).toMatchObject({ status: 'done', result: copilotAcceptedResult(), source_revision: '2' })
+})
+
+test('private Copilot progress/failure does not change the public source, and accepted results survive an explicit local error', async () => {
+  const f = await fixture(), id = await f.ready(), before = f.sync.workspaceStatus(f.accountId).localSequence
+  await f.edit(() => f.repository.updatePrepProgress(id, f.accountId, '本机正在绑定'))
+  await f.edit(() => f.repository.failPrep(id, f.accountId, '本机绑定失败'))
+  expect(await f.repository.getPrep(id, f.accountId)).toMatchObject({ status: 'error', error: '本机绑定失败', result: copilotAcceptedResult() })
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  await f.edit(() => f.repository.completePrep(id, f.accountId, copilotAcceptedResult()))
+  expect(await f.repository.getPrep(id, f.accountId)).toMatchObject({ status: 'done', error: '' })
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+})
+
+test('three Copilot replicas copy accepted prep and conversation without claiming remote execution rights or producing echoes', async () => {
+  const s = await fixture('server', 'cloud'), a = await fixture(), b = await fixture('replica', 'other-owner'), syncA = connect(s, a), syncB = connect(s, b)
+  await syncA(); await syncB()
+  const id = await a.ready(), session = state(a.accountId, id)
+  await a.edit(() => a.repository.saveSession(session))
+  const before = session.source_revision
+  await syncA(); expect((await a.repository.loadSession(session.session_id, a.accountId))!.source_revision).toBe(before)
+  await syncB()
+  expect(await b.repository.getPrep(id, b.accountId)).toMatchObject({ status: 'done', result: copilotAcceptedResult(), read_only: true })
+  const remote = (await b.repository.loadSession(session.session_id, b.accountId))!
+  expect(remote).toMatchObject({ conversation: session.conversation, read_only: true, status: 'active' })
+  await expect(b.edit(() => b.repository.saveSession(remote))).rejects.toThrow('其他设备')
+  await expect(b.edit(() => b.repository.updatePrepProgress(id, b.accountId, '不得领取远端执行权'))).rejects.toThrow('其他设备')
+  expect(await syncB()).toMatchObject({ edits: 0, conflicts: 0 })
+})
+
+test('Copilot stale snapshots and altered accepted history are rejected atomically, while original messages and outputs remain', async () => {
+  const f = await fixture(), id = await f.ready(), original = state(f.accountId, id)
+  await f.edit(() => f.repository.saveSession(original))
+  const stale = structuredClone(original), output = { output_id: crypto.randomUUID(), input_message_id: original.conversation[0]!.message_id!, input_manifest_hash: 'a'.repeat(64), accepted_at: at, kind: 'answer' as const, text: '已接受原答案' }
+  original.outputs = [output]; await f.edit(() => f.repository.saveSession(original))
+  const before = f.sync.workspaceStatus(f.accountId).localSequence
+  await expect(f.edit(() => f.repository.saveSession(stale))).rejects.toThrow('版本已变化')
+  await expect(f.edit(() => f.repository.saveSession({ ...original, outputs: [] }))).rejects.toThrow('不可覆盖或移除')
+  await expect(f.edit(() => f.repository.saveSession({ ...original, conversation: [{ ...original.conversation[0]!, text: '覆盖原问题' }] }))).rejects.toThrow('原输入不可覆盖')
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  expect(await f.repository.loadSession(original.session_id, f.accountId)).toMatchObject({ outputs: [output], conversation: [{ text: '原问题' }] })
+})
+
+test('completed Copilot prep cannot be overwritten and source deletion does not allow the old identity to revive', async () => {
+  const f = await fixture(), id = await f.ready(), before = f.sync.workspaceStatus(f.accountId).localSequence
+  await expect(f.edit(() => f.repository.completePrep(id, f.accountId, { ...copilotAcceptedResult(), resume_context: '其他输入' }))).rejects.toThrow('不可覆盖')
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  const session = state(f.accountId, id); await f.edit(() => f.repository.saveSession(session))
+  expect(await f.edit(() => f.repository.deletePrep(id, f.accountId))).toBeTrue()
+  expect(await f.repository.loadSession(session.session_id, f.accountId)).toBeUndefined()
+  await expect(f.edit(() => f.repository.completePrep(id, f.accountId, copilotAcceptedResult()))).rejects.toThrow('已删除')
+  await expect(f.edit(() => f.repository.createPrep({ prepId: id, userId: f.accountId, company: '', position: '', jdText: '合成原 JD' }))).rejects.toThrow('new identity')
+})
+
+test('a registered Copilot fence rejects another writer revision, and revoked source authorization cannot publish', async () => {
+  const f = await fixture(), id = crypto.randomUUID()
+  await f.edit(() => f.repository.createPrep({ prepId: id, userId: f.accountId, company: '', position: '', jdText: '合成原 JD' }))
+  const fence = f.edit(() => f.repository.captureFence(f.accountId, 'copilot_prep', id))
+  await f.edit(() => f.repository.completePrep(id, f.accountId, copilotAcceptedResult()))
+  f.task('worker-one', [fence])
+  await expect(f.edit(() => f.repository.updatePrepProgress(id, f.accountId, '旧任务执行'))).rejects.toThrow('源版本或 writer 代际已变化')
+  f.task(null); f.revoke()
+  await expect(f.edit(() => f.repository.createPrep({ prepId: crypto.randomUUID(), userId: f.accountId, company: '', position: '', jdText: '合成原 JD' }))).rejects.toThrow()
+})
+
+test('a final source authorization failure rolls back SQL, blob and queue without mutating the caller checkpoint', async () => {
+  const f = await fixture(), id = await f.ready(), session = state(f.accountId, id), original = structuredClone(session), before = f.sync.workspaceStatus(f.accountId).localSequence, blobs = f.database.query('SELECT 1 FROM sync_blobs').all().length
+  f.revokeBeforeCommit()
+  await expect(f.edit(() => f.repository.saveSession(session))).rejects.toThrow()
+  expect(session).toEqual(original)
+  expect(f.database.query('SELECT 1 FROM copilot_realtime_sessions').all()).toEqual([])
+  expect(f.database.query('SELECT 1 FROM sync_blobs').all()).toHaveLength(blobs)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+})
+
+test('Copilot list and source inventory read committed headers, and corrupted SQL cannot be hidden by the checkpoint blob', async () => {
+  const f = await fixture(), id = await f.ready(), read = f.blobs.read.bind(f.blobs)
+  f.blobs.read = () => { throw new Error('Listing must not read checkpoint bodies') }
+  try {
+    expect(await f.repository.listPreps(f.accountId)).toMatchObject([{ prep_id: id, jd_excerpt: '合成原 JD', status: 'done' }])
+    expect(f.repository.sources.flatMap(source => [...source.list(f.database, f.accountId)])).toHaveLength(1)
+  } finally { f.blobs.read = read }
+  f.database.exec('DROP TRIGGER copilot_preps_source_update')
+  f.database.query('UPDATE copilot_preps SET result=? WHERE prep_id=?').run('{broken raw SQL', id)
+  await expect(f.repository.getPrep(id, f.accountId)).rejects.toThrow('原记录 JSON 无效')
+})
+
+test('Copilot parent deletion uses bounded groups and a final SQL failure rolls back all 125 child deletions', async () => {
+  const f = await fixture(), id = await f.ready()
+  for (let index = 0; index < 125; index++) await f.edit(() => f.repository.saveSession(state(f.accountId, id)))
+  const before = f.sync.workspaceStatus(f.accountId).localSequence
+  f.database.exec("CREATE TRIGGER synthetic_parent_delete_failure BEFORE DELETE ON copilot_preps BEGIN SELECT RAISE(ABORT,'synthetic final parent delete failure'); END")
+  await expect(f.edit(() => f.repository.deletePrep(id, f.accountId))).rejects.toThrow('synthetic final parent delete failure')
+  expect(f.database.query('SELECT 1 FROM copilot_realtime_sessions').all()).toHaveLength(125)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  f.database.exec('DROP TRIGGER synthetic_parent_delete_failure')
+  expect(await f.edit(() => f.repository.deletePrep(id, f.accountId))).toBeTrue()
+  expect(f.database.query('SELECT 1 FROM copilot_realtime_sessions').all()).toEqual([])
+})
+
+test('an incomplete remote preparation never inherits another device running/error state', async () => {
+  const s = await fixture('server', 'cloud'), d = await fixture(), synchronize = connect(s, d), id = crypto.randomUUID()
+  await synchronize()
+  await d.edit(() => d.repository.createPrep({ prepId: id, userId: d.accountId, company: '', position: '', jdText: '未完成原输入' }))
+  await d.edit(() => d.repository.failPrep(id, d.accountId, '本机未知执行结果'))
+  await synchronize()
+  expect(await s.repository.getPrep(id, s.accountId)).toMatchObject({ status: 'prepared', progress: '', error: '', result: null, read_only: true })
+  expect(await d.repository.getPrep(id, d.accountId)).toMatchObject({ status: 'error', error: '本机未知执行结果', read_only: false })
+})

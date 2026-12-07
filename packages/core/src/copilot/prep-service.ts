@@ -34,13 +34,13 @@ export class CopilotPrepService implements CopilotPrepUseCases {
   async get(context: RequestContext, prepId: string): Promise<Record<string, unknown>> {
     const prep = await this.deps.repository.getPrep(prepId, id(context))
     if (!prep) throw new AppError('Prep session not found', 404)
-    const response: Record<string, unknown> = { status: prep.status, progress: prep.progress, error: prep.error, company: prep.company, position: prep.position }
+    const response: Record<string, unknown> = { status: prep.status, progress: prep.progress, error: prep.error, company: prep.company, position: prep.position, ...(prep.read_only === undefined ? {} : { read_only: prep.read_only }) }
     if (prep.status === 'done' && prep.result) for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints']) response[key] = prep.result[key] ?? (key.endsWith('map') || key.endsWith('hints') ? [] : '')
     return response
   }
 
   async list(context: RequestContext): Promise<Array<Record<string, unknown>>> {
-    return (await this.deps.repository.listPreps(id(context))).map((prep) => ({ prep_id: prep.prep_id, company: prep.company, position: prep.position, jd_excerpt: prep.jd_text.slice(0, 80), status: prep.status, progress: prep.progress, created_at: prep.created_at }))
+    return (await this.deps.repository.listPreps(id(context))).map((prep) => ({ prep_id: prep.prep_id, company: prep.company, position: prep.position, jd_excerpt: prep.jd_excerpt, status: prep.status, progress: prep.progress, created_at: prep.created_at, ...(prep.read_only === undefined ? {} : { read_only: prep.read_only }) }))
   }
 
   async tree(context: RequestContext, prepId: string): Promise<Record<string, unknown>> {

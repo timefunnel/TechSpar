@@ -36,3 +36,5 @@ export type SyncCopilotPrepCheckpoint = z.infer<typeof SyncCopilotPrepCheckpoint
 export type SyncCopilotSessionPayload = z.infer<typeof SyncCopilotSessionPayloadSchema>
 export type SyncCopilotSessionCheckpoint = z.infer<typeof SyncCopilotSessionCheckpointSchema>
 export type SyncCopilotOutput = z.infer<typeof SyncCopilotOutputSchema>
+// Private SQL runtime only; this schema is never a replicated entity payload.
+export const CopilotLocalRuntimeSchema = z.strictObject({ status: z.enum(['running', 'error']), progress: z.string(), error: z.string() })

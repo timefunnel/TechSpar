@@ -83,7 +83,7 @@ function normalizedProfileArtifact(content: SyncContent): SyncContent {
 }
 export function sameSyncEntityContent(key: SyncEntityKey, left: SyncContent | null, right: SyncContent | null): boolean {
   if (key.type === 'profile_artifact') return sameSyncContent(left ? normalizedProfileArtifact(left) : null, right ? normalizedProfileArtifact(right) : null)
-  const hasFieldBlobs = ['resume_document', 'resume_pdf', 'knowledge_document', 'high_frequency', 'interview_session', 'profile_baseline', 'profile_event', 'profile_artifact'].includes(key.type)
+  const hasFieldBlobs = ['resume_document', 'resume_pdf', 'knowledge_document', 'high_frequency', 'interview_session', 'profile_baseline', 'profile_event', 'profile_artifact', 'copilot_prep', 'copilot_session'].includes(key.type)
   return sameSyncContent(hasFieldBlobs && left ? normalizedResumeContent(left, key.type === 'resume_document') : left,
     hasFieldBlobs && right ? normalizedResumeContent(right, key.type === 'resume_document') : right)
 }

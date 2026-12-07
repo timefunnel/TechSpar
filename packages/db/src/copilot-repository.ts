@@ -1,17 +1,14 @@
 import { Database } from 'bun:sqlite'
-import type { CopilotPrepRecord, CopilotRepository, CopilotSessionState } from '@techspar/core'
+import { AppError, type CopilotPrepRecord, type CopilotPrepListEntry, type CopilotRepository, type CopilotSessionState } from '@techspar/core'
 
 type PrepRow = Omit<CopilotPrepRecord, 'result'> & { result: string | null }
 type SessionRow = Omit<CopilotSessionState, 'conversation'> & { conversation: string }
-function json<T>(value: string | null | undefined, fallback: T): T { try { return value ? JSON.parse(value) as T : fallback } catch { return fallback } }
+function json<T>(value: string | null | undefined, empty: T): T { if (value == null) return empty; try { return JSON.parse(value) as T } catch { throw new AppError('Copilot 数据 JSON 无效，原记录保留', 409, 'invalid_copilot_source') } }
 function prep(row: PrepRow): CopilotPrepRecord { return { ...row, result: json<Record<string, unknown> | null>(row.result, null) } }
 function session(row: SessionRow): CopilotSessionState { return { ...row, conversation: json(row.conversation, []) } }
 
-export class BunCopilotRepository implements CopilotRepository {
-  private readonly sqlite: Database
-  constructor(path: string) { this.sqlite = new Database(path, { create: true }); this.sqlite.exec('PRAGMA journal_mode = WAL'); this.sqlite.exec('PRAGMA busy_timeout = 5000') }
-  initialize(): void {
-    this.sqlite.exec(`
+export function initializeCopilotBusinessSchema(database: Database): void {
+    database.exec(`
       CREATE TABLE IF NOT EXISTS copilot_preps (
         prep_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company TEXT DEFAULT '', position TEXT DEFAULT '', jd_text TEXT DEFAULT '',
         status TEXT NOT NULL DEFAULT 'running', progress TEXT DEFAULT '', error TEXT DEFAULT '', result TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -24,12 +21,18 @@ export class BunCopilotRepository implements CopilotRepository {
       );
       CREATE INDEX IF NOT EXISTS idx_copilot_realtime_user ON copilot_realtime_sessions(user_id, updated_at DESC);
     `)
-  }
+}
+
+export class BunCopilotRepository implements CopilotRepository {
+  private readonly sqlite: Database
+  private readonly ownsDatabase: boolean
+  constructor(source: string | Database) { this.ownsDatabase = typeof source === 'string'; this.sqlite = typeof source === 'string' ? new Database(source, { create: true }) : source; this.sqlite.exec('PRAGMA busy_timeout = 5000'); this.sqlite.exec('PRAGMA journal_mode = WAL') }
+  initialize(): void { initializeCopilotBusinessSchema(this.sqlite) }
   async createPrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): Promise<void> {
     this.sqlite.query("INSERT INTO copilot_preps (prep_id, user_id, company, position, jd_text, status, progress, error) VALUES ($id, $userId, $company, $position, $jd, 'running', '初始化中...', '')").run({ $id: input.prepId, $userId: input.userId, $company: input.company, $position: input.position, $jd: input.jdText })
   }
   async getPrep(prepId: string, userId: string): Promise<CopilotPrepRecord | undefined> { const row = this.sqlite.query<PrepRow, { $id: string; $userId: string }>('SELECT * FROM copilot_preps WHERE prep_id = $id AND user_id = $userId').get({ $id: prepId, $userId: userId }); return row ? prep(row) : undefined }
-  async listPreps(userId: string): Promise<CopilotPrepRecord[]> { return this.sqlite.query<PrepRow, { $userId: string }>('SELECT * FROM copilot_preps WHERE user_id = $userId ORDER BY created_at DESC, rowid DESC').all({ $userId: userId }).map(prep) }
+  async listPreps(userId: string): Promise<CopilotPrepListEntry[]> { return this.sqlite.query<CopilotPrepListEntry, [string]>('SELECT prep_id,user_id,company,position,status,progress,error,created_at,substr(jd_text,1,80) AS jd_excerpt FROM copilot_preps WHERE user_id=? ORDER BY created_at DESC,rowid DESC').all(userId) }
   async updatePrepProgress(prepId: string, userId: string, progress: string): Promise<void> { this.sqlite.query("UPDATE copilot_preps SET status = 'running', progress = $progress, error = '' WHERE prep_id = $id AND user_id = $userId").run({ $progress: progress, $id: prepId, $userId: userId }) }
   async completePrep(prepId: string, userId: string, result: Record<string, unknown>): Promise<void> { this.sqlite.query("UPDATE copilot_preps SET status = 'done', progress = '准备完成', error = '', result = $result WHERE prep_id = $id AND user_id = $userId").run({ $result: JSON.stringify(result), $id: prepId, $userId: userId }) }
   async failPrep(prepId: string, userId: string, error: string): Promise<void> { this.sqlite.query("UPDATE copilot_preps SET status = 'error', error = $error WHERE prep_id = $id AND user_id = $userId").run({ $error: error, $id: prepId, $userId: userId }) }
@@ -43,5 +46,5 @@ export class BunCopilotRepository implements CopilotRepository {
       ON CONFLICT(session_id) DO UPDATE SET prep_id = excluded.prep_id, conversation = excluded.conversation, last_node_id = excluded.last_node_id, turn_count = excluded.turn_count, status = excluded.status, updated_at = excluded.updated_at
       WHERE copilot_realtime_sessions.user_id = excluded.user_id`).run({ $id: state.session_id, $userId: state.user_id, $prepId: state.prep_id, $conversation: JSON.stringify(state.conversation), $lastNodeId: state.last_node_id || null, $turnCount: state.turn_count, $status: state.status, $createdAt: state.created_at, $updatedAt: state.updated_at })
   }
-  close(): void { this.sqlite.close() }
+  close(): void { if (this.ownsDatabase) this.sqlite.close() }
 }

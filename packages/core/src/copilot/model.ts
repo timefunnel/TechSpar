@@ -1,4 +1,6 @@
-export type CopilotPrepStatus = 'running' | 'done' | 'error'
+import type { SyncCopilotOutput } from '@techspar/contracts'
+
+export type CopilotPrepStatus = 'prepared' | 'running' | 'done' | 'error'
 
 export type CopilotPrepRecord = {
   prep_id: string
@@ -11,9 +13,12 @@ export type CopilotPrepRecord = {
   error: string
   result?: Record<string, unknown> | null
   created_at: string
+  read_only?: boolean
+  source_revision?: string
 }
 
-export type CopilotConversationTurn = { role: 'hr' | 'candidate'; text: string; at: string }
+export type CopilotConversationTurn = { role: 'hr' | 'candidate'; text: string; at: string; message_id?: string; parent_message_id?: string | null }
+export type CopilotPrepListEntry = Omit<CopilotPrepRecord, 'jd_text' | 'result'> & { jd_excerpt: string }
 
 export type CopilotSessionState = {
   session_id: string
@@ -25,6 +30,9 @@ export type CopilotSessionState = {
   status: 'active' | 'stopped'
   created_at: string
   updated_at: string
+  read_only?: boolean
+  source_revision?: string
+  outputs?: SyncCopilotOutput[]
 }
 
 export type CopilotClientMessage =

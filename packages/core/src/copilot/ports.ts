@@ -5,13 +5,13 @@ import type { RequestContext } from '../kernel/context.ts'
 import type { EmbeddingUseCases, ProviderSettingsRepository, TextGenerationUseCases } from '../provider/ports.ts'
 import type { ResumeUseCases } from '../resume/ports.ts'
 import type { VoiceRoleDetector } from '../voiceprint/ports.ts'
-import type { CopilotClientMessage, CopilotPrepRecord, CopilotServerEvent, CopilotSessionState } from './model.ts'
+import type { CopilotClientMessage, CopilotPrepRecord, CopilotPrepListEntry, CopilotServerEvent, CopilotSessionState } from './model.ts'
 
 export interface CopilotRepository {
   initialize(): void
   createPrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): Promise<void>
   getPrep(prepId: string, userId: string): Promise<CopilotPrepRecord | undefined>
-  listPreps(userId: string): Promise<CopilotPrepRecord[]>
+  listPreps(userId: string): Promise<CopilotPrepListEntry[]>
   updatePrepProgress(prepId: string, userId: string, progress: string): Promise<void>
   completePrep(prepId: string, userId: string, result: Record<string, unknown>): Promise<void>
   failPrep(prepId: string, userId: string, error: string): Promise<void>
