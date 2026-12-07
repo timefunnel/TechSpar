@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto'
 import {
   SYNC_MAX_OPERATIONS, SYNC_MAX_PAGE_BYTES, SYNC_PROTOCOL_VERSION,
   SyncChangeSchema, SyncChangesPageSchema, SyncConflictSchema, SyncContentSchema,
-  SyncEntitySchema, SyncPushSchema, SyncReceiptSchema, SyncSnapshotPageSchema,
+  SyncEntityKeySchema, SyncEntitySchema, SyncPushSchema, SyncReceiptSchema, SyncSnapshotPageSchema,
   type SyncChange, type SyncChangesPage, type SyncConflict, type SyncContent, type SyncEntity,
   type SyncEntityKey, type SyncEntityType, type SyncOperation, type SyncPush, type SyncReceipt, type SyncSnapshotPage, type SyncWorkspaceStatus, type SyncBlobReference,
 } from '@techspar/contracts'
 import {
-  AppError, canonicalSyncJson, deletedSyncContent, mergeSyncContent, sameSyncContent, syncIndependentFields, syncLocalIntent,
+  AppError, canonicalSyncJson, deletedSyncContent, mergeSyncContent, sameSyncContent, sameSyncEntityContent, sameSyncEntityMetadata, sameSyncField, syncIndependentFields, syncLocalIntent,
   type PreparedSyncOperation, type SyncBinding, type SyncPrincipal, type SyncReplicaStore,
 } from '@techspar/core'
 
@@ -26,6 +26,8 @@ export interface SyncSourceAdapter {
   write(database: Database, accountId: string, entityId: string, content: SyncContent): void
   list(database: Database, accountId: string): Iterable<{ key: SyncEntityKey; content: SyncContent }>
   validate(content: SyncContent, entityId: string): void
+  /** Validates attachment-backed business content before any source or conflict is published. */
+  validateContent?(database: Database, accountId: string, entityId: string, content: SyncContent): void
   validateReferences?(database: Database, accountId: string): void
 }
 type SyncRepositoryOptions = ({ mode: 'replica' } | {
@@ -191,9 +193,15 @@ export class BunSyncRepository implements SyncReplicaStore {
     accountId, entity.key.type, entity.key.id, entity.revision, encoded(entity.content))
   }
   private validate(key: SyncEntityKey, value: SyncContent): void {
+    SyncEntityKeySchema.parse(key)
     SyncContentSchema.parse(value)
     this.adapter(key).validate(value, key.id)
     if (bytes(value) > SYNC_MAX_PAGE_BYTES / 4) fail('Source metadata is too large; use an attachment', 'payload_too_large', 413)
+  }
+  private validateOwned(accountId: string, key: SyncEntityKey, value: SyncContent): void {
+    this.validate(key, value)
+    this.validateAttachments(accountId, value)
+    this.adapter(key).validateContent?.(this.database, accountId, key.id, value)
   }
   private emit(accountId: string, groupId: string, event: SyncChange['event'], origin?: { deviceId: string; opId: string }): void {
     if (bytes(event) > SYNC_MAX_PAGE_BYTES) fail('Transaction event exceeds the sync page limit', 'payload_too_large', 413)
@@ -201,8 +209,10 @@ export class BunSyncRepository implements SyncReplicaStore {
       accountId, groupId, origin?.deviceId ?? null, origin?.opId ?? null, encoded(event))
   }
   private publish(accountId: string, key: SyncEntityKey, value: SyncContent, groupId: string, origin?: { deviceId: string; opId: string }): SyncEntity {
-    this.validateAttachments(accountId, value)
+    this.validateOwned(accountId, key, value)
     const before = this.version(accountId, key)
+    if (!value.deleted && (before?.content.deleted || this.get('SELECT 1 FROM sync_retired_entities WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, key.type, key.id)))
+      fail('Deleted sources must be recovered with a new identity', 'source_deleted')
     if (before && sameSyncContent(before.content, value)) return before
     const entity: SyncEntity = { key, revision: String(BigInt(before?.revision ?? '0') + 1n), content: value }
     this.setVersion(accountId, entity)
@@ -219,11 +229,10 @@ export class BunSyncRepository implements SyncReplicaStore {
     const fields = syncIndependentFields(key)
     const object = (payload: SyncContent['payload']): payload is Record<string, SyncContent['payload']> => payload !== null && typeof payload === 'object' && !Array.isArray(payload)
     if (!fields || !before || before.deleted || value.deleted || !object(before.payload) || !object(value.payload) ||
-      !sameSyncContent({ ...before, payload: null }, { ...value, payload: null })) intents.$entity = sequence
+      !sameSyncEntityMetadata(key, before, value)) intents.$entity = sequence
     else {
       for (const field of new Set([...Object.keys(before.payload), ...Object.keys(value.payload)])) {
-        const changed = Object.hasOwn(before.payload, field) !== Object.hasOwn(value.payload, field) ||
-          (Object.hasOwn(before.payload, field) && encoded(before.payload[field]) !== encoded(value.payload[field]))
+        const changed = !sameSyncField(key, before, value, field)
         if (changed) intents[fields.has(field) ? field : '$entity'] = sequence
       }
     }
@@ -261,7 +270,7 @@ export class BunSyncRepository implements SyncReplicaStore {
           const after = this.adapter(key).read(this.database, accountId, key.id)
           if (sameSyncContent(context.before.get(entityKey(key)) ?? null, after)) continue
           const value = after ?? deletedSyncContent()
-          this.validate(key, value)
+          this.validateOwned(accountId, key, value)
           if (this.options.mode === 'server') this.publish(accountId, key, value, context.groupId)
           else this.saveDraft(accountId, key, value, context.groupId, context.before.get(entityKey(key)) ?? null)
         }
@@ -276,7 +285,7 @@ export class BunSyncRepository implements SyncReplicaStore {
   seed(accountId: string): void {
     this.database.transaction(() => {
       for (const adapter of this.adapters.values()) for (const item of adapter.list(this.database, accountId)) {
-        this.validate(item.key, item.content)
+        this.validateOwned(accountId, item.key, item.content)
         if (this.options.mode === 'server') {
           if (!this.version(accountId, item.key)) this.publish(accountId, item.key, item.content, crypto.randomUUID())
         } else if (!this.version(accountId, item.key, 'sync_shadow') &&
@@ -323,8 +332,7 @@ export class BunSyncRepository implements SyncReplicaStore {
           fail('Operation was reused in a different transaction group', 'sync_id_reused')
       }
       const decisions = request.operations.map(op => {
-        this.validate(op.key, op.content)
-        this.validateAttachments(principal.accountId, op.content)
+        this.validateOwned(principal.accountId, op.key, op.content)
         this.validateAttachments(principal.accountId, op.base_content)
         const current = this.version(principal.accountId, op.key)
         for (const id of op.resolves) {
@@ -393,9 +401,9 @@ export class BunSyncRepository implements SyncReplicaStore {
     return event.kind === 'entity' ? event.entity : null
   }
   private saveConflict(accountId: string, conflict: SyncConflict): void {
-    this.validate(conflict.key, conflict.local)
-    if (conflict.base) this.validate(conflict.key, conflict.base)
-    if (conflict.server) this.validate(conflict.key, conflict.server.content)
+    this.validateOwned(accountId, conflict.key, conflict.local)
+    if (conflict.base) this.validateOwned(accountId, conflict.key, conflict.base)
+    if (conflict.server) this.validateOwned(accountId, conflict.key, conflict.server.content)
     for (const value of [conflict.base, conflict.local, conflict.server?.content]) this.validateAttachments(accountId, value)
     this.run(`INSERT INTO sync_conflicts(account_id,conflict_id,entity_type,entity_id,content,resolved) VALUES (?,?,?,?,?,?)
       ON CONFLICT(account_id,conflict_id) DO UPDATE SET
@@ -520,8 +528,7 @@ export class BunSyncRepository implements SyncReplicaStore {
           if (!this.get<{ resolved: number }>('SELECT resolved FROM sync_conflicts WHERE account_id=? AND conflict_id=?', accountId, receipt.conflict.conflict_id)!.resolved)
             this.run('UPDATE sync_drafts SET blocked=1,blocked_by=?,blocked_seq=? WHERE account_id=? AND entity_type=? AND entity_id=?', receipt.conflict.conflict_id, row.local_seq, accountId, key.type, key.id)
         } else {
-          this.validate(key, receipt.entity.content)
-          this.validateAttachments(accountId, receipt.entity.content)
+          this.validateOwned(accountId, key, receipt.entity.content)
           const known = this.version(accountId, key, 'sync_shadow')
           if (known?.revision === receipt.entity.revision && !sameSyncContent(known.content, receipt.entity.content))
             fail('Server returned different content for the same revision', 'invalid_sync_response', 502)
@@ -586,7 +593,7 @@ export class BunSyncRepository implements SyncReplicaStore {
         const previous = this.version(accountId, entity.key, 'sync_shadow')
         if (previous?.revision === entity.revision && !sameSyncContent(previous.content, entity.content))
           fail('Source revision has inconsistent content', 'invalid_sync_response', 502)
-        this.validate(entity.key, entity.content)
+        this.validateOwned(accountId, entity.key, entity.content)
         const own = change.device_id === binding.deviceId && change.op_id
           ? this.get<OutboxRow>('SELECT * FROM sync_outbox WHERE account_id=? AND op_id=?', accountId, change.op_id) : undefined
         if (own) { this.acknowledge(accountId, [{ status: 'accepted', op_id: own.op_id, entity }]); continue }
@@ -634,7 +641,7 @@ export class BunSyncRepository implements SyncReplicaStore {
       const key = input.copyKey ?? originalKey
       if (key.type !== originalKey.type || (input.copyKey && (key.id === originalKey.id || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(key.id))))
         fail('Recovery copies require a new UUID in the same domain', 'invalid_sync_content', 422)
-      this.validate(key, input.content)
+      this.validateOwned(accountId, key, input.content)
       const base = this.version(accountId, key, 'sync_shadow')
       this.adapter(key).write(this.database, accountId, key.id, input.content)
       this.saveDraft(accountId, key, input.content, crypto.randomUUID())
@@ -690,8 +697,7 @@ export class BunSyncRepository implements SyncReplicaStore {
       if (page.next_offset !== null && (page.next_offset !== next || next <= page.offset)) fail('Snapshot page does not advance', 'invalid_sync_response', 502)
       if (next > 20_000) fail('Snapshot exceeds the current workspace capacity', 'quota_exceeded', 413)
       for (const entity of page.entities) {
-        this.validate(entity.key, entity.content)
-        this.validateAttachments(binding.localAccountId, entity.content)
+        this.validateOwned(binding.localAccountId, entity.key, entity.content)
         const identity = `entity:${entityKey(entity.key)}`
         if (this.get('SELECT 1 FROM sync_bootstrap_items WHERE account_id=? AND identity=?', binding.localAccountId, identity)) fail('Duplicate snapshot source', 'invalid_sync_response', 502)
         this.run('INSERT INTO sync_bootstrap_items VALUES (?,?,?)', binding.localAccountId, identity, encoded({ kind: 'entity', entity }))
@@ -742,7 +748,7 @@ export class BunSyncRepository implements SyncReplicaStore {
         const remote = item.entity
         const local = this.adapter(remote.key).read(this.database, accountId, remote.key.id)
         const draft = this.get<DraftRow>('SELECT * FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, remote.key.type, remote.key.id)
-        if (!local || sameSyncContent(local, remote.content) || (previous && !draft)) {
+        if (!local || sameSyncEntityContent(remote.key, local, remote.content) || (previous && !draft)) {
           this.adapter(remote.key).write(this.database, accountId, remote.key.id, remote.content)
           this.run('DELETE FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, remote.key.type, remote.key.id)
         } else if (previous && !reset && draft) {

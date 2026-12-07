@@ -3,6 +3,7 @@ import type { RequestContext } from '../kernel/context.ts'
 import type { CandidateProfileRepository } from '../profile/ports.ts'
 import type { TrainingPreferencesStore } from '../provider/ports.ts'
 import type { TrainingSettings } from '../provider/model.ts'
+import type { ResumeArchiveSnapshot, ResumeArchiveStore } from '../resume/ports.ts'
 
 export const DATA_ARCHIVE_SCHEMA_VERSION = 2
 export const MAX_ARCHIVE_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -30,6 +31,7 @@ export interface MigrationDatabase {
   rebuiltStats(userId: string): Promise<Record<string, unknown>>
   invalidateDerivedData(userId: string): Promise<void>
   trainingSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, TrainingSettings>>
+  resumeSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, ResumeArchiveSnapshot>>
 }
 
 export interface MigrationFileStore {
@@ -52,4 +54,5 @@ export type DataMigrationDependencies = {
   profiles: CandidateProfileRepository
   users: UserRepository
   training?: TrainingPreferencesStore
+  resumes?: ResumeArchiveStore
 }

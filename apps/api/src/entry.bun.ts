@@ -29,12 +29,11 @@ import {
   SettingsOperationsService,
   type PlatformProviderConfig,
 } from '@techspar/core'
-import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, trainingPreferencesSource } from '@techspar/db'
+import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, BunResumeSourceRepository, trainingPreferencesSource } from '@techspar/db'
 import {
   BcryptPasswordHasher,
   FileProviderSettingsRepository,
   FileKnowledgeStore,
-  FileResumeStore,
   FileCandidateProfileRepository,
   FilePersonalDocumentStore,
   JoseTokenService,
@@ -50,6 +49,7 @@ import {
   AesGcmSyncSecretCodec,
   AsyncSourceMutationScope,
   SidecarSyncTransport,
+  prepareLegacyResumeArchive,
 } from '@techspar/platform'
 import { DashScopeLongAsrDriver, QwenStreamingAsrFactory, DashScopeShortAsrDriver, OpenAiChatDriverFactory, OpenAiEmbeddingDriverFactory, TavilyWebSearchDriver, TencentVoiceprintDriverFactory } from '@techspar/providers'
 import { createBunWebSocket, type BunWebSocketData } from 'hono/bun'
@@ -57,6 +57,7 @@ import { createApp } from './app.ts'
 import { loadExtensions } from './extensions.ts'
 import { withLongRequestTimeout } from './server-options.ts'
 import { activateTrainingSource } from './boot/training-source.ts'
+import { activateResumeSource } from './boot/resume-source.ts'
 import { sourceWriterResolver } from './http/source-writer.ts'
 import { backupAlignmentSources } from './boot/sync-alignment-backup.ts'
 
@@ -84,16 +85,18 @@ const webSessions = config.webAuthentication ? new WebSessionService(users, new 
 const localTokens = webSessions ? undefined : new JoseTokenService(config.jwtSecret, Date.now, id => users.authorizationVersion(id))
 const tokens = webSessions ?? localTokens!
 let nativeGrants: BunNativeGrantRepository | undefined
-const syncHost = new BunSyncRepository(database, [trainingPreferencesSource], process.env.TECHSPAR_DESKTOP_MODE === '1'
+const blobStore: BunSyncBlobRepository = new BunSyncBlobRepository(database, { accountByteLimit: config.syncAccountByteLimit, serverEpoch: () => syncHost.info().epoch,
+  authorizeSource: account => sourceScope.permits(account), authorizeDevice: principal => nativeGrants?.validPrincipal(principal) ?? false })
+const resumeStore: BunResumeSourceRepository = new BunResumeSourceRepository(database, blobStore, { run: (account, keys, action) => syncHost.sourceTransaction(account, keys, action) })
+const syncHost: BunSyncRepository = new BunSyncRepository(database, [trainingPreferencesSource, ...resumeStore.sources], process.env.TECHSPAR_DESKTOP_MODE === '1'
   ? { mode: 'replica', authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) }
   : { mode: 'server', authorize: principal => nativeGrants?.validPrincipal(principal) ?? false, authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) })
-const blobStore = new BunSyncBlobRepository(database, { accountByteLimit: config.syncAccountByteLimit, serverEpoch: () => syncHost.info().epoch,
-  authorizeSource: account => sourceScope.permits(account), authorizeDevice: principal => nativeGrants?.validPrincipal(principal) ?? false })
 if (config.webAuthentication) nativeGrants = new BunNativeGrantRepository(database,
   new AesGcmSyncSecretCodec(config.webAuthentication.tokenRecoveryKey), () => syncHost.info())
 const nativeAuthorization = config.webAuthentication
   ? new NativeOAuthProtocol(nativeGrants!, new JoseDeviceProofVerifier(), config.webAuthentication.origin) : undefined
 await activateTrainingSource({ dataDir: config.dataDir, repository: trainingPreferences, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
+await activateResumeSource({ dataDir: config.dataDir, repository: resumeStore, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 const desktop = process.env.TECHSPAR_DESKTOP_MODE === '1'
 const workspace = desktop ? new SyncWorkspaceService(syncHost, (identity, assertActive) => new SidecarSyncTransport({
   origin: process.env.TECHSPAR_SYNC_HOST_ORIGIN ?? '', capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '',
@@ -137,7 +140,7 @@ const knowledge = new KnowledgeService({
   ids: new ShortUuidGenerator(),
 })
 const resume = new ResumeService({
-  store: new FileResumeStore(config.dataDir),
+  store: resumeStore,
   extractor: new PortableDocumentTextExtractor(),
   index: { async invalidate(userId) { await vectorRepository.deleteChunks(userId, 'resume_chunk') } },
   ai,
@@ -166,7 +169,8 @@ const copilotAi = new AiService(settingsRepository, platform, quota, chatDrivers
 const copilotDependencies = { repository: copilotRepository, tasks: taskQueue, ids: new ShortUuidGenerator(), ai: copilotAi, embeddings, profile, resume, settings: settingsRepository, search: new TavilyWebSearchDriver(), asr: new QwenStreamingAsrFactory(), asrConfig: config.copilotAsr }
 const copilotPrep = new CopilotPrepService(copilotDependencies)
 const copilotRealtime = new CopilotRealtimeService(copilotDependencies)
-const migration = new DataMigrationService({ codec: new TarGzipArchiveCodec(), database: new BunDataMigrationRepository(config.dbPath), files: new FileMigrationStore(config.dataDir, config.voiceprintEncryptionKey, true), profiles: profileRepository, users, training: trainingPreferences })
+const migration = new DataMigrationService({ codec: new TarGzipArchiveCodec(), database: new BunDataMigrationRepository(config.dbPath), files: new FileMigrationStore(config.dataDir, config.voiceprintEncryptionKey, true, true), profiles: profileRepository, users, training: trainingPreferences,
+  resumes: { prepareLegacy: prepareLegacyResumeArchive, import: (account, snapshot, overwrite) => resumeStore.importArchive(account, snapshot, overwrite) } })
 taskQueue.register('resume_review', (task) => interview.runReviewTask(task))
 taskQueue.register('drill_review', (task) => interview.runReviewTask(task))
 taskQueue.register('jd_review', (task) => interview.runReviewTask(task))

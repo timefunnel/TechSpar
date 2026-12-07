@@ -10,6 +10,7 @@ export * from './resume-editor.ts'
 export * from './drill-learning.ts'
 export * from './drill-teaching.ts'
 export * from './sync.ts'
+export * from './sync-resume.ts'
 export * from './sync-auth.ts'
 
 const UploadedFileSchema = z.instanceof(File).meta({ type: 'string', format: 'binary' })

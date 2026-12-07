@@ -2,8 +2,9 @@ import { Database } from 'bun:sqlite'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { AppError, type MigrationDatabase, type TrainingSettings } from '@techspar/core'
-import { TrainingSettingsSchema } from '@techspar/contracts'
+import { createHash } from 'node:crypto'
+import { AppError, MAX_EDITOR_STATE_BYTES, MAX_RESUME_BYTES, decodeSyncResume, type MigrationDatabase, type ResumeArchiveSnapshot, type TrainingSettings } from '@techspar/core'
+import { ResumeEditorStateSchema, SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncResumePdfPayloadSchema, TrainingSettingsSchema, type SyncBlobReference } from '@techspar/contracts'
 
 const TABLES = {
   sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, mode TEXT NOT NULL, topic TEXT, meta TEXT DEFAULT '{}', questions TEXT DEFAULT '[]', transcript TEXT DEFAULT '[]', scores TEXT DEFAULT '[]', weak_points TEXT DEFAULT '[]', overall TEXT DEFAULT '{}', reference_answers TEXT DEFAULT '{}', review TEXT, status TEXT DEFAULT 'ongoing', review_error TEXT, user_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)` },
@@ -13,6 +14,60 @@ const TABLES = {
   copilot_realtime_sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS copilot_realtime_sessions (session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, prep_id TEXT NOT NULL, conversation TEXT NOT NULL DEFAULT '[]', last_node_id TEXT, turn_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)` },
 } as const
 const EXPORT_TABLES = { ...TABLES, training_preferences: { primary: 'user_id', ddl: 'CREATE TABLE training_preferences(user_id TEXT PRIMARY KEY,num_questions INTEGER NOT NULL,divergence INTEGER NOT NULL)' } }
+const RESUME_TABLES = {
+  resume_documents: 'CREATE TABLE resume_documents(user_id TEXT NOT NULL,document_id TEXT NOT NULL,content TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(user_id,document_id))',
+  resume_pdfs: 'CREATE TABLE resume_pdfs(user_id TEXT NOT NULL,document_id TEXT NOT NULL,content TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(user_id,document_id))',
+  resume_workspace_state: 'CREATE TABLE resume_workspace_state(user_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,active_resume_id TEXT,active_pdf_id TEXT,has_pdf_history INTEGER NOT NULL,updated_at TEXT NOT NULL)',
+  sync_blobs: 'CREATE TABLE sync_blobs(account_id TEXT NOT NULL,handle TEXT NOT NULL,hash TEXT NOT NULL,size INTEGER NOT NULL,media_type TEXT NOT NULL,complete INTEGER NOT NULL,received_bytes INTEGER NOT NULL,PRIMARY KEY(account_id,handle))',
+  sync_blob_chunks: 'CREATE TABLE sync_blob_chunks(account_id TEXT NOT NULL,handle TEXT NOT NULL,offset INTEGER NOT NULL,bytes BLOB NOT NULL,PRIMARY KEY(account_id,handle,offset))',
+} as const
+const RESUME_COLUMNS: Record<keyof typeof RESUME_TABLES, readonly string[]> = {
+  resume_documents: ['user_id', 'document_id', 'content', 'updated_at'], resume_pdfs: ['user_id', 'document_id', 'content', 'updated_at'],
+  resume_workspace_state: ['user_id', 'revision', 'active_resume_id', 'active_pdf_id', 'has_pdf_history', 'updated_at'],
+  sync_blobs: ['account_id', 'handle', 'hash', 'size', 'media_type', 'complete', 'received_bytes'],
+  sync_blob_chunks: ['account_id', 'handle', 'offset', 'bytes'],
+}
+
+function copyPersonalResumes(source: Database, target: Database, owner: string): void {
+  if (!exists(source, 'resume_documents')) return
+  if (!exists(source, 'source_migrations') || !source.query("SELECT 1 FROM source_migrations WHERE module='resume' AND schema_version=1").get())
+    throw new AppError('简历源未激活，不能导出 staging', 409, 'source_archive_incomplete')
+  const handles = new Set<string>()
+  for (const [table, ddl] of Object.entries(RESUME_TABLES)) {
+    if (!exists(source, table)) throw new AppError('简历源或附件表缺失', 409, 'source_archive_incomplete')
+    target.exec(ddl)
+    const fields = columns(target, table)
+    const sourceFields = columns(source, table)
+    if (sourceFields.length !== fields.length || !fields.every(field => sourceFields.includes(field))) throw new AppError('简历源结构无法导出，请升级', 409, 'archive_upgrade_required')
+    const rows = table.startsWith('sync_blob') ? [...handles].flatMap(handle => source.query<Record<string, unknown>, [string, string]>(`SELECT ${fields.join(',')} FROM ${table} WHERE account_id=? AND handle=?`).all(owner, handle))
+      : source.query<Record<string, unknown>, [string]>(`SELECT ${fields.join(',')} FROM ${table} WHERE user_id=?`).all(owner)
+    const insert = target.query(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`)
+    for (const row of rows) {
+      if (table === 'resume_documents' || table === 'resume_pdfs') for (const reference of SyncContentSchema.parse(JSON.parse(String(row.content))).blobs) handles.add(reference.handle)
+      insert.run(...fields.map(field => row[field] as never))
+    }
+  }
+  if (!target.query('SELECT 1 FROM resume_workspace_state WHERE user_id=?').get(owner)) {
+    if (target.query('SELECT 1 FROM resume_documents WHERE user_id=?').get(owner) || target.query('SELECT 1 FROM resume_pdfs WHERE user_id=?').get(owner))
+      throw new AppError('简历源缺少工作区状态，导出停止', 409, 'source_archive_incomplete')
+    target.query('INSERT INTO resume_workspace_state VALUES (?,?,?,?,?,?)').run(owner, 0, null, null, 0, '')
+  }
+}
+function snapshotBlob(db: Database, owner: string, raw: SyncBlobReference): Uint8Array {
+  const ref = SyncBlobReferenceSchema.parse(raw)
+  const row = db.query<{ hash: string; size: number; media_type: string; complete: number; received_bytes: number }, [string, string]>('SELECT hash,size,media_type,complete,received_bytes FROM sync_blobs WHERE account_id=? AND handle=?').get(owner, ref.handle)
+  if (!row || row.complete !== 1 || row.received_bytes !== ref.size || row.hash !== ref.hash || row.size !== ref.size || row.media_type !== ref.media_type || ref.size > MAX_RESUME_BYTES)
+    throw new AppError('归档简历附件缺失或引用不一致', 400, 'invalid_archive_resume')
+  const output = new Uint8Array(ref.size), chunks = db.query<{ offset: number; bytes: Uint8Array }, [string, string]>('SELECT offset,bytes FROM sync_blob_chunks WHERE account_id=? AND handle=? ORDER BY offset').all(owner, ref.handle)
+  let offset = 0
+  for (const chunk of chunks) {
+    if (chunk.offset !== offset || chunk.bytes.byteLength !== Math.min(SYNC_BLOB_CHUNK_BYTES, ref.size - offset) || !chunk.bytes.byteLength)
+      throw new AppError('归档简历附件分块不连续', 400, 'invalid_archive_resume')
+    output.set(chunk.bytes, offset); offset += chunk.bytes.byteLength
+  }
+  if (offset !== ref.size || createHash('sha256').update(output).digest('hex') !== ref.hash) throw new AppError('归档简历附件 hash 无效', 400, 'invalid_archive_resume')
+  return output
+}
 
 function exists(database: Database, table: string): boolean { return Boolean(database.query<{ present: number }, { $table: string }>("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = $table").get({ $table: table })) }
 function columns(database: Database, table: string): string[] { return database.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((row) => row.name) }
@@ -36,15 +91,18 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     const directory = await mkdtemp(join(tmpdir(), 'techspar-export-db-')); const destination = join(directory, 'interviews.db')
     const source = new Database(this.path, { readonly: true }); const target = new Database(destination, { create: true })
     try {
-      for (const [table, spec] of Object.entries(EXPORT_TABLES)) {
-        target.exec(spec.ddl)
-        if (!exists(source, table)) continue
-        const common = columns(source, table).filter((column) => columns(target, table).includes(column))
-        if (!common.includes(spec.primary) || !common.includes('user_id')) throw new Error(`${table} 表缺少主键或 user_id，无法安全导出`)
-        const rows = source.query<Record<string, unknown>, { $userId: string }>(`SELECT ${common.join(', ')} FROM ${table} WHERE user_id = $userId`).all({ $userId: userId })
-        const insert = target.query(`INSERT INTO ${table} (${common.join(', ')}) VALUES (${common.map(() => '?').join(', ')})`)
-        for (const row of rows) insert.run(...common.map((column) => row[column] as never))
-      }
+      source.transaction(() => {
+        for (const [table, spec] of Object.entries(EXPORT_TABLES)) {
+          target.exec(spec.ddl)
+          if (!exists(source, table)) continue
+          const common = columns(source, table).filter((column) => columns(target, table).includes(column))
+          if (!common.includes(spec.primary) || !common.includes('user_id')) throw new Error(`${table} 表缺少主键或 user_id，无法安全导出`)
+          const rows = source.query<Record<string, unknown>, { $userId: string }>(`SELECT ${common.join(', ')} FROM ${table} WHERE user_id = $userId`).all({ $userId: userId })
+          const insert = target.query(`INSERT INTO ${table} (${common.join(', ')}) VALUES (${common.map(() => '?').join(', ')})`)
+          for (const row of rows) insert.run(...common.map((column) => row[column] as never))
+        }
+        copyPersonalResumes(source, target, userId)
+      }).deferred()
       target.exec('VACUUM')
       target.close(); source.close()
       return await readFile(destination)
@@ -78,6 +136,49 @@ export class BunDataMigrationRepository implements MigrationDatabase {
       }
       return result
     } finally { snapshot?.close(); await rm(directory, { recursive: true }) }
+  }
+  async resumeSnapshot(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, ResumeArchiveSnapshot>> {
+    const directory = await mkdtemp(join(tmpdir(), 'techspar-resume-snapshot-')), path = join(directory, 'snapshot.sqlite')
+    let db: Database | undefined
+    try {
+      await Bun.write(path, bytes); db = new Database(path, { readonly: true })
+      const result = new Map<string, ResumeArchiveSnapshot>()
+      if (!exists(db, 'resume_documents')) return result
+      for (const table of Object.keys(RESUME_TABLES) as Array<keyof typeof RESUME_TABLES>) {
+        if (!exists(db, table)) throw new AppError('归档简历源或附件表缺失', 400, 'invalid_archive_resume')
+        const expected = RESUME_COLUMNS[table]
+        const fields = columns(db, table)
+        if (fields.length !== expected.length || !expected.every(field => fields.includes(field))) throw new AppError('归档简历源结构无法识别，请升级', 400, 'archive_upgrade_required')
+        const accountField = table.startsWith('sync_blob') ? 'account_id' : 'user_id'
+        for (const row of db.query<{ owner: string }, []>(`SELECT DISTINCT ${accountField} AS owner FROM ${table}`).all()) {
+          if (!SyncAccountIdSchema.safeParse(row.owner).success || expectedOwner !== undefined && row.owner !== expectedOwner)
+            throw new AppError('归档简历包含其他账户资料', 400, 'archive_account_mismatch')
+          if (!result.has(row.owner)) result.set(row.owner, { pdfs: [] })
+        }
+      }
+      for (const [owner, snapshot] of result) {
+        const resumes: Record<string, unknown> = {}
+        for (const row of db.query<{ document_id: string; content: string }, [string]>('SELECT document_id,content FROM resume_documents WHERE user_id=? ORDER BY document_id').all(owner)) {
+          SyncEntityKeySchema.parse({ type: 'resume_document', id: row.document_id })
+          const content = SyncContentSchema.parse(JSON.parse(row.content))
+          if (content.deleted) throw new AppError('归档简历源包含墓碑行', 400, 'invalid_archive_resume')
+          resumes[row.document_id] = { id: row.document_id, ...decodeSyncResume(content, ref => snapshotBlob(db!, owner, ref)) }
+        }
+        const meta = db.query<{ revision: number; active_resume_id: string | null; updated_at: string }, [string]>('SELECT revision,active_resume_id,updated_at FROM resume_workspace_state WHERE user_id=?').get(owner)
+        if (!meta) throw new AppError('归档简历缺少工作区状态', 400, 'invalid_archive_resume')
+        snapshot.editor = ResumeEditorStateSchema.parse({ schema_version: 1, ...meta, resumes })
+        if (new TextEncoder().encode(JSON.stringify(resumes)).byteLength > MAX_EDITOR_STATE_BYTES) throw new AppError('归档模板简历超过 10 MB', 400, 'invalid_archive_resume')
+        for (const row of db.query<{ document_id: string; content: string }, [string]>('SELECT document_id,content FROM resume_pdfs WHERE user_id=? ORDER BY document_id').all(owner)) {
+          SyncEntityKeySchema.parse({ type: 'resume_pdf', id: row.document_id })
+          const content = SyncContentSchema.parse(JSON.parse(row.content)), payload = SyncResumePdfPayloadSchema.parse(content.payload), ref = content.blobs[0]
+          if (content.deleted || content.blobs.length !== 1 || !ref || ref.handle !== payload.file.$blob || ref.media_type !== 'application/pdf') throw new AppError('归档 PDF 简历引用无效', 400, 'invalid_archive_resume')
+          const pdf = snapshotBlob(db, owner, ref)
+          if (!Buffer.from(pdf.subarray(0, 1024)).toString('latin1').includes('%PDF-')) throw new AppError('归档 PDF 简历文件头无效', 400, 'invalid_archive_resume')
+          snapshot.pdfs.push({ id: row.document_id, filename: payload.filename, bytes: pdf })
+        }
+      }
+      return result
+    } finally { db?.close(); await rm(directory, { recursive: true }) }
   }
 
   async importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite') {

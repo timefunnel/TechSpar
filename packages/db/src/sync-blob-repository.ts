@@ -102,9 +102,16 @@ export class BunSyncBlobRepository implements SyncBlobServerUseCases {
       finish: handle => this.transaction(permit, () => this.finishOwned(accountId, handle)), chunk: (handle, offset) => this.transaction(permit, () => this.chunkOwned(accountId, handle, offset)) }
   }
   put(accountId: string, bytes: Uint8Array, mediaType: string): SyncBlobReference {
+    return this.putAuthorized(accountId, bytes, mediaType, () => this.options.authorizeSource(accountId))
+  }
+  /** Trusted maintenance/recovery staging only; no source is published by this method. */
+  putUnpublished(accountId: string, bytes: Uint8Array, mediaType: string, assertActive: () => void): SyncBlobReference {
+    return this.putAuthorized(accountId, bytes, mediaType, () => { assertActive(); return true })
+  }
+  private putAuthorized(accountId: string, bytes: Uint8Array, mediaType: string, permit: () => boolean): SyncBlobReference {
     const hash = createHash('sha256').update(bytes).digest('hex')
     const reference = SyncBlobReferenceSchema.parse({ handle: crypto.randomUUID(), hash, size: bytes.byteLength, media_type: mediaType })
-    return this.transaction(() => this.options.authorizeSource(accountId), () => {
+    return this.transaction(permit, () => {
       const existing = this.database.query<BlobRow, [string, string, number, string]>('SELECT handle,hash,size,media_type,complete,received_bytes FROM sync_blobs WHERE account_id=? AND hash=? AND size=? AND media_type=? AND complete=1 LIMIT 1').get(accountId, hash, bytes.byteLength, mediaType)
       if (existing) return referenceOf(existing)
       this.beginOwned(accountId, reference)
@@ -124,5 +131,11 @@ export class BunSyncBlobRepository implements SyncBlobServerUseCases {
     for (let offset = 0; offset < reference.size; offset += SYNC_BLOB_CHUNK_BYTES) output.set(Buffer.from(this.chunkOwned(accountId, reference.handle, offset).data, 'base64'), offset)
     if (createHash('sha256').update(output).digest('hex') !== reference.hash) fail('持久化附件 hash 校验失败', 'blob_hash_mismatch')
     return output
+  }
+  prefix(accountId: string, reference: SyncBlobReference, length: number): Uint8Array {
+    if (!Number.isSafeInteger(length) || length < 0 || length > SYNC_BLOB_CHUNK_BYTES) fail('附件前缀读取长度无效', 'invalid_blob_chunk', 422)
+    this.requireReference(accountId, reference)
+    if (!reference.size || !length) return new Uint8Array()
+    return Buffer.from(this.chunkOwned(accountId, reference.handle, 0).data, 'base64').subarray(0, Math.min(length, reference.size))
   }
 }

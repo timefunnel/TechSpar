@@ -6,6 +6,13 @@ export type { ResumeAssessment, ResumeEditorSaveRequest, ResumeEditorState, Resu
 
 export type ResumeStatus = { has_resume: false } | { has_resume: true; filename: string; size: number }
 export type ResumeFile = { filename: string; bytes: Uint8Array }
+export type ResumeArchiveSnapshot = { editor?: ResumeEditorState; pdfs: Array<ResumeFile & { id: string }> }
+export interface ResumeArchiveStore {
+  prepareLegacy(owner: string, files: ReadonlyMap<string, Uint8Array>): Promise<ResumeArchiveSnapshot>
+  import(userId: string, snapshot: ResumeArchiveSnapshot, overwrite: boolean): Promise<{ imported: number; skipped: number }>
+}
+export const MAX_RESUME_BYTES = 50 * 1024 * 1024
+export const MAX_EDITOR_STATE_BYTES = 10 * 1024 * 1024
 
 export interface ResumeStore {
   status(userId: string): Promise<ResumeStatus>

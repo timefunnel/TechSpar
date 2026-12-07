@@ -7,10 +7,8 @@ import type { ResumeDependencies, ResumeUseCases } from './ports.ts'
 import { evaluateResume, optimizeResume } from './advice.ts'
 import type { ResumeEditorSaveRequest, ResumeEvaluateInput, ResumeOptimizeInput } from './ports.ts'
 import { ResumeEditorStateSchema } from '@techspar/contracts'
-
-const MAX_RESUME_BYTES = 50 * 1024 * 1024
+import { MAX_RESUME_BYTES, MAX_EDITOR_STATE_BYTES } from './ports.ts'
 const MAX_PARSE_CHARS = 20_000
-const MAX_EDITOR_STATE_BYTES = 10 * 1024 * 1024
 
 const RESUME_PARSE_PROMPT = `请把下面这份简历的原文,解析成结构化 JSON。
 
