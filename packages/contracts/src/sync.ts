@@ -1,0 +1,82 @@
+import { z } from 'zod'
+
+export const SYNC_PROTOCOL_VERSION = 1
+export const SYNC_MAX_OPERATIONS = 100
+export const SYNC_MAX_PAGE_BYTES = 1024 * 1024
+
+export const SyncEntityTypeSchema = z.enum([
+  'resume_document', 'resume_pdf', 'knowledge_topic', 'knowledge_document', 'high_frequency',
+  'training_preferences', 'interview_session', 'personal_document', 'personal_conversation',
+  'profile_baseline', 'profile_event', 'profile_artifact', 'copilot_prep', 'copilot_session',
+])
+export const SyncCounterSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/)
+  .refine(value => BigInt(value) <= 9223372036854775807n, 'Counter exceeds SQLite integer range')
+export const SyncValueSchema = z.json()
+export const SyncEntityKeySchema = z.strictObject({
+  type: SyncEntityTypeSchema,
+  id: z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/),
+})
+export const SyncBlobReferenceSchema = z.strictObject({
+  handle: z.string().uuid(), hash: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().nonnegative().max(50 * 1024 * 1024), media_type: z.string().min(1).max(200),
+})
+export const SyncContentSchema = z.strictObject({
+  schema_version: z.literal(1), deleted: z.boolean(), payload: SyncValueSchema,
+  blobs: z.array(SyncBlobReferenceSchema).max(50),
+}).refine(value => !value.deleted || (value.payload === null && value.blobs.length === 0),
+  'Deleted content must not contain a payload or attachments')
+export const SyncEntitySchema = z.strictObject({
+  key: SyncEntityKeySchema, revision: SyncCounterSchema, content: SyncContentSchema,
+})
+export const SyncOperationSchema = z.strictObject({
+  op_id: z.string().uuid(), key: SyncEntityKeySchema, base_revision: SyncCounterSchema,
+  base_content: SyncContentSchema.nullable(), content: SyncContentSchema,
+  resolves: z.array(z.string().uuid()).max(100).default([]),
+})
+export const SyncPushSchema = z.strictObject({
+  protocol_version: z.literal(SYNC_PROTOCOL_VERSION), epoch: z.string().uuid(),
+  group_id: z.string().uuid(),
+  replica_generation: SyncCounterSchema,
+  operations: z.array(SyncOperationSchema).min(1).max(SYNC_MAX_OPERATIONS),
+}).refine(value => new Set(value.operations.map(op => `${op.key.type}/${op.key.id}`)).size === value.operations.length,
+  'A transaction group may contain each entity only once')
+export const SyncConflictSchema = z.strictObject({
+  conflict_id: z.string().uuid(), key: SyncEntityKeySchema,
+  base: SyncContentSchema.nullable(), local: SyncContentSchema, server: SyncEntitySchema.nullable(),
+  device_id: z.string().uuid(), op_id: z.string().uuid(), resolved: z.boolean(),
+  resolution: z.strictObject({ key: SyncEntityKeySchema, revision: SyncCounterSchema }).nullable().default(null),
+})
+export const SyncReceiptSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('accepted'), op_id: z.string().uuid(), entity: SyncEntitySchema }),
+  z.strictObject({ status: z.literal('conflict'), op_id: z.string().uuid(), conflict: SyncConflictSchema }),
+])
+export const SyncPushResultSchema = z.strictObject({ receipts: z.array(SyncReceiptSchema).max(SYNC_MAX_OPERATIONS) })
+export const SyncChangeSchema = z.strictObject({
+  seq: SyncCounterSchema, group_id: z.string().uuid(), device_id: z.string().uuid().nullable(),
+  op_id: z.string().uuid().nullable(),
+  event: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('entity'), entity: SyncEntitySchema }),
+    z.strictObject({ kind: z.literal('conflict'), conflict: SyncConflictSchema }),
+  ]),
+})
+export const SyncChangesPageSchema = z.strictObject({
+  epoch: z.string().uuid(), from_cursor: SyncCounterSchema, next_cursor: SyncCounterSchema,
+  high_water: SyncCounterSchema, has_more: z.boolean(), changes: z.array(SyncChangeSchema),
+})
+export const SyncSnapshotPageSchema = z.strictObject({
+  snapshot_id: z.string().uuid(), epoch: z.string().uuid(), cursor: SyncCounterSchema,
+  offset: z.number().int().nonnegative(), next_offset: z.number().int().nonnegative().nullable(),
+  entities: z.array(SyncEntitySchema), conflicts: z.array(SyncConflictSchema),
+}).refine(value => value.entities.length + value.conflicts.length <= SYNC_MAX_OPERATIONS, 'Snapshot page exceeds item limit')
+export type SyncValue = z.infer<typeof SyncValueSchema>
+export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>
+export type SyncEntityKey = z.infer<typeof SyncEntityKeySchema>
+export type SyncContent = z.infer<typeof SyncContentSchema>
+export type SyncEntity = z.infer<typeof SyncEntitySchema>
+export type SyncOperation = z.infer<typeof SyncOperationSchema>
+export type SyncPush = z.infer<typeof SyncPushSchema>
+export type SyncConflict = z.infer<typeof SyncConflictSchema>
+export type SyncReceipt = z.infer<typeof SyncReceiptSchema>
+export type SyncChange = z.infer<typeof SyncChangeSchema>
+export type SyncChangesPage = z.infer<typeof SyncChangesPageSchema>
+export type SyncSnapshotPage = z.infer<typeof SyncSnapshotPageSchema>
