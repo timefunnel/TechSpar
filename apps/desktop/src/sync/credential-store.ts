@@ -5,6 +5,7 @@ import { NativeTokenEnvelopeSchema } from '@techspar/contracts'
 
 export type NativeCredential = {
   version: 1; origin: string; localAccountId: string; deviceId: string; deviceName: string;
+  replicaInstanceId?: string;
   key: { kty: 'EC'; crv: 'P-256'; x: string; y: string; d: string };
   tokens?: ReturnType<typeof NativeTokenEnvelopeSchema.parse>; accessExpiresAt?: number; refreshAttemptId?: string;
 }
@@ -19,7 +20,7 @@ const field = /^[A-Za-z0-9_-]{43}$/
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
 
 export function parseNativeCredential(value: unknown): NativeCredential {
-  if (!object(value) || Object.keys(value).some(key => !['version', 'origin', 'localAccountId', 'deviceId', 'deviceName', 'key', 'tokens', 'accessExpiresAt', 'refreshAttemptId'].includes(key)) ||
+  if (!object(value) || Object.keys(value).some(key => !['version', 'origin', 'localAccountId', 'deviceId', 'deviceName', 'replicaInstanceId', 'key', 'tokens', 'accessExpiresAt', 'refreshAttemptId'].includes(key)) ||
     value.version !== 1 || typeof value.origin !== 'string' || typeof value.localAccountId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value.localAccountId) ||
     typeof value.deviceId !== 'string' || !uuid.test(value.deviceId) || typeof value.deviceName !== 'string' || !value.deviceName.trim() || value.deviceName.length > 120 ||
     [...value.deviceName].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
@@ -29,9 +30,10 @@ export function parseNativeCredential(value: unknown): NativeCredential {
   const origin = new URL(value.origin)
   if (origin.protocol !== 'https:' || origin.origin !== value.origin) throw new Error('桌面同步 origin 无效')
   if (value.refreshAttemptId !== undefined && (typeof value.refreshAttemptId !== 'string' || !uuid.test(value.refreshAttemptId))) throw new Error('同步令牌轮换记录无效')
+  if (value.replicaInstanceId !== undefined && (typeof value.replicaInstanceId !== 'string' || !uuid.test(value.replicaInstanceId))) throw new Error('同步工作区身份无效')
   if (value.tokens !== undefined) {
     const tokens = NativeTokenEnvelopeSchema.parse(value.tokens)
-    if (tokens.device_id !== value.deviceId || !Number.isSafeInteger(value.accessExpiresAt) || Number(value.accessExpiresAt) <= 0) throw new Error('同步凭据与设备绑定不一致')
+    if (tokens.device_id !== value.deviceId || tokens.replica_instance_id !== value.replicaInstanceId || !Number.isSafeInteger(value.accessExpiresAt) || Number(value.accessExpiresAt) <= 0) throw new Error('同步凭据与设备或工作区绑定不一致')
     return { ...(value as NativeCredential), tokens }
   }
   if (value.accessExpiresAt !== undefined || value.refreshAttemptId !== undefined) throw new Error('未授权设备不能保存令牌状态')

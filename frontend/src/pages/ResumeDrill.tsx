@@ -64,6 +64,7 @@ function ResumeDrillContent() {
             controller.signal,
           );
           if (generation.current !== version) return;
+          if (found.read_only) { navigate(`/interview/${encodeURIComponent(found.plan_id)}`, { replace: true }); return; }
           setPlans((items) =>
             items.some((item) => item.plan_id === found.plan_id)
               ? items
@@ -93,7 +94,7 @@ function ResumeDrillContent() {
       controller.abort();
       actionController.current?.abort();
     };
-  }, [requestedPlan, reload]);
+  }, [requestedPlan, reload, navigate]);
 
   const current = resumes[resumeId];
   const sourceMatches = (() => {
@@ -133,6 +134,7 @@ function ResumeDrillContent() {
     }
   };
   const display = (value: ResumeDrillPlan) => {
+    if (value.read_only) { navigate(`/interview/${encodeURIComponent(value.plan_id)}`); return; }
     setPlan(value);
     setSelected(
       value.confirmed ? value.selected : value.points.map((point) => point.id),

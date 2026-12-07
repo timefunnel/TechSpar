@@ -101,6 +101,7 @@ export const SyncWorkspaceCommandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('cancel_alignment'), account_id: SyncAccountIdSchema }),
 ])
 export const SyncWorkspaceStatusSchema = z.strictObject({
+  instanceId: z.string().uuid(),
   phase: z.enum(['unbound', 'aligning', 'bound']), accountId: SyncAccountIdSchema,
   edits: z.number().int().nonnegative(), conflicts: z.number().int().nonnegative(), recovery: z.number().int().nonnegative(),
   localSequence: SyncCounterSchema, cursor: SyncCounterSchema.nullable(),

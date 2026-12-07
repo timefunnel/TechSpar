@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   actDrill,
   finishDrill,
@@ -24,6 +24,7 @@ export default function DrillLearning() {
 }
 
 function LearningSession({ sessionId }: { sessionId: string }) {
+  const navigate = useNavigate();
   const [session, setSession] = useState<DrillSession | null>(null);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
@@ -35,7 +36,9 @@ function LearningSession({ sessionId }: { sessionId: string }) {
     const controller = new AbortController();
     void getDrillSession(sessionId, controller.signal)
       .then((value) => {
-        if (revision.current === version) setSession(value);
+        if (revision.current !== version) return;
+        if (value.read_only) { navigate(`/interview/${encodeURIComponent(sessionId)}`, { replace: true }); return; }
+        setSession(value);
       })
       .catch((error) => {
         if (!controller.signal.aborted && revision.current === version)
@@ -51,7 +54,7 @@ function LearningSession({ sessionId }: { sessionId: string }) {
       revision.current = version + 1;
       controller.abort();
     };
-  }, [sessionId, reload]);
+  }, [sessionId, reload, navigate]);
   const run = async (action?: DrillAction) => {
     if (!session || busy.current) return false;
     busy.current = true;

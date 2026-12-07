@@ -374,6 +374,7 @@ export interface paths {
                     response_type: "code";
                     device_id: string;
                     device_name: string;
+                    replica_instance_id?: string;
                     redirect_uri: string;
                     state: string;
                     code_challenge: string;
@@ -556,6 +557,8 @@ export interface paths {
                             /** Format: uuid */
                             epoch: string;
                             replica_generation: string;
+                            /** Format: uuid */
+                            replica_instance_id?: string;
                         };
                     };
                 };
@@ -3807,6 +3810,7 @@ export interface paths {
                             selected: string[];
                             confirmed: boolean;
                             warnings: string[];
+                            read_only?: boolean;
                         }[];
                     };
                 };
@@ -3873,6 +3877,7 @@ export interface paths {
                             selected: string[];
                             confirmed: boolean;
                             warnings: string[];
+                            read_only?: boolean;
                         };
                     };
                 };
@@ -3938,6 +3943,7 @@ export interface paths {
                             selected: string[];
                             confirmed: boolean;
                             warnings: string[];
+                            read_only?: boolean;
                         };
                     };
                 };
@@ -4019,6 +4025,7 @@ export interface paths {
                             selected: string[];
                             confirmed: boolean;
                             warnings: string[];
+                            read_only?: boolean;
                         };
                     };
                 };
@@ -4523,6 +4530,7 @@ export interface paths {
                                     };
                                 };
                             };
+                            read_only?: boolean;
                         };
                     };
                 };
@@ -5111,6 +5119,7 @@ export interface paths {
                                     };
                                 };
                             };
+                            read_only?: boolean;
                         };
                     };
                 };
@@ -5606,6 +5615,7 @@ export interface paths {
                                     };
                                 };
                             };
+                            read_only?: boolean;
                         };
                     };
                 };
@@ -6117,6 +6127,7 @@ export interface paths {
                                     };
                                 };
                             };
+                            read_only?: boolean;
                         };
                     };
                 };
@@ -6639,6 +6650,7 @@ export interface paths {
                                         };
                                     };
                                 };
+                                read_only?: boolean;
                             };
                         };
                     };
@@ -7143,6 +7155,7 @@ export interface paths {
                                     };
                                 };
                             };
+                            read_only?: boolean;
                         };
                     };
                 };

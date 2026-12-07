@@ -7,6 +7,7 @@ export type DrillKind = typeof DRILL_KINDS[number]
 export type ResumeDrillSource = { id: string; title: string; text: string }
 export type ResumeDrillPoint = { id: string; topic: string; point: string; project: string; evidence: string; pending_facts: string[] }
 export type ResumeDrillPlan = { version: 1; revision: number; plan_id: string; source: ResumeDrillSource; points: ResumeDrillPoint[]; selected: string[]; confirmed: boolean; warnings: string[] }
+export type ResumeDrillPlanView = ResumeDrillPlan & { read_only?: boolean }
 export type ResumeDrillStage = 'foundation' | 'application' | 'expression'
 export type ResumeDrillContext = { plan_id: string; source_id: string; source_title: string; point_id: string; project: string; evidence: string; pending_facts: string[]; stage: ResumeDrillStage }
 export type DrillQuestion = {
@@ -60,7 +61,7 @@ export type DrillQuickAnswerIntent = 'explain' | 'compare' | 'current' | 'interv
 export type DrillQuickAnswerInput = { revision: number; question_id: string; selection: string; intent: DrillQuickAnswerIntent; question?: string; thread_id?: string; request_id?: string; anchor?: DrillQuickAnchor }
 export type DrillQuickAnswerResult = { selection: string; intent: DrillQuickAnswerIntent; answer: string; thread_id: string; session: DrillSessionView }
 export type DrillActionInput = { revision: number; question_id: string; action: 'hint' | 'explain' | 'diagram' | 'redraw' | 'expose' | 'answer' | 'recall' | 'variant'; answer?: string; reason?: DrillAttempt['reason'] }
-export type DrillSessionView = { session_id: string; topic: string; status: 'ongoing' | 'reviewed'; today: string; state: DrillState }
+export type DrillSessionView = { session_id: string; topic: string; status: 'ongoing' | 'reviewed'; today: string; state: DrillState; read_only?: boolean }
 export type DrillReviewItem = {
   axis?: 'performance'
   point: string
@@ -87,8 +88,8 @@ export interface DrillProfilePort {
   recordDrillAttempt(context: RequestContext, observation: DrillProfileObservation): Promise<void>
 }
 export interface DrillUseCases {
-  resumePlans(context: RequestContext): Promise<ResumeDrillPlan[]>
-  resumePlan(context: RequestContext, planId: string): Promise<ResumeDrillPlan>
+  resumePlans(context: RequestContext): Promise<ResumeDrillPlanView[]>
+  resumePlan(context: RequestContext, planId: string): Promise<ResumeDrillPlanView>
   previewResume(context: RequestContext, source: ResumeDrillSource): Promise<ResumeDrillPlan>
   confirmResume(context: RequestContext, planId: string, input: { revision: number; source: ResumeDrillSource; selected: string[] }): Promise<ResumeDrillPlan>
   startResume(context: RequestContext, input: { plan_id: string; point_id: string; stage: ResumeDrillStage }): Promise<DrillSessionView>

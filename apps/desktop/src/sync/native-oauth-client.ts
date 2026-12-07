@@ -52,10 +52,13 @@ export class NativeOAuthClient {
   }
   async authorizationUrl(credential: NativeCredential, redirectUri: string, state: string, verifier: string): Promise<string> {
     const parameters = NativeAuthorizeParametersSchema.parse({ client_id: this.client.client_id, response_type: 'code', device_id: credential.deviceId,
+      ...(credential.replicaInstanceId ? { replica_instance_id: credential.replicaInstanceId } : {}),
       device_name: credential.deviceName, redirect_uri: redirectUri, state, scope: 'sync:read sync:write',
       code_challenge: await oauth.calculatePKCECodeChallenge(verifier), code_challenge_method: 'S256', dpop_jkt: await this.dpop.calculateThumbprint() })
     const url = new URL(this.authority.authorization_endpoint!)
-    url.search = new URLSearchParams(parameters).toString()
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(parameters)) if (value !== undefined) query.set(key, value)
+    url.search = query.toString()
     return url.href
   }
   async exchange(callback: URL, redirectUri: string, verifier: string, state: string): Promise<NativeTokenResult> {

@@ -23,14 +23,14 @@ class Clock implements SyncClock {
 function fixture() {
   const clock = new Clock(), identity: SyncBindingIdentity = { localAccountId: 'local', cloudAccountId: 'cloud', deviceId: crypto.randomUUID(),
     serverInstanceId: crypto.randomUUID(), origin: 'https://sync.example.test', epoch: crypto.randomUUID(), generation: '1' }
-  let local: SyncWorkspaceStatus = { phase: 'bound', accountId: 'local', edits: 0, conflicts: 0, recovery: 0, localSequence: '0', cursor: '0', alignment: null }
+  let local: SyncWorkspaceStatus = { instanceId: crypto.randomUUID(), phase: 'bound', accountId: 'local', edits: 0, conflicts: 0, recovery: 0, localSequence: '0', cursor: '0', alignment: null }
   let calls = 0, fail: NativeHttpError | undefined
   const client = { async execute(command: SyncWorkspaceCommand) {
     if (command.kind === 'synchronize') { calls++; if (fail) throw fail; local = { ...local, edits: 0 }; }
     return structuredClone(local)
   } }
   const scheduler = new SyncScheduler(() => identity, client, () => {}, clock)
-  return { clock, scheduler, identity, client, calls: () => calls, setLocal: (value: Partial<SyncWorkspaceStatus>) => { local = { ...local, ...value } },
+  return { clock, scheduler, identity, client, instanceId: local.instanceId, calls: () => calls, setLocal: (value: Partial<SyncWorkspaceStatus>) => { local = { ...local, ...value } },
     fail: (value?: NativeHttpError) => { fail = value } }
 }
 test('startup, local saves and a bounded cloud poll synchronize automatically without waiting for shutdown', async () => {
@@ -62,6 +62,19 @@ test('revocation, reset, invalid responses and quotas pause cloud writes until a
     f.fail(); f.scheduler.wake(); await f.clock.advance(0)
     expect(f.calls()).toBe(2); expect(f.scheduler.status().phase).toBe('synced'); f.scheduler.stop()
   }
+})
+
+test('credentials copied to a different workspace pause before sending any cloud operation and keep local pending counts visible', async () => {
+  const f = fixture(); f.setLocal({ edits: 3 })
+  let expected: string | undefined = crypto.randomUUID()
+  const scheduler = new SyncScheduler(() => f.identity, f.client, () => {}, f.clock, () => expected)
+  scheduler.start(); await f.clock.advance(0)
+  expect(scheduler.status()).toMatchObject({ phase: 'paused', edits: 3, error: { code: 'sync_workspace_mismatch' } }); expect(f.calls()).toBe(0)
+  await f.clock.advance(120000); expect(f.calls()).toBe(0)
+  expected = undefined; scheduler.wake(); await f.clock.advance(0)
+  expect(scheduler.status().error?.code).toBe('source_owner_unbound')
+  expected = f.instanceId; scheduler.wake(); await f.clock.advance(0)
+  expect(f.calls()).toBe(1); expect(scheduler.status().phase).toBe('synced'); scheduler.stop()
 })
 test('wakeups coalesce during an active run and stopping discards late status updates', async () => {
   const f = fixture(); let finish!: () => void, active = 0, peak = 0

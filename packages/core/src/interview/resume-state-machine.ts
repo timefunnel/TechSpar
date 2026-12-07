@@ -110,7 +110,7 @@ export class ResumeInterviewEngine {
 
   async turn(context: RequestContext, sessionId: string, state: ResumeInterviewState, message: string): Promise<{ message: string; isFinished: boolean }> {
     if (!this.applyAnswer(state, message)) { await this.states.save(sessionId, context.userId!, state); return { message: '', isFinished: true } }
-    const raw = await this.ai.complete(context, [{ role: 'system', content: await this.system(state, context.userId!) }, ...state.messages])
+    const raw = await this.ai.complete(context, [{ role: 'system', content: await this.system(state, context.userId!) }, ...state.messages.map(({ role, content }) => ({ role, content }))])
     const clean = this.absorb(state, raw)
     await this.states.save(sessionId, context.userId!, state)
     return { message: clean, isFinished: state.is_finished }
@@ -124,7 +124,7 @@ export class ResumeInterviewEngine {
     }
     let raw = ''
     let visible = ''
-    for await (const token of this.ai.stream(context, [{ role: 'system', content: await this.system(state, context.userId!) }, ...state.messages])) {
+    for await (const token of this.ai.stream(context, [{ role: 'system', content: await this.system(state, context.userId!) }, ...state.messages.map(({ role, content }) => ({ role, content }))])) {
       raw += token
       const marker = raw.indexOf('<!--EVAL:')
       const safe = marker >= 0 ? raw.slice(0, marker) : raw.slice(0, Math.max(0, raw.length - 9))

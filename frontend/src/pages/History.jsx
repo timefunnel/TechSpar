@@ -121,7 +121,8 @@ export default function History() {
   // Guided sessions keep their own recorded assistance and per-question feedback.
   // Other sessions retain the existing status-based interview/review flow.
   const openSession = (session) => {
-    if (session.meta?.resume_drill_plan) navigate(`/topic-drill/resume?plan=${encodeURIComponent(session.session_id)}`);
+    if (session.read_only) navigate(`/interview/${encodeURIComponent(session.session_id)}`);
+    else if (session.meta?.resume_drill_plan) navigate(`/topic-drill/resume?plan=${encodeURIComponent(session.session_id)}`);
     else if (session.meta?.drill_learning) navigate(`/topic-drill/learn/${encodeURIComponent(session.session_id)}`);
     else if (session.status === "prepared") navigate(`/mock-interview?mode=targeted&session=${encodeURIComponent(session.session_id)}`);
     else if (session.status === "reviewed") navigate(`/review/${session.session_id}`);
@@ -418,7 +419,7 @@ function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
   const status = session.status || "reviewed";
   // 复盘成功但画像提取失败的场次也允许补跑(后端 regenerate 端点对这种场次放行)
   const extractFailed = Boolean(session.meta?.profile_extract_failed);
-  const canRetry = status === "review_failed" || extractFailed;
+  const canRetry = !session.read_only && (status === "review_failed" || extractFailed);
 
   return (
     <Card
@@ -439,6 +440,7 @@ function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={badge.variant}>{badge.text}</Badge>
               <StatusBadge status={status} />
+              {session.read_only && <Badge variant="outline">来自其他设备 · 只读</Badge>}
               <div className="min-w-0 flex-1 truncate text-[15px] font-semibold text-text">{title}</div>
             </div>
 

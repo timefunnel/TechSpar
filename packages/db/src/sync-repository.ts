@@ -29,6 +29,8 @@ export interface SyncSourceAdapter {
   /** Validates attachment-backed business content before any source or conflict is published. */
   validateContent?(database: Database, accountId: string, entityId: string, content: SyncContent): void
   validateReferences?(database: Database, accountId: string): void
+  /** Runs only before an accepted native source write; conflict candidates never gain writer ownership. */
+  validatePush?(database: Database, principal: SyncPrincipal, operation: SyncOperation, current: SyncEntity | null, accepted: SyncContent): void
 }
 type SyncRepositoryOptions = ({ mode: 'replica' } | {
   mode: 'server'
@@ -204,6 +206,12 @@ export class BunSyncRepository implements SyncReplicaStore {
     this.validateAttachments(accountId, value)
     this.adapter(key).validateContent?.(this.database, accountId, key.id, value)
   }
+  private writeSource(accountId: string, key: SyncEntityKey, value: SyncContent): void {
+    const adapter = this.adapter(key)
+    adapter.write(this.database, accountId, key.id, value)
+    const actual = adapter.read(this.database, accountId, key.id) ?? deletedSyncContent()
+    if (!sameSyncContent(actual, value)) fail('Applied source does not match its verified transport checkpoint', 'invalid_sync_content')
+  }
   private emit(accountId: string, groupId: string, event: SyncChange['event'], origin?: { deviceId: string; opId: string }): void {
     if (bytes(event) > SYNC_MAX_PAGE_BYTES) fail('Transaction event exceeds the sync page limit', 'payload_too_large', 413)
     this.run('INSERT INTO sync_changes(account_id,group_id,device_id,op_id,event) VALUES (?,?,?,?,?)',
@@ -369,7 +377,8 @@ export class BunSyncRepository implements SyncReplicaStore {
         } else {
           if (!merged.merged) throw new Error('Unexpected merge decision')
           this.validate(op.key, merged.content)
-          this.adapter(op.key).write(this.database, principal.accountId, op.key.id, merged.content)
+          this.adapter(op.key).validatePush?.(this.database, principal, op, current, merged.content)
+          this.writeSource(principal.accountId, op.key, merged.content)
           const entity = this.publish(principal.accountId, op.key, merged.content, request.group_id, { deviceId: principal.deviceId, opId: op.op_id })
           for (const id of op.resolves) {
             const conflict = this.findConflict(principal.accountId, id)!
@@ -540,7 +549,7 @@ export class BunSyncRepository implements SyncReplicaStore {
           this.setVersion(accountId, confirmed, 'sync_shadow')
           const later = this.get<DraftRow>('SELECT * FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, key.type, key.id)
           if (!later || later.local_seq === row.local_seq) {
-            this.adapter(key).write(this.database, accountId, key.id, confirmed.content)
+            this.writeSource(accountId, key, confirmed.content)
             this.run('DELETE FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=? AND local_seq=?', accountId, key.type, key.id, row.local_seq)
           } else {
             const sent = JSON.parse(row.operation) as SyncOperation
@@ -550,7 +559,7 @@ export class BunSyncRepository implements SyncReplicaStore {
             this.run('UPDATE sync_drafts SET intents=?,base_revision=?,base_content=? WHERE account_id=? AND entity_type=? AND entity_id=?',
               JSON.stringify(intents), receipt.entity.revision, encoded(receipt.entity.content), accountId, key.type, key.id)
             if (merged.merged) {
-              this.adapter(key).write(this.database, accountId, key.id, merged.content)
+              this.writeSource(accountId, key, merged.content)
               this.run('UPDATE sync_drafts SET content=?,base_revision=?,base_content=? WHERE account_id=? AND entity_type=? AND entity_id=?',
                 encoded(merged.content), confirmed.revision, encoded(confirmed.content), accountId, key.type, key.id)
               if (!Object.keys(intents).length) this.run('DELETE FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, key.type, key.id)
@@ -585,7 +594,7 @@ export class BunSyncRepository implements SyncReplicaStore {
               accountId, conflict.key.type, conflict.key.id, conflict.conflict_id)
             if (draft && draft.local_seq === draft.blocked_seq) {
               const resolvedSource = this.version(accountId, conflict.key, 'sync_shadow')
-              if (resolvedSource) this.adapter(conflict.key).write(this.database, accountId, conflict.key.id, resolvedSource.content)
+              if (resolvedSource) this.writeSource(accountId, conflict.key, resolvedSource.content)
               this.run('DELETE FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, conflict.key.type, conflict.key.id)
             } else if (draft) this.run('UPDATE sync_drafts SET blocked=0,blocked_by=NULL,blocked_seq=NULL WHERE account_id=? AND entity_type=? AND entity_id=?',
               accountId, conflict.key.type, conflict.key.id)
@@ -603,12 +612,12 @@ export class BunSyncRepository implements SyncReplicaStore {
         if (own) { this.acknowledge(accountId, [{ status: 'accepted', op_id: own.op_id, entity }]); continue }
         if (previous && BigInt(previous.revision) >= BigInt(entity.revision)) continue
         const draft = this.get<DraftRow>('SELECT * FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, entity.key.type, entity.key.id)
-        if (!draft) this.adapter(entity.key).write(this.database, accountId, entity.key.id, entity.content)
+        if (!draft) this.writeSource(accountId, entity.key, entity.content)
         else {
           const base = draft.base_content === null ? null : content(draft.base_content)
           const merged = mergeSyncContent(entity.key, base, syncLocalIntent(entity.key, base, content(draft.content), JSON.parse(draft.intents)), entity.content)
           if (merged.merged && !draft.blocked) {
-            this.adapter(entity.key).write(this.database, accountId, entity.key.id, merged.content)
+            this.writeSource(accountId, entity.key, merged.content)
             // Outbox content remains immutable. The working draft has its own baseline and field intents.
             this.run('UPDATE sync_drafts SET content=? WHERE account_id=? AND entity_type=? AND entity_id=?', encoded(merged.content), accountId, entity.key.type, entity.key.id)
             this.run('UPDATE sync_drafts SET base_revision=?,base_content=? WHERE account_id=? AND entity_type=? AND entity_id=?', entity.revision, encoded(entity.content), accountId, entity.key.type, entity.key.id)
@@ -647,13 +656,13 @@ export class BunSyncRepository implements SyncReplicaStore {
         fail('Recovery copies require a new UUID in the same domain', 'invalid_sync_content', 422)
       this.validateOwned(accountId, key, input.content)
       const base = this.version(accountId, key, 'sync_shadow')
-      this.adapter(key).write(this.database, accountId, key.id, input.content)
+      this.writeSource(accountId, key, input.content)
       this.saveDraft(accountId, key, input.content, crypto.randomUUID())
       this.run('UPDATE sync_drafts SET base_revision=?,base_content=?,blocked=0,blocked_by=NULL,blocked_seq=NULL,resolves=? WHERE account_id=? AND entity_type=? AND entity_id=?',
         base?.revision ?? '0', base ? encoded(base.content) : null, JSON.stringify(input.conflictIds), accountId, key.type, key.id)
       if (input.copyKey) {
         const retained = this.version(accountId, originalKey, 'sync_shadow')
-        if (retained) this.adapter(originalKey).write(this.database, accountId, originalKey.id, retained.content)
+        if (retained) this.writeSource(accountId, originalKey, retained.content)
         this.run('DELETE FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, originalKey.type, originalKey.id)
       }
       this.validateReferences(accountId)
@@ -672,7 +681,7 @@ export class BunSyncRepository implements SyncReplicaStore {
   }
   workspaceStatus(accountId: string): SyncWorkspaceStatus {
     const binding = this.binding(accountId), staged = this.bootstrapState(accountId)
-    return { accountId, phase: staged ? 'aligning' : binding ? 'bound' : 'unbound', ...this.pending(accountId),
+    return { instanceId: this.info().instanceId, accountId, phase: staged ? 'aligning' : binding ? 'bound' : 'unbound', ...this.pending(accountId),
       recovery: this.get<{ count: number }>('SELECT COUNT(*) AS count FROM sync_recovery_items WHERE account_id=?', accountId)!.count,
       localSequence: this.get<{ value: string }>("SELECT CAST(COALESCE(MAX(seq),0) AS TEXT) AS value FROM sync_local_sequence")!.value,
       cursor: binding?.cursor ?? null, alignment: staged ? { snapshotId: staged.snapshotId, nextOffset: staged.nextOffset, complete: staged.complete } : null }
@@ -753,13 +762,13 @@ export class BunSyncRepository implements SyncReplicaStore {
         const local = this.adapter(remote.key).read(this.database, accountId, remote.key.id)
         const draft = this.get<DraftRow>('SELECT * FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, remote.key.type, remote.key.id)
         if (!local || sameSyncEntityContent(remote.key, local, remote.content) || (previous && !draft)) {
-          this.adapter(remote.key).write(this.database, accountId, remote.key.id, remote.content)
+          this.writeSource(accountId, remote.key, remote.content)
           this.run('DELETE FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, remote.key.type, remote.key.id)
         } else if (previous && !reset && draft) {
           const prior = this.version(accountId, remote.key, 'sync_shadow')
           const merged = mergeSyncContent(remote.key, prior?.content ?? null, local, remote.content)
           if (merged.merged) {
-            this.adapter(remote.key).write(this.database, accountId, remote.key.id, merged.content)
+            this.writeSource(accountId, remote.key, merged.content)
             this.run('UPDATE sync_drafts SET content=?,base_revision=?,base_content=? WHERE account_id=? AND entity_type=? AND entity_id=?',
               encoded(merged.content), remote.revision, encoded(remote.content), accountId, remote.key.type, remote.key.id)
           }

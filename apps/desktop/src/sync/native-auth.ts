@@ -23,7 +23,8 @@ export class NativeAuthHost {
     const credential = this.store.load()
     return credential?.tokens ? publicIdentity(credential) : undefined
   }
-  async connect(input: { origin: string; localAccountId: string; deviceName: string }): Promise<DesktopCloudIdentity> {
+  workspaceInstance(): string | undefined { return this.store.load()?.replicaInstanceId }
+  async connect(input: { origin: string; localAccountId: string; deviceName: string; replicaInstanceId?: string }): Promise<DesktopCloudIdentity> {
     if (this.authorizing) throw new Error('设备授权正在进行，请完成或取消当前请求')
     this.authorizing = true
     const generation = ++this.generation
@@ -46,7 +47,7 @@ export class NativeAuthHost {
       if (!result.ok) throw result.error
       const tokens = await client.exchange(result.url, callback.redirectUri, verifier, state)
       const current = this.store.load()
-      if (generation !== this.generation || !current || current.deviceId !== credential.deviceId || current.origin !== credential.origin || current.localAccountId !== credential.localAccountId)
+      if (generation !== this.generation || !current || current.deviceId !== credential.deviceId || current.origin !== credential.origin || current.localAccountId !== credential.localAccountId || current.replicaInstanceId !== credential.replicaInstanceId)
         throw new Error('工作区绑定已变化，迟到的授权响应未应用')
       const authorized = parseNativeCredential({ ...credential, tokens, accessExpiresAt: this.now() + tokens.expires_in * 1000 })
       this.store.save(authorized)
@@ -77,7 +78,7 @@ export class NativeAuthHost {
       current.refreshAttemptId !== attempt || current.tokens?.refresh_token !== pending.tokens!.refresh_token)
       throw new Error('工作区绑定已变化，迟到的令牌轮换响应未应用')
     if (tokens.device_id !== pending.deviceId || tokens.cloud_account_id !== pending.tokens!.cloud_account_id ||
-      tokens.server_instance_id !== pending.tokens!.server_instance_id || tokens.replica_generation !== pending.tokens!.replica_generation)
+      tokens.server_instance_id !== pending.tokens!.server_instance_id || tokens.replica_generation !== pending.tokens!.replica_generation || tokens.replica_instance_id !== pending.replicaInstanceId)
       throw new Error('服务端令牌轮换改变了授权身份，请重新连接')
     const { refreshAttemptId: _, ...value } = pending
     const refreshed = parseNativeCredential({ ...value, tokens, accessExpiresAt: this.now() + tokens.expires_in * 1000 })

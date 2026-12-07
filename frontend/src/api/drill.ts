@@ -7,7 +7,7 @@ import {
   DrillSessionSchema,
   DrillStartSchema,
   ResumeDrillSourceSchema,
-  ResumeDrillPlanSchema,
+  ResumeDrillPlanViewSchema,
   ResumeDrillPlansSchema,
   ResumeDrillConfirmSchema,
   ResumeDrillStartSchema,
@@ -85,13 +85,13 @@ export function getResumeDrillPlans(signal?: AbortSignal) {
   return request('/resume/plans', ResumeDrillPlansSchema, undefined, signal);
 }
 export function getResumeDrillPlan(id: string, signal?: AbortSignal) {
-  return request('/resume/plan/' + encodeURIComponent(id), ResumeDrillPlanSchema, undefined, signal);
+  return request('/resume/plan/' + encodeURIComponent(id), ResumeDrillPlanViewSchema, undefined, signal);
 }
 export function previewResumeDrill(source: ResumeDrillSourceInput, signal?: AbortSignal) {
-  return request('/resume/preview', ResumeDrillPlanSchema, ResumeDrillSourceSchema.parse(source), signal);
+  return request('/resume/preview', ResumeDrillPlanViewSchema, ResumeDrillSourceSchema.parse(source), signal);
 }
 export function confirmResumeDrill(plan: ResumeDrillPlan, source: ResumeDrillSourceInput, selected: string[], signal?: AbortSignal) {
-  return request('/resume/plan/' + encodeURIComponent(plan.plan_id) + '/confirm', ResumeDrillPlanSchema, ResumeDrillConfirmSchema.parse({ revision: plan.revision, source, selected }), signal);
+  return request('/resume/plan/' + encodeURIComponent(plan.plan_id) + '/confirm', ResumeDrillPlanViewSchema, ResumeDrillConfirmSchema.parse({ revision: plan.revision, source, selected }), signal);
 }
 export function startResumeDrill(input: ResumeDrillStartInput, signal?: AbortSignal) {
   return request('/resume/start', DrillSessionSchema, ResumeDrillStartSchema.parse(input), signal);

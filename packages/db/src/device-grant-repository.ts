@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { randomBytes } from 'node:crypto'
-import { SyncEntityTypeSchema } from '@techspar/contracts'
+import { SyncCapabilitiesSchema, SyncEntityTypeSchema } from '@techspar/contracts'
 import {
   AppError, NATIVE_SYNC_CLIENT_ID, NATIVE_SYNC_SCOPE,
   type ApprovedNativeRequest, type DeviceGrant, type NativeAuthorizationRequest, type NativeGrantRepository,
@@ -10,7 +10,7 @@ import {
 import { authTokenHash } from './auth-session-repository.ts'
 
 type GrantRow = { account_id: string; device_id: string; name: string; key_thumbprint: string; auth_version: number;
-  generation: string; entity_types: string; created_at: number; expires_at: number; revoked_at: number | null; last_seen: number }
+  generation: string; entity_types: string; created_at: number; expires_at: number; revoked_at: number | null; last_seen: number; replica_instance_id: string | null }
 type CodeRow = { code_id: string; request: string; expires_at: number; status: string; attempt_id: string | null }
 type RefreshRow = { token_hash: string; account_id: string; device_id: string; family_id: string; expires_at: number;
   consumed_at: number | null; attempt_id: string | null; recovery: string | null; recovery_until: number | null; reserved: number }
@@ -19,7 +19,8 @@ const DAY = 86400_000
 function grant(row: GrantRow): DeviceGrant {
   return { id: row.device_id, accountId: row.account_id, name: row.name, keyThumbprint: row.key_thumbprint,
     authVersion: row.auth_version, generation: row.generation, entityTypes: JSON.parse(row.entity_types).map((value: unknown) => SyncEntityTypeSchema.parse(value)),
-    createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at, lastSeen: row.last_seen }
+    createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at, lastSeen: row.last_seen,
+    ...(row.replica_instance_id ? { replicaInstanceId: SyncCapabilitiesSchema.shape.instanceId.parse(row.replica_instance_id) } : {}) }
 }
 
 export class BunNativeGrantRepository implements NativeGrantRepository {
@@ -37,7 +38,7 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
       CREATE TABLE IF NOT EXISTS sync_devices (
         account_id TEXT NOT NULL, device_id TEXT NOT NULL, name TEXT NOT NULL, key_thumbprint TEXT NOT NULL,
         auth_version INTEGER NOT NULL, generation TEXT NOT NULL, entity_types TEXT NOT NULL,
-        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER, last_seen INTEGER NOT NULL,
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER, last_seen INTEGER NOT NULL, replica_instance_id TEXT,
         PRIMARY KEY(account_id,device_id)
       );
       CREATE TABLE IF NOT EXISTS sync_token_families (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, device_id TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
@@ -58,6 +59,7 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
       CREATE INDEX IF NOT EXISTS idx_sync_refresh_expiry ON sync_refresh_tokens(expires_at);
       CREATE INDEX IF NOT EXISTS idx_sync_proof_expiry ON sync_dpop_proofs(expires_at);
     `)
+    if (!database.query<{ name: string }, []>('PRAGMA table_info(sync_devices)').all().some(column => column.name === 'replica_instance_id')) database.exec('ALTER TABLE sync_devices ADD COLUMN replica_instance_id TEXT')
   }
   private cleanup(): void {
     const now = this.now()
@@ -88,6 +90,8 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
     return value
   }
   request(input: NativeAuthorizationRequest): void {
+    if (input.replicaInstanceId !== undefined && (!SyncCapabilitiesSchema.shape.instanceId.safeParse(input.replicaInstanceId).success || input.replicaInstanceId === this.host().instanceId))
+      throw new AppError('桌面工作区身份无效或冒用了服务器身份', 422, 'invalid_replica_identity')
     this.cleanup()
     this.database.query('INSERT INTO native_authorization_requests(id,request,expires_at) VALUES (?,?,?)').run(input.id, JSON.stringify(input), input.expiresAt)
   }
@@ -142,14 +146,16 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
       if (approved.keyThumbprint !== keyThumbprint || approved.clientId !== NATIVE_SYNC_CLIENT_ID || !this.current(approved.accountId, approved.authVersion))
         throw new AppError('Code binding or account authorization changed', 401, 'invalid_grant')
       const prior = this.getGrant(approved.accountId, approved.deviceId)
-      if (prior && prior.keyThumbprint !== keyThumbprint) throw new AppError('Device key changed; use a new device identity', 401, 'invalid_grant')
+      if (prior && (prior.keyThumbprint !== keyThumbprint || prior.replicaInstanceId !== approved.replicaInstanceId)) throw new AppError('Device key or workspace changed; use a new device identity', 401, 'invalid_grant')
+      if (approved.replicaInstanceId && this.database.query('SELECT 1 FROM sync_devices WHERE account_id=? AND replica_instance_id=? AND device_id<>? AND revoked_at IS NULL AND expires_at>? AND auth_version=?').get(approved.accountId, approved.replicaInstanceId, approved.deviceId, this.now(), approved.authVersion))
+        throw new AppError('此工作区已有有效设备授权，请先撤销原设备再重新连接', 409, 'replica_already_authorized')
       const now = this.now(), generation = String(BigInt(prior?.generation ?? '0') + 1n)
       this.database.query('UPDATE sync_token_families SET revoked=1 WHERE account_id=? AND device_id=?').run(approved.accountId, approved.deviceId)
-      this.database.query(`INSERT INTO sync_devices VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,device_id) DO UPDATE SET
+      this.database.query(`INSERT INTO sync_devices(account_id,device_id,name,key_thumbprint,auth_version,generation,entity_types,created_at,expires_at,revoked_at,last_seen,replica_instance_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,device_id) DO UPDATE SET
         name=excluded.name,auth_version=excluded.auth_version,generation=excluded.generation,entity_types=excluded.entity_types,
-        created_at=excluded.created_at,expires_at=excluded.expires_at,revoked_at=NULL,last_seen=excluded.last_seen`)
+        created_at=excluded.created_at,expires_at=excluded.expires_at,revoked_at=NULL,last_seen=excluded.last_seen,replica_instance_id=excluded.replica_instance_id`)
         .run(approved.accountId, approved.deviceId, approved.deviceName, keyThumbprint, approved.authVersion, generation,
-          JSON.stringify(approved.entityTypes), now, now + 90 * DAY, null, now)
+          JSON.stringify(approved.entityTypes), now, now + 90 * DAY, null, now, approved.replicaInstanceId ?? null)
       const device = this.requireGrant(approved.accountId, approved.deviceId), familyId = crypto.randomUUID()
       this.database.query('INSERT INTO sync_token_families(id,account_id,device_id) VALUES (?,?,?)').run(familyId, device.accountId, device.id)
       const envelope = this.persistTokens(device, familyId, tokens)
@@ -170,7 +176,8 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
       .run(authTokenHash(tokens.refreshToken), device.accountId, device.id, familyId, refreshEnd)
     return { token_type: 'DPoP', access_token: tokens.accessToken, refresh_token: tokens.refreshToken, expires_in: Math.floor((accessEnd - now) / 1000),
       scope: NATIVE_SYNC_SCOPE, device_id: device.id, cloud_account_id: device.accountId,
-      server_instance_id: this.host().instanceId, epoch: this.host().epoch, replica_generation: device.generation }
+      server_instance_id: this.host().instanceId, epoch: this.host().epoch, replica_generation: device.generation,
+      ...(device.replicaInstanceId ? { replica_instance_id: device.replicaInstanceId } : {}) }
   }
   refresh(raw: string): StoredRefreshToken | undefined {
     const row = this.database.query<RefreshRow, [string]>('SELECT * FROM sync_refresh_tokens WHERE token_hash=?').get(authTokenHash(raw))
@@ -218,7 +225,8 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
     if (!row) return undefined
     const principal = { accountId: row.account_id, deviceId: row.device_id, generation: row.generation, authVersion: row.auth_version, tokenId: id, expiresAt: row.expires_at }
     const device = this.getGrant(principal.accountId, principal.deviceId)
-    return device && this.validPrincipal(principal) ? { ...principal, keyThumbprint: device.keyThumbprint } : undefined
+    const owned = { ...principal, ...(device?.replicaInstanceId ? { replicaInstanceId: device.replicaInstanceId } : {}) }
+    return device && this.validPrincipal(owned) ? { ...owned, keyThumbprint: device.keyThumbprint } : undefined
   }
   validPrincipal(principal: SyncPrincipal): boolean {
     if (!principal.tokenId) return false
@@ -228,6 +236,7 @@ export class BunNativeGrantRepository implements NativeGrantRepository {
     const device = this.getGrant(principal.accountId, principal.deviceId)
     return Boolean(token && !token.revoked && token.expires_at > this.now() && token.auth_version === principal.authVersion &&
       token.generation === principal.generation && device && this.validGrant(device) && device.authVersion === principal.authVersion && device.generation === principal.generation &&
+      device.replicaInstanceId === principal.replicaInstanceId &&
       SyncEntityTypeSchema.options.every(type => device.entityTypes.includes(type)))
   }
   acceptProof(proof: VerifiedDeviceProof): { accepted: true } | { accepted: false; nonce?: string } {

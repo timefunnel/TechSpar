@@ -24,6 +24,14 @@ type StagedSession = { session_id: string; source_hash: string; content: string;
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const bytes = (value: Parameters<typeof canonicalSyncJson>[0]) => new TextEncoder().encode(canonicalSyncJson(value))
 const canonical = (value: unknown) => canonicalSyncJson(value as Parameters<typeof canonicalSyncJson>[0])
+/** SQL migration and old personal archives assign the same identities to the same legacy history. */
+export function legacySessionMessages(sessionId: string): () => string {
+  let index = 0
+  return () => {
+    const hex = createHash('sha256').update(canonical(['techspar-legacy-session-message-v1', sessionId, index++])).digest('hex')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+  }
+}
 function *sqlRows<T>(database: Database, sql: string, ...args: Array<string | number | null>): Iterable<T> {
   const statement = database.prepare<T, Array<string | number | null>>(sql)
   try { yield* statement.iterate(...args) } finally { statement.finalize() }
@@ -84,7 +92,7 @@ export function readCommittedSessionSource(database: Database, account: string, 
   if (Object.keys(capture.runtime).length) return fail('运行状态仍位于公开会话源中')
   const reference = SyncBlobReferenceSchema.parse(JSON.parse(meta.reference)); requireReference(reference)
   return encodeSessionSource({ mode: row.mode as SyncSessionPayload['mode'], topic: row.topic, status: capture.status, created_at: row.created_at ?? '', updated_at: row.updated_at ?? '', writer: SyncSessionWriterSchema.parse(JSON.parse(meta.writer)) }, capture.checkpoint, (data, media) => {
-    if (hash(data) !== reference.hash || data.byteLength !== reference.size || media !== reference.media_type) return fail('会话字段与已提交 checkpoint 不一致，旧 writer 已停止')
+    if (hash(data) !== reference.hash || data.byteLength !== reference.size || media !== reference.media_type) return fail('会话内容与 checkpoint 不一致，写入或复制已停止')
     return reference
   })
 }
@@ -110,6 +118,14 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
       list: (_db, account) => this.active() ? this.listSources(account) : [],
       validate: (content, id) => { SyncEntityKeySchema.parse({ type: 'interview_session', id }); SyncContentSchema.parse(content); if (!content.deleted) SyncSessionPayloadSchema.parse(content.payload) },
       validateContent: (_db, account, id, content) => { if (!content.deleted) assertSessionCheckpointIdentity(id, decodeSessionSource(content, ref => this.blobs.read(account, ref)).checkpoint) },
+      validatePush: (_db, principal, _operation, current, accepted) => {
+        if (accepted.deleted || sameSyncContent(current?.content ?? null, accepted)) return
+        const writer = SyncSessionPayloadSchema.parse(accepted.payload).writer
+        if (!principal.replicaInstanceId) return fail('设备授权尚未绑定工作区身份，请重新授权后同步会话', 'source_owner_unbound')
+        if (principal.replicaInstanceId === this.localInstance() || writer.instance_id !== principal.replicaInstanceId) return fail('设备不能冒用其他工作区的会话 writer', 'source_writer_fenced', 403)
+        const previous = current && !current.content.deleted ? SyncSessionPayloadSchema.parse(current.content.payload).writer : undefined
+        if (previous ? canonical(previous) !== canonical(writer) : writer.generation !== '1') return fail('会话 writer 不能通过同步隐式交接，请建立新的分支', 'source_writer_fenced', 403)
+      },
       write: (_db, account, id, content) => { this.requireActive(); this.rowsWrite(() => this.write(account, id, content)) },
       validateReferences: (_db, account) => {
         if (!this.active()) return
@@ -163,13 +179,6 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     const restored = database.query('SELECT * FROM resume_interview_state WHERE session_id=?').get(row.session_id)
     return hash(bytes({ session: row, restored } as unknown as Parameters<typeof bytes>[0]))
   }
-  private legacyMessages(account: string, id: string): () => string {
-    let index = 0
-    return () => {
-      const hex = createHash('sha256').update(canonical(['session-message-v1', this.localInstance(), account, id, index++])).digest('hex')
-      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
-    }
-  }
   /** SQL preflight does not alter legacy sessions/state or publish a checkpoint. */
   prepareLegacy(accounts: readonly string[], database = this.database): PreparedSessionAccount[] {
     const known = new Set(accounts), identities = new Set<string>(), result: PreparedSessionAccount[] = accounts.map(accountId => ({ accountId, files: [], sessions: [], controlHash: '', controlCount: 0 }))
@@ -177,7 +186,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     for (const row of sqlRows<Row>(database, 'SELECT * FROM sessions ORDER BY user_id,session_id')) {
       if (!known.has(row.user_id)) fail('旧会话缺少已确认的账户归属，原记录保留', 'source_migration_account_mapping_required')
       SyncAccountIdSchema.parse(row.user_id); SyncEntityKeySchema.parse({ type: 'interview_session', id: row.session_id })
-      const c = this.capture(row, undefined, this.legacyMessages(row.user_id, row.session_id), database)
+      const c = this.capture(row, undefined, legacySessionMessages(row.session_id), database)
       encodeSessionSource({ mode: row.mode as SyncSessionPayload['mode'], topic: row.topic, status: c.status, writer: { instance_id: this.localInstance(), generation: '1' },
         created_at: row.created_at ?? '', updated_at: row.updated_at ?? '' }, c.checkpoint, (data, media) => ({ handle: this.localInstance(), hash: hash(data), size: data.byteLength, media_type: media }))
       assertSessionCheckpointIdentity(row.session_id, c.checkpoint)
@@ -198,9 +207,10 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
       if (!object(json(row.payload, {})) || row.result !== null && !object(json(row.result, {}))) fail('旧任务输入或结果不是 JSON 对象，原记录保留')
       control(row.user_id, 'tasks', row)
     }
-    for (const table of ['task_source_authorizations', 'task_result_candidates']) {
+    for (const table of ['task_source_authorizations', 'task_result_candidates', 'resume_state_candidates']) {
       if (!database.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue
-      for (const row of sqlRows<{ user_id: string }>(database, `SELECT * FROM ${table} ORDER BY user_id,task_id${table === 'task_result_candidates' ? ',attempt,owner,hash' : ''}`)) {
+      const order = table === 'resume_state_candidates' ? 'user_id,session_id,candidate_id' : `user_id,task_id${table === 'task_result_candidates' ? ',attempt,owner,hash' : ''}`
+      for (const row of sqlRows<{ user_id: string }>(database, `SELECT * FROM ${table} ORDER BY ${order}`)) {
         if (!known.has(row.user_id)) fail('旧任务控制资料缺少账户归属，原记录保留', 'source_migration_account_mapping_required')
         control(row.user_id, table, row)
       }
@@ -213,7 +223,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     if (this.active()) fail('会话迁移已经激活，staging 禁止写入')
     const row = snapshot.query<Row, [string, string]>('SELECT * FROM sessions WHERE user_id=? AND session_id=?').get(account, source.id)
     if (!row || this.legacyHash(snapshot, row) !== source.hash) return fail('旧会话备份与迁移清单不一致，原记录保留', 'source_backup_invalid')
-    const c = this.capture(row, undefined, this.legacyMessages(account, source.id), snapshot)
+    const c = this.capture(row, undefined, legacySessionMessages(source.id), snapshot)
     const content = encodeSessionSource({ mode: row.mode as SyncSessionPayload['mode'], topic: row.topic, status: c.status, writer: { instance_id: this.localInstance(), generation: '1' },
       created_at: row.created_at ?? '', updated_at: row.updated_at ?? '' }, c.checkpoint, (data, media) => this.blobs.putUnpublished(account, data, media, guard))
     if (c.runtime.status_override === 'reviewing') { c.runtime.status_override = 'review_failed'; c.runtime.review_error = '旧复盘执行状态未知，请确认是否重新生成' }

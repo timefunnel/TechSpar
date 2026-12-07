@@ -37,6 +37,7 @@ export class NativeOAuthProtocol implements NativeAuthorizationUseCases {
       throw new AppError('Native redirect must use the registered loopback callback', 422, 'invalid_redirect_uri')
     const request: NativeAuthorizationRequest = { id: crypto.randomUUID(), clientId: params.client_id, deviceId: params.device_id, deviceName: params.device_name,
       redirectUri: params.redirect_uri, state: params.state, challenge: params.code_challenge, keyThumbprint: params.dpop_jkt,
+      ...(params.replica_instance_id ? { replicaInstanceId: params.replica_instance_id } : {}),
       entityTypes: [...SyncEntityTypeSchema.options], expiresAt: this.now() + 5 * 60_000 }
     this.repository.request(request)
     return request

@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { AppError, assertJsonStructure, canonicalSyncJson } from '@techspar/core'
-import { SyncValueSchema } from '@techspar/contracts'
+import { SyncResumeInterviewCheckpointSchema, SyncSessionMessageSchema, SyncValueSchema } from '@techspar/contracts'
 import type { SessionSourceHooks } from './session-source-repository.ts'
 import type { TaskSourceHooks } from './task-source-authority.ts'
 import type {
@@ -101,6 +101,7 @@ export function initializeInterviewSchema(database: Database): void {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_resume_state_user ON resume_interview_state(user_id);
+    CREATE TABLE IF NOT EXISTS resume_state_candidates(user_id TEXT NOT NULL,session_id TEXT NOT NULL,candidate_id TEXT NOT NULL,content TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(user_id,session_id,candidate_id));
   `)
   const columns = new Set(database.query<{ name: string }, []>('PRAGMA table_info(sessions)').all().map((row) => row.name))
   const additions: Array<[string, string]> = [
@@ -416,6 +417,27 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
   close(): void { if (this.ownsDatabase) this.sqlite.close() }
 }
 
+const storedMessageSchema = SyncSessionMessageSchema.partial({ message_id: true, parent_message_id: true })
+const storedResumeStateSchema = SyncResumeInterviewCheckpointSchema.extend({ messages: storedMessageSchema.array() })
+function readResumeState(content: string): ResumeInterviewState {
+  let value: unknown
+  try { value = JSON.parse(content) } catch { throw new AppError('已保存的面试恢复状态 JSON 损坏，原记录保留', 409, 'invalid_resume_checkpoint') }
+  assertJsonStructure(value)
+  const parsed = storedResumeStateSchema.safeParse(value)
+  if (!parsed.success) throw new AppError('已保存的面试恢复状态结构损坏，原记录保留', 409, 'invalid_resume_checkpoint')
+  return parsed.data
+}
+function readResumeTranscript(content: string | null): ResumeInterviewState['messages'] {
+  let value: unknown
+  try { value = content === null ? [] : JSON.parse(content) } catch { throw new AppError('已保存的面试消息 JSON 损坏，原记录保留', 409, 'invalid_resume_checkpoint') }
+  assertJsonStructure(value)
+  const parsed = storedMessageSchema.array().safeParse(value)
+  if (!parsed.success) throw new AppError('已保存的面试消息结构损坏，原记录保留', 409, 'invalid_resume_checkpoint')
+  return parsed.data
+}
+const resumeFingerprint = (state: ResumeInterviewState) => createHash('sha256').update(canonicalSyncJson(SyncValueSchema.parse(state))).digest('hex')
+const isMessagePrefix = (prefix: ResumeInterviewState['messages'], messages: ResumeInterviewState['messages']) => prefix.length <= messages.length && prefix.every((message, index) => message.role === messages[index]?.role && message.content === messages[index]?.content)
+
 export class BunResumeInterviewStateRepository implements ResumeInterviewStateRepository {
   private readonly sqlite: Database
   private readonly ownsDatabase: boolean
@@ -427,22 +449,60 @@ export class BunResumeInterviewStateRepository implements ResumeInterviewStateRe
   async load(sessionId: string, userId: string): Promise<ResumeInterviewState | undefined> {
     this.assertAccess(); if (this.hooks) this.hooks.verify(userId, sessionId)
     const row = this.sqlite.query<{ state: string }, { $id: string; $userId: string }>('SELECT state FROM resume_interview_state WHERE session_id = $id AND user_id = $userId').get({ $id: sessionId, $userId: userId })
-    return row ? json<ResumeInterviewState | undefined>(row.state, undefined) : undefined
+    if (!row) return undefined
+    const parsed = readResumeState(row.state)
+    if (!this.hooks) return parsed
+    const session = this.sqlite.query<{ transcript: string | null }, [string, string]>('SELECT transcript FROM sessions WHERE session_id=? AND user_id=?').get(sessionId, userId)
+    if (!session) throw new AppError('面试恢复点缺少父会话，原记录保留', 409, 'invalid_resume_checkpoint')
+    const transcript = readResumeTranscript(session.transcript)
+    if (!isMessagePrefix(parsed.messages, transcript) || transcript.slice(parsed.messages.length).some(message => message.role !== 'user'))
+      throw new AppError('面试恢复点与已保存消息不一致，请检查原材料', 409, 'invalid_resume_checkpoint')
+    // Failed provider calls leave durable user input beyond the last completed state.
+    return { ...parsed, messages: transcript, source_base_hash: resumeFingerprint(parsed) }
   }
   async save(sessionId: string, userId: string, state: ResumeInterviewState): Promise<void> {
     this.assertAccess()
+    const { source_base_hash: baseHash, ...persisted } = state
+    assertJsonStructure(persisted)
+    if (!storedResumeStateSchema.safeParse(persisted).success) throw new AppError('面试恢复状态结构无效，原记录保留', 422, 'invalid_resume_checkpoint')
     const save = () => this.sqlite.transaction(() => {
-      const owner = this.sqlite.query<{ user_id: string }, { $id: string }>('SELECT user_id FROM resume_interview_state WHERE session_id = $id').get({ $id: sessionId })
+      const owner = this.sqlite.query<{ user_id: string; state: string }, { $id: string }>('SELECT user_id,state FROM resume_interview_state WHERE session_id = $id').get({ $id: sessionId })
       if (owner && owner.user_id !== userId) throw new Error('Resume interview state belongs to another user')
-      this.sqlite.query(`INSERT INTO resume_interview_state (session_id, user_id, state, updated_at) VALUES ($id, $userId, $state, CURRENT_TIMESTAMP) ON CONFLICT(session_id) DO UPDATE SET state = excluded.state, updated_at = CURRENT_TIMESTAMP`).run({ $id: sessionId, $userId: userId, $state: JSON.stringify(state) })
+      let previous: ResumeInterviewState | undefined
+      if (owner) {
+        previous = readResumeState(owner.state)
+        if (this.hooks && !baseHash || baseHash && resumeFingerprint(previous) !== baseHash)
+          throw new AppError('面试恢复点已被其他操作更新，迟到结果未覆盖当前记录', 409, 'source_writer_fenced')
+        if (previous.is_finished && !state.is_finished || !isMessagePrefix(previous.messages, state.messages))
+          throw new AppError('面试恢复点已被其他操作推进，迟到结果未覆盖当前记录', 409, 'source_writer_fenced')
+      }
       const session = this.sqlite.query<{ transcript: string | null }, [string, string]>('SELECT transcript FROM sessions WHERE session_id=? AND user_id=?').get(sessionId, userId)
       if (session) {
-        const before = json<Array<import('@techspar/core').InterviewMessage>>(session.transcript, [])
-        const transcript = state.messages.map((message, index) => ({ ...message, ...(message.time === undefined && before[index]?.role === message.role && before[index]?.content === message.content && before[index]?.time !== undefined ? { time: before[index]!.time } : {}) }))
+        const transcript = readResumeTranscript(session.transcript)
+        if (!isMessagePrefix(transcript, state.messages)) throw new AppError('面试输入已被其他操作更新，迟到结果未覆盖当前记录', 409, 'source_writer_fenced')
+        const additions = state.messages.slice(transcript.length)
+        if (previous && additions.some(message => message.role !== 'assistant')) throw new AppError('面试输入尚未保存，恢复点未提交', 409, 'source_writer_fenced')
+        for (const message of additions) transcript.push({ ...message, time: message.time ?? new Date().toISOString(),
+          ...(this.hooks ? { message_id: crypto.randomUUID(), parent_message_id: transcript.at(-1)?.message_id ?? null } : {}) })
+        persisted.messages = transcript
         this.sqlite.query('UPDATE sessions SET transcript=?,updated_at=CURRENT_TIMESTAMP WHERE session_id=? AND user_id=?').run(JSON.stringify(transcript), sessionId, userId)
       }
+      this.sqlite.query(`INSERT INTO resume_interview_state (session_id, user_id, state, updated_at) VALUES ($id, $userId, $state, CURRENT_TIMESTAMP) ON CONFLICT(session_id) DO UPDATE SET state = excluded.state, updated_at = CURRENT_TIMESTAMP`).run({ $id: sessionId, $userId: userId, $state: JSON.stringify(persisted) })
     }).immediate()
-    if (this.hooks) this.hooks.mutate(userId, sessionId, save); else save()
+    try { if (this.hooks) this.hooks.mutate(userId, sessionId, save); else save() }
+    catch (error) {
+      if (!(error instanceof AppError) || !error.code || !['source_writer_fenced', 'session_source_deleted', 'session_read_only', 'source_writer_revoked'].includes(error.code)) throw error
+      assertJsonStructure(state)
+      const content = canonicalSyncJson(SyncValueSchema.parse(persisted)), size = new TextEncoder().encode(content).byteLength
+      if (size > 50 * 1024 * 1024) throw new AppError('迟到面试结果超过 50 MB，未提交，原输入保留', 413, 'resume_candidate_too_large')
+      const candidateId = crypto.randomUUID()
+      this.sqlite.transaction(() => {
+        const usage = this.sqlite.query<{ count: number; bytes: number }, [string]>('SELECT count(*) AS count,COALESCE(sum(length(CAST(content AS BLOB))),0) AS bytes FROM resume_state_candidates WHERE user_id=?').get(userId)!
+        if (usage.count >= 128 || usage.bytes + size > 2 * 1024 * 1024 * 1024) throw new AppError('面试恢复材料容量已满，未提交，原输入保留', 413, 'resume_candidate_capacity')
+        this.sqlite.query('INSERT INTO resume_state_candidates VALUES (?,?,?,?,?,?)').run(userId, sessionId, candidateId, content, error.code!, new Date().toISOString())
+      }).immediate()
+      throw new AppError(`${error.message}；模型结果已保全为只读恢复材料`, error.status, error.code, { candidate_id: candidateId })
+    }
   }
   async delete(sessionId: string, userId: string): Promise<void> { this.assertAccess(); const remove = () => { this.sqlite.query('DELETE FROM resume_interview_state WHERE session_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId }) }; if (this.hooks) this.hooks.mutate(userId, sessionId, remove); else remove() }
   close(): void { if (this.ownsDatabase) this.sqlite.close() }

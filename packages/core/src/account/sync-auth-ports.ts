@@ -23,16 +23,19 @@ export interface WebSessionUseCases extends TokenService {
 export type NativeAuthorizationRequest = {
   id: string; clientId: string; deviceId: string; deviceName: string; redirectUri: string; state: string;
   challenge: string; keyThumbprint: string; entityTypes: SyncEntityType[]; expiresAt: number;
+  replicaInstanceId?: string;
 }
 export type ApprovedNativeRequest = NativeAuthorizationRequest & { accountId: string; authVersion: number }
 export type StoredNativeCode = ApprovedNativeRequest & { codeId: string; codeExpiresAt: number }
 export type DeviceGrant = {
   id: string; accountId: string; name: string; keyThumbprint: string; authVersion: number; generation: string;
   entityTypes: SyncEntityType[]; createdAt: number; expiresAt: number; revokedAt: number | null; lastSeen: number;
+  replicaInstanceId?: string;
 }
 export type NativeTokenEnvelope = {
   token_type: 'DPoP'; access_token: string; refresh_token: string; expires_in: number; scope: string;
   device_id: string; cloud_account_id: string; server_instance_id: string; epoch: string; replica_generation: string;
+  replica_instance_id?: string;
 }
 export type StoredRefreshToken = { id: string; grant: DeviceGrant; familyId: string; expiresAt: number; consumedAt: number | null }
 export type NewDeviceTokens = { accessToken: string; refreshToken: string; accessExpiresAt: number; refreshExpiresAt: number }

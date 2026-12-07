@@ -3,7 +3,7 @@ import { useParams, useLocation, useNavigate } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import { Check, Minus, Star } from "lucide-react";
 import ChatBubble from "../components/ChatBubble";
-import { sendMessage, sendMessageStream, endInterview, retryReview, getResumableSession, saveDraftAnswers } from "../api/interview";
+import { sendMessageStream, endInterview, retryReview, getResumableSession, saveDraftAnswers } from "../api/interview";
 import useTaskStatus from "../hooks/useTaskStatus";
 import useVoiceInput from "../hooks/useVoiceInput";
 import { buildInterviewAnswers } from "../lib/interviewAnswers";
@@ -31,6 +31,7 @@ export default function Interview() {
   const isBatchMode = initData?.mode === "topic_drill" || initData?.mode === "jd_prep";
   const isJobPrep = initData?.mode === "jd_prep";
   const isDrill = initData?.mode === "topic_drill";
+  const readOnly = Boolean(initData?.read_only);
 
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
@@ -48,6 +49,9 @@ export default function Interview() {
   const [selfAssess, setSelfAssess] = useState(() => localStorage.getItem("drill-self-assess") !== "off");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [draftError, setDraftError] = useState("");
+  const [savingDraft, setSavingDraft] = useState(false);
+  const draftBusy = useRef(false);
 
   const drillVoice = useVoiceInput({
     onResult: useCallback((text) => setDrillInput((prev) => prev + text), []),
@@ -72,7 +76,7 @@ export default function Interview() {
       try {
         const data = await getResumableSession(sessionId);
         if (cancelled) return;
-        if (data.status === "prepared") {
+        if (data.status === "prepared" && !data.read_only) {
           navigate(`/mock-interview?mode=targeted&session=${encodeURIComponent(sessionId)}`, { replace: true });
           return;
         }
@@ -84,7 +88,10 @@ export default function Interview() {
           meta: data.meta,
           company: data.meta?.company,
           position: data.meta?.position,
+          read_only: data.read_only,
+          has_review: data.has_review,
         });
+        setMessages((data.transcript || []).map((m) => ({ role: m.role, content: m.content })));
         setQuestions(data.questions || []);
         setSessionStatus(data.status);
         setResumeError(data.review_error || "");
@@ -150,26 +157,35 @@ export default function Interview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentIndex, isBatchMode]);
 
-  // Best-effort autosave: persist answered questions so the session survives a
-  // refresh/navigation. Fire-and-forget — a failed draft must not block answering.
-  const persistDraft = (answersMap) => {
-    if (!isBatchMode || submitted) return;
+  const persistDraft = async (answersMap) => {
+    if (!isBatchMode || submitted || readOnly) return;
     const list = questions
       .filter((q) => (answersMap[q.id] || "").trim())
       .map((q) => ({ question_id: q.id, answer: answersMap[q.id] }));
-    if (list.length) saveDraftAnswers(sessionId, list).catch(() => {});
+    if (list.length) {
+      const result = await saveDraftAnswers(sessionId, list);
+      if (!result.saved) throw new Error(`会话状态已变为 ${result.status}，本次回答未写入`);
+    }
   };
 
-  const handleDrillSubmit = () => {
+  const handleDrillSubmit = async () => {
     const text = drillInput.trim();
-    if (!text || !currentQ) return;
+    if (!text || !currentQ || readOnly || draftBusy.current) return;
+    draftBusy.current = true;
+    setSavingDraft(true);
+    setDraftError("");
     const nextAnswers = { ...answers, [currentQ.id]: text };
     setAnswers(nextAnswers);
-    persistDraft(nextAnswers);
-    // The index-change effect resets the textarea to the next answer; on the last
-    // question we stay put and hand off to the finished view.
-    if (currentIndex < totalQ - 1) setCurrentIndex((i) => i + 1);
-    else setFinished(true);
+    try {
+      await persistDraft(nextAnswers);
+      if (currentIndex < totalQ - 1) setCurrentIndex((i) => i + 1);
+      else setFinished(true);
+    } catch (error) {
+      setDraftError(`回答未保存：${error.message}。输入保留，可重新提交。`);
+    } finally {
+      draftBusy.current = false;
+      setSavingDraft(false);
+    }
   };
 
   const toggleSelfAssess = () => {
@@ -180,18 +196,18 @@ export default function Interview() {
   };
 
   const handleSkip = () => {
-    if (!currentQ) return;
+    if (!currentQ || savingDraft || readOnly) return;
     if (currentIndex < totalQ - 1) setCurrentIndex((i) => i + 1);
     else setFinished(true);
   };
 
   const handlePrev = () => {
-    if (currentIndex <= 0) return;
+    if (currentIndex <= 0 || savingDraft) return;
     setCurrentIndex((i) => i - 1);
   };
 
   const handleEndBatch = async () => {
-    if (submitting) return;
+    if (submitting || savingDraft || readOnly) return;
     // Allow retry when a prior evaluation errored — either a live error task or a
     // session reopened from history already in the review_failed state.
     const priorTask = tasks.find((t) => t.id === sessionId);
@@ -216,7 +232,7 @@ export default function Interview() {
 
   const handleSend = async () => {
     const text = input.trim();
-    if (!text || sending) return;
+    if (!text || sending || readOnly) return;
     setMessages((prev) => [...prev, { role: "user", content: text }]);
     setInput("");
     setSending(true);
@@ -240,6 +256,7 @@ export default function Interview() {
           if (data.is_finished) finishAndReview();
         },
         onError: (err) => {
+          setInput(text);
           setMessages((prev) => {
             const updated = [...prev];
             updated[updated.length - 1] = { role: "assistant", content: `[错误] ${err.message}` };
@@ -247,23 +264,13 @@ export default function Interview() {
           });
         },
       });
-    } catch {
-      // SSE failed — fallback to non-streaming
-      try {
-        const data = await sendMessage(sessionId, text);
-        setMessages((prev) => {
-          const updated = [...prev];
-          updated[updated.length - 1] = { role: "assistant", content: data.message };
-          return updated;
-        });
-        if (data.is_finished) finishAndReview();
-      } catch (err) {
-        setMessages((prev) => {
-          const updated = [...prev];
-          updated[updated.length - 1] = { role: "assistant", content: `[错误] ${err.message}` };
-          return updated;
-        });
-      }
+    } catch (err) {
+      setInput(text);
+      setMessages((prev) => {
+        const updated = [...prev];
+        updated[updated.length - 1] = { role: "assistant", content: `[错误] ${err.message}。本次未自动重发，请检查历史记录后重试。` };
+        return updated;
+      });
     } finally {
       setSending(false);
       textareaRef.current?.focus();
@@ -296,8 +303,8 @@ export default function Interview() {
     setReviewing(true);
     try {
       await startResumeReview();
-    } catch {
-      // Surfaced via the manual "生成复盘" button.
+    } catch (error) {
+      setResumeError(`复盘任务未提交：${error.message}。可检查历史记录后手动重试。`);
     } finally {
       setReviewing(false);
     }
@@ -371,6 +378,49 @@ export default function Interview() {
     );
   }
 
+  if (readOnly) {
+    const plan = initData.meta?.resume_drill_plan;
+    const coaching = initData.meta?.drill_learning;
+    return (
+      <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
+        <div className="mx-auto flex max-w-[800px] flex-col gap-6">
+          <header className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-semibold">会话记录</h1>
+              <Badge variant="outline">来自其他设备 · 只读</Badge>
+            </div>
+            <Button variant="outline" onClick={() => navigate("/history")}>返回历史记录</Button>
+          </header>
+          <p role="status" className="text-sm leading-relaxed text-dim">这份记录由其他设备创建。可查看已同步内容，请在原设备继续训练或生成新的结果。</p>
+          {initData.has_review && <Button className="self-start" onClick={() => navigate(`/review/${sessionId}`)}>查看已保存复盘</Button>}
+          {initData.meta?.jd_text && <section><h2 className="mb-3 text-lg font-semibold">岗位说明</h2><div className="md-content break-words"><ReactMarkdown>{initData.meta.jd_text}</ReactMarkdown></div></section>}
+          {plan && <section>
+            <h2 className="mb-3 text-lg font-semibold">简历考点 · {plan.source.title}</h2>
+            <ol className="space-y-4">{plan.points.map(point => <li key={point.id}>
+              <p className="font-medium">{point.point}</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-sm text-dim">{point.project} · {point.evidence}</p>
+              {!!point.pending_facts.length && <p className="mt-1 text-sm text-dim">待确认：{point.pending_facts.join("、")}</p>}
+            </li>)}</ol>
+          </section>}
+          {!!questions.length && <section>
+            <h2 className="mb-3 text-lg font-semibold">题目与已保存结果</h2>
+            <ol className="space-y-5">{questions.map(q => {
+              const progress = coaching?.progress?.[q.id];
+              const feedback = progress?.recall?.feedback || progress?.attempt?.feedback || progress?.explanation;
+              return <li key={q.id} className="space-y-2 break-words">
+                <div className="md-content"><ReactMarkdown>{q.question}</ReactMarkdown></div>
+                {progress?.attempt?.answer && <p className="whitespace-pre-wrap text-sm">已保存回答：{progress.attempt.answer}</p>}
+                {feedback && <div className="md-content text-sm"><ReactMarkdown>{feedback.detailed_answer || feedback.short_answer || ""}</ReactMarkdown></div>}
+              </li>;
+            })}</ol>
+          </section>}
+          {!!messages.length && <section className="flex flex-col gap-3"><h2 className="text-lg font-semibold">历史消息</h2>{messages.map((msg, index) => <ChatBubble key={index} role={msg.role} content={msg.content} />)}</section>}
+          {!messages.length && !questions.length && !plan && <p className="text-sm text-dim">这份记录尚未保存消息或题目。</p>}
+        </div>
+      </div>
+    );
+  }
+
   if (isBatchMode) {
     return (
       <div className="flex-1 flex flex-col h-full">
@@ -390,7 +440,7 @@ export default function Interview() {
           {(() => {
             const task = tasks.find((t) => t.id === sessionId);
             const headerTaskError = task?.status === "error" || sessionStatus === "review_failed";
-            const headerDisabled = submitting || (submitted && !headerTaskError);
+            const headerDisabled = submitting || savingDraft || (submitted && !headerTaskError);
             return (
               <Button variant="destructive" size="sm" onClick={handleEndBatch} disabled={headerDisabled}>
                 {submitting ? "评估中..." : headerTaskError ? "重新评估" : finished ? "查看评估" : isJobPrep ? "结束备面" : "结束训练"}
@@ -400,6 +450,7 @@ export default function Interview() {
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6 md:py-8 flex flex-col items-center gap-5">
+          {draftError && <p role="alert" className="w-full max-w-[720px] text-sm text-red">{draftError}</p>}
           {submitting ? (
             <div className="w-full max-w-[720px] flex flex-col items-center justify-center gap-4 py-15 text-dim text-base">
               <div className="flex gap-2">
@@ -519,6 +570,7 @@ export default function Interview() {
                 <div className="flex-1 relative">
                   <textarea
                     ref={textareaRef}
+                    disabled={savingDraft}
                     className="w-full min-h-[80px] max-h-[240px] px-4 py-3 rounded-xl border border-border bg-input text-text resize-none text-sm leading-relaxed pr-12 placeholder:text-dim/50 focus-visible:outline-none focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-primary/30"
                     value={drillInput}
                     onChange={(e) => setDrillInput(e.target.value)}
@@ -575,10 +627,10 @@ export default function Interview() {
                       开启答题自评
                     </button>
                   ))}
-                  <Button variant="ghost" size="sm" onClick={handleSkip}>
+                  <Button variant="ghost" size="sm" onClick={handleSkip} disabled={savingDraft}>
                     跳过
                   </Button>
-                  <Button variant="gradient" className="px-7 py-3.5 text-[15px]" disabled={!drillInput.trim()} onClick={handleDrillSubmit}>
+                  <Button variant="gradient" className="px-7 py-3.5 text-[15px]" disabled={!drillInput.trim() || savingDraft} onClick={handleDrillSubmit}>
                     {currentIndex < totalQ - 1 ? "下一题" : "完成"}
                   </Button>
                 </div>
@@ -654,6 +706,7 @@ export default function Interview() {
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6 md:py-8 flex flex-col gap-7 max-w-3xl w-full mx-auto">
+        {resumeError && sessionStatus !== "review_failed" && <p role="alert" className="text-sm text-red">{resumeError}</p>}
         {sessionStatus === "review_failed" && (
           <div className="rounded-xl border border-red/20 bg-red/5 px-4 py-3 text-[13px] leading-6 text-red/90">
             <div className="font-medium">复盘生成失败</div>

@@ -3260,6 +3260,15 @@
           {
             "schema": {
               "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "replica_instance_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
               "maxLength": 300,
               "format": "uri"
             },
@@ -3518,6 +3527,10 @@
                     "replica_generation": {
                       "type": "string",
                       "pattern": "^(0|[1-9][0-9]{0,18})$"
+                    },
+                    "replica_instance_id": {
+                      "type": "string",
+                      "format": "uuid"
                     }
                   },
                   "required": [
@@ -9595,6 +9608,9 @@
                         "items": {
                           "type": "string"
                         }
+                      },
+                      "read_only": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -9755,6 +9771,9 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -9903,6 +9922,9 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -10108,6 +10130,9 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -12630,6 +12655,9 @@
                         "progress"
                       ],
                       "additionalProperties": false
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -15355,6 +15383,9 @@
                         "progress"
                       ],
                       "additionalProperties": false
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -17849,6 +17880,9 @@
                         "progress"
                       ],
                       "additionalProperties": false
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -20397,6 +20431,9 @@
                         "progress"
                       ],
                       "additionalProperties": false
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -23000,6 +23037,9 @@
                             "progress"
                           ],
                           "additionalProperties": false
+                        },
+                        "read_only": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -25524,6 +25564,9 @@
                         "progress"
                       ],
                       "additionalProperties": false
+                    },
+                    "read_only": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

@@ -4,7 +4,7 @@ import type { BunSyncBlobRepository, BunSyncRepository } from '@techspar/db'
 
 type Host = { accountId: string; sync: BunSyncRepository; blobs: BunSyncBlobRepository }
 export function blobTransport(server: Host, desktop: Host, guard: () => void): SyncTransport & SyncSnapshotTransport {
-  const info = server.sync.info(), principal: SyncPrincipal = { accountId: server.accountId, deviceId: '1509325e-b438-4f0f-8ab5-7b67dc7166f4', generation: '1', authVersion: 0 }
+  const info = server.sync.info(), principal: SyncPrincipal = { accountId: server.accountId, deviceId: '1509325e-b438-4f0f-8ab5-7b67dc7166f4', generation: '1', authVersion: 0, replicaInstanceId: desktop.sync.info().instanceId }
   const target = desktop.blobs.replicaSink(desktop.accountId, guard)
   const references = (contents: Array<SyncContent | null | undefined>) => [...new Map(contents.flatMap(content => content?.blobs ?? []).map(reference => [reference.handle, reference])).values()]
   const download = (ref: SyncBlobReference) => {

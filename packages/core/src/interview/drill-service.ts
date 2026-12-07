@@ -6,7 +6,7 @@ import { finiteNumber, record, requiredText, stringArray } from '../kernel/struc
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
 import type { InterviewDependencies } from './ports.ts'
 import type { InterviewSession } from './model.ts'
-import { DRILL_KINDS, type DrillActionInput, type DrillAttempt, type DrillFeedback, type DrillKind, type DrillProfilePort, type DrillQuestion, type DrillQueue, type DrillQuickAnswerInput, type DrillQuickAnswerResult, type DrillReviewItem, type DrillSessionView, type DrillState, type DrillUseCases, type ResumeDrillSource, type ResumeDrillPlan, type ResumeDrillContext, type ResumeDrillStage } from './drill-model.ts'
+import { DRILL_KINDS, type DrillActionInput, type DrillAttempt, type DrillFeedback, type DrillKind, type DrillProfilePort, type DrillQuestion, type DrillQueue, type DrillQuickAnswerInput, type DrillQuickAnswerResult, type DrillReviewItem, type DrillSessionView, type DrillState, type DrillUseCases, type ResumeDrillSource, type ResumeDrillPlan, type ResumeDrillPlanView, type ResumeDrillContext, type ResumeDrillStage } from './drill-model.ts'
 
 import { TEACHING_INSTRUCTION, TEACHING_CHAT_OPTIONS, RECALL_INSTRUCTION, parseTeaching, parseRecallReview, teachingText, diagramText } from './drill-teaching.ts'
 
@@ -25,7 +25,10 @@ function stateOf(session: InterviewSession): DrillState | undefined {
 }
 function view(session: InterviewSession, state: DrillState, today: string): DrillSessionView {
   if (session.status !== 'ongoing' && session.status !== 'reviewed') throw new AppError('带教会话状态不支持继续', 409)
-  return { session_id: session.session_id, topic: session.topic!, status: session.status, today, state }
+  return { session_id: session.session_id, topic: session.topic!, status: session.status, today, state, ...(session.read_only === undefined ? {} : { read_only: session.read_only }) }
+}
+function requireWriter(session: { read_only?: boolean }): void {
+  if (session.read_only) throw new AppError('此会话由其他设备创建，请在原设备继续或创建新会话', 409, 'session_read_only')
 }
 function itemKey(topic: string, point: string): string { return JSON.stringify([topic, point]) }
 function plain(value: unknown): string | null { return typeof value === 'string' && value.trim() ? value : null }
@@ -69,21 +72,21 @@ export class DrillLearningService implements DrillUseCases {
   private readonly clock: () => Date
   constructor(private readonly deps: Dependencies) { this.clock = deps.clock ?? (() => new Date()) }
 
-  async resumePlans(context: RequestContext): Promise<ResumeDrillPlan[]> {
+  async resumePlans(context: RequestContext): Promise<ResumeDrillPlanView[]> {
     return (await this.deps.sessions.drillSessions(user(context))).flatMap(session => {
       const plan = session.meta.resume_drill_plan as ResumeDrillPlan | undefined
       if (!plan) return []
       if (plan.version !== 1) throw new AppError('不支持的简历题库版本', 409)
-      return [plan]
+      return [{ ...plan, ...(session.read_only === undefined ? {} : { read_only: session.read_only }) }]
     }).slice(0, 20)
   }
 
-  async resumePlan(context: RequestContext, planId: string): Promise<ResumeDrillPlan> {
+  async resumePlan(context: RequestContext, planId: string): Promise<ResumeDrillPlanView> {
     const session = await this.deps.sessions.get(planId, user(context))
     const plan = session?.meta.resume_drill_plan as ResumeDrillPlan | undefined
     if (!session || session.mode !== 'topic_drill' || session.status !== 'prepared' || !plan) throw new AppError('简历题库不存在', 404)
     if (plan.version !== 1) throw new AppError('不支持的简历题库版本', 409)
-    return plan
+    return { ...plan, ...(session.read_only === undefined ? {} : { read_only: session.read_only }) }
   }
 
   async previewResume(context: RequestContext, source: ResumeDrillSource): Promise<ResumeDrillPlan> {
@@ -123,7 +126,9 @@ pending_facts 为需要本人补充或核验的事实清单，例如项目时间
   }
 
   async confirmResume(context: RequestContext, planId: string, input: { revision: number; source: ResumeDrillSource; selected: string[] }): Promise<ResumeDrillPlan> {
-    const plan = await this.resumePlan(context, planId)
+    const viewed = await this.resumePlan(context, planId)
+    requireWriter(viewed)
+    const { read_only: _readOnly, ...plan } = viewed
     if (plan.confirmed || plan.revision !== input.revision) throw new AppError('考点清单已在其他页面确认，请刷新后查看', 409)
     if (input.source.id !== plan.source.id || input.source.title !== plan.source.title || input.source.text !== plan.source.text) throw new AppError('简历版本或内容已变化，请重新生成考点清单', 409)
     if (!input.selected.length || input.selected.length > 12 || new Set(input.selected).size !== input.selected.length || input.selected.some(id => !plan.points.some(point => point.id === id))) throw new AppError('请选择清单中不重复的考点', 422)
@@ -134,6 +139,7 @@ pending_facts 为需要本人补充或核验的事实清单，例如项目时间
 
   async startResume(context: RequestContext, input: { plan_id: string; point_id: string; stage: ResumeDrillStage }): Promise<DrillSessionView> {
     const plan = await this.resumePlan(context, input.plan_id)
+    requireWriter(plan)
     const point = plan.points.find(point => point.id === input.point_id)
     if (!plan.confirmed || !plan.selected.includes(input.point_id) || !point) throw new AppError('请先确认要学习的考点', 409)
     const topics = await this.deps.knowledgeStore.loadTopics(user(context))
@@ -154,6 +160,7 @@ pending_facts 为需要本人补充或核验的事实清单，例如项目时间
   }
 
   private async sync(context: RequestContext, session: InterviewSession, state: DrillState): Promise<void> {
+    if (session.read_only) return
     for (const question of [...state.questions].sort((a, b) => (state.progress[a.id]?.attempt?.at ?? '').localeCompare(state.progress[b.id]?.attempt?.at ?? ''))) {
       const attempt = state.progress[question.id]?.attempt
       if (!attempt) continue
@@ -170,6 +177,7 @@ pending_facts 为需要本人补充或核验的事实清单，例如项目时间
 
   async quickAnswer(context: RequestContext, sessionId: string, input: DrillQuickAnswerInput): Promise<DrillQuickAnswerResult> {
     const { session, state } = await this.load(context, sessionId)
+    requireWriter(session)
     const question = state.questions.find(question => question.id === input.question_id)
     if (!question) throw new AppError('题目不存在', 404)
     const selection = input.selection.trim()
@@ -370,6 +378,7 @@ pending_facts 为需要本人补充或核验的事实清单，例如项目时间
 
   async act(context: RequestContext, sessionId: string, input: DrillActionInput): Promise<DrillSessionView> {
     const { session, state } = await this.load(context, sessionId)
+    requireWriter(session)
     if ((session.status !== 'ongoing' && !['diagram', 'redraw', 'expose'].includes(input.action)) || input.revision !== state.revision) throw new AppError('训练状态已变化，请重新加载后继续。', 409)
     const question = state.questions.find(question => question.id === input.question_id)
     if (!question) throw new AppError('题目不存在', 404)
@@ -478,6 +487,7 @@ pending_facts 为需要本人补充或核验的事实清单，例如项目时间
 
   async finish(context: RequestContext, sessionId: string, revision: number): Promise<DrillSessionView> {
     const { session, state } = await this.load(context, sessionId)
+    requireWriter(session)
     await this.sync(context, session, state)
     if (session.status === 'reviewed') return view(session, state, this.clock().toISOString().slice(0, 10))
     if (revision !== state.revision) throw new AppError('训练已更新，请重新加载', 409)

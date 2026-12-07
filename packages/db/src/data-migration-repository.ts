@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, MAX_EDITOR_STATE_BYTES, MAX_KNOWLEDGE_UPLOAD_BYTES, MAX_RESUME_BYTES, decodeSessionSource, encodeSessionSource, decodeSyncResume, type KnowledgeArchiveSnapshot, type MigrationDatabase, type ResumeArchiveSnapshot, type SessionArchiveSnapshot, type TrainingSettings } from '@techspar/core'
 import { ResumeEditorStateSchema, SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncHighFrequencyPayloadSchema, SyncKnowledgeDocumentIdSchema, SyncKnowledgeDocumentPayloadSchema, SyncKnowledgeTopicPayloadSchema, SyncResumePdfPayloadSchema, SyncSessionCheckpointSchema, SyncSessionPayloadSchema, TrainingSettingsSchema, type SyncBlobReference, type SyncContent, type SyncSessionPayload } from '@techspar/contracts'
-import { captureStoredSession, readCommittedSessionSource, type StoredSessionRow } from './session-source-repository.ts'
+import { captureStoredSession, legacySessionMessages, readCommittedSessionSource, type StoredSessionRow } from './session-source-repository.ts'
 
 const TABLES = {
   sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, mode TEXT NOT NULL, topic TEXT, meta TEXT DEFAULT '{}', questions TEXT DEFAULT '[]', transcript TEXT DEFAULT '[]', scores TEXT DEFAULT '[]', weak_points TEXT DEFAULT '[]', overall TEXT DEFAULT '{}', reference_answers TEXT DEFAULT '{}', review TEXT, status TEXT DEFAULT 'ongoing', review_error TEXT, user_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)` },
@@ -361,11 +361,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
             // Explicit compatibility with fields absent before their historical SQLite schema migration.
             const row = Object.assign({ topic: null, meta: '{}', questions: '[]', transcript: '[]', scores: '[]', weak_points: '[]', overall: '{}', reference_answers: '{}', review: null, review_error: null, created_at: '', updated_at: '' },
               raw, { status: sessionFields.includes('status') ? raw.status : raw.review ? 'reviewed' : 'ended' }) as StoredSessionRow
-            let messageIndex = 0
-            const c = captureStoredSession(db, row, undefined, () => {
-              const hex = createHash('sha256').update(JSON.stringify(['archive-message-v1', account, row.session_id, messageIndex++])).digest('hex')
-              return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
-            }, exists(db, 'resume_interview_state') ? undefined : null)
+            const c = captureStoredSession(db, row, undefined, legacySessionMessages(row.session_id), exists(db, 'resume_interview_state') ? undefined : null)
             const header = { mode: row.mode as SyncSessionPayload['mode'], topic: row.topic, status: c.status, created_at: row.created_at, updated_at: row.updated_at }
             encodeSessionSource({ ...header, writer: { instance_id: legacyNamespace, generation: '1' } }, c.checkpoint, (data, media) => ({ handle: legacyNamespace, hash: createHash('sha256').update(data).digest('hex'), size: data.byteLength, media_type: media }))
             snapshot.sessions.push({ id: raw.session_id, header, checkpoint: SyncSessionCheckpointSchema.parse(c.checkpoint) })

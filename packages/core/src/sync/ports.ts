@@ -4,7 +4,7 @@ export type SyncBinding = {
   localAccountId: string; cloudAccountId: string; serverInstanceId: string; origin: string;
   deviceId: string; epoch: string; generation: string; cursor: string;
 }
-export type SyncPrincipal = { accountId: string; deviceId: string; generation: string; authVersion: number; tokenId?: string; expiresAt?: number }
+export type SyncPrincipal = { accountId: string; deviceId: string; generation: string; authVersion: number; tokenId?: string; expiresAt?: number; replicaInstanceId?: string }
 export type PreparedSyncOperation = { operation: SyncOperation; localSequence: string; groupId: string }
 
 export interface SyncReplicaStore {

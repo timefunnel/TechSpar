@@ -124,7 +124,8 @@ function registerIpc(): void {
       typeof input.local_account_id !== 'string' || Object.keys(input).some(key => !['origin', 'device_name', 'local_account_id'].includes(key))) throw new Error('Invalid desktop sync connection request')
     const local = await bootstrapSession()
     if (input.local_account_id !== local.user.id) throw new Error('请切换到当前桌面工作区的账户后连接云端')
-    const identity = await syncAuth!.connect({ origin: input.origin, deviceName: input.device_name, localAccountId: local.user.id })
+    const workspace = await new SyncSidecarClient(backendReady!.origin, syncBridge!.capability).execute({ kind: 'status', account_id: local.user.id })
+    const identity = await syncAuth!.connect({ origin: input.origin, deviceName: input.device_name, localAccountId: local.user.id, replicaInstanceId: workspace.instanceId })
     syncScheduler!.wake()
     return identity
   })
@@ -205,7 +206,7 @@ async function boot(): Promise<void> {
   registerIpc()
   syncScheduler = new SyncScheduler(() => syncAuth!.identity(), new SyncSidecarClient(backendReady.origin, syncBridge.capability), state => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(DESKTOP_SYNC_CHANGED_CHANNEL, state)
-  })
+  }, undefined, () => syncAuth!.workspaceInstance())
   syncScheduler.start()
   powerMonitor.on('resume', () => syncScheduler?.wake())
   await createWindow()

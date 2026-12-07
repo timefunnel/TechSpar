@@ -35,9 +35,10 @@ async function proof(method = 'POST', path = '/api/auth/token', access?: string,
     ...(nonce ? { nonce } : {}), ...(access ? { ath: createHash('sha256').update(access).digest('base64url') } : {}), ...options })
     .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: publicJwk }).sign(pair.privateKey)
 }
-async function pendingCode() {
+async function pendingCode(replicaInstanceId?: string) {
   const verifier = randomBytes(32).toString('base64url')
   const parameters: NativeAuthorizeParameters = { client_id: 'techspar-desktop', response_type: 'code', device_id: crypto.randomUUID(), device_name: '合成桌面',
+    ...(replicaInstanceId ? { replica_instance_id: replicaInstanceId } : {}),
     redirect_uri: 'http://127.0.0.1:49876/oauth/callback', state: randomBytes(32).toString('base64url'), code_challenge_method: 'S256',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), dpop_jkt: thumb, scope: 'sync:read sync:write' }
   const pending = protocol.begin(parameters), web = await sessions.create(ACCOUNT, 0)
@@ -54,8 +55,8 @@ async function token(body: Record<string, string>): Promise<NativeTokenEnvelope>
     return protocol.token(body, await proof())
   }
 }
-async function paired() {
-  const pending = await pendingCode()
+async function paired(replicaInstanceId?: string) {
+  const pending = await pendingCode(replicaInstanceId)
   const issued = await token({ grant_type: 'authorization_code', client_id: 'techspar-desktop', code: pending.code,
     code_verifier: pending.verifier, redirect_uri: pending.parameters.redirect_uri })
   return { pending, issued }
@@ -65,6 +66,23 @@ const refreshBody = (issued: NativeTokenEnvelope, attempt = crypto.randomUUID())
 })
 
 describe('native authorization with real SQLite and ES256 proofs', () => {
+  test('the approved workspace is bound into access principals and refresh receipts; a forged workspace principal is rejected', async () => {
+    const replica = crypto.randomUUID(), { issued } = await paired(replica), captured = grants.access(issued.access_token)!
+    expect(issued.replica_instance_id).toBe(replica); expect(captured.replicaInstanceId).toBe(replica)
+    expect(grants.validPrincipal({ ...captured, replicaInstanceId: crypto.randomUUID() })).toBeFalse()
+    const refreshed = await token(refreshBody(issued)); expect(refreshed.replica_instance_id).toBe(replica)
+    expect(grants.access(refreshed.access_token)!.replicaInstanceId).toBe(replica)
+  })
+  test('a workspace cannot obtain a second active device grant or impersonate the server host', async () => {
+    const replica = crypto.randomUUID(), first = await paired(replica)
+    const duplicate = await pendingCode(replica)
+    await expect(token({ grant_type: 'authorization_code', client_id: 'techspar-desktop', code: duplicate.code, code_verifier: duplicate.verifier, redirect_uri: duplicate.parameters.redirect_uri })).rejects.toThrow('已有有效设备授权')
+    expect(grants.devices(ACCOUNT)).toHaveLength(1); expect(grants.access(first.issued.access_token)).toBeDefined()
+    await expect(pendingCode(host.instanceId)).rejects.toThrow('冒用了服务器')
+    grants.revokeDevice(ACCOUNT, first.issued.device_id)
+    expect((await paired(replica)).issued.replica_instance_id).toBe(replica)
+    expect(grants.access(first.issued.access_token)).toBeUndefined()
+  })
   test('creates sender-bound device credentials only after browser approval and a nonce challenge', async () => {
     const { pending, issued } = await paired()
     expect(issued.token_type).toBe('DPoP')

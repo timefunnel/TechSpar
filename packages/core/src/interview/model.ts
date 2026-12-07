@@ -50,6 +50,7 @@ export type InlineEvaluation = {
 }
 
 export type ResumeInterviewState = {
+  source_base_hash?: string
   messages: InterviewMessage[]
   phase: InterviewPhase
   target_role: string

@@ -183,7 +183,7 @@ function SoloRecordingReview({ topicsCovered, overall }) {
   );
 }
 
-function DrillReview({ scores, overall, questions, answers, topic, sessionId, initialRefAnswers }) {
+function DrillReview({ scores, overall, questions, answers, topic, sessionId, initialRefAnswers, readOnly }) {
   const answerMap = {};
   for (const a of (answers || [])) answerMap[a.question_id] = a.answer;
   const scoreMap = {};
@@ -192,7 +192,7 @@ function DrillReview({ scores, overall, questions, answers, topic, sessionId, in
   const [refLoading, setRefLoading] = useState({});
 
   const handleRefAnswer = async (qId) => {
-    if (refAnswers[qId]) return;
+    if (refAnswers[qId] || readOnly) return;
     setRefLoading((p) => ({ ...p, [qId]: true }));
     try {
       const data = await getReferenceAnswer(sessionId, qId);
@@ -299,7 +299,7 @@ function DrillReview({ scores, overall, questions, answers, topic, sessionId, in
                           <ReactMarkdown>{refAnswers[q.id]}</ReactMarkdown>
                         </div>
                       </div>
-                    ) : (
+                    ) : readOnly ? <p className="text-sm text-dim">原设备尚未生成参考答案</p> : (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -517,6 +517,7 @@ export default function Review() {
   const [topicsCovered, setTopicsCovered] = useState(stateData.topics_covered || []);
   const [meta, setMeta] = useState(stateData.meta || {});
   const [referenceAnswers, setReferenceAnswers] = useState(stateData.reference_answers || {});
+  const [readOnly, setReadOnly] = useState(Boolean(stateData.read_only));
   const [showTranscript, setShowTranscript] = useState(false);
   const [loading, setLoading] = useState(!review && !scores);
   const [restarting, setRestarting] = useState(false);
@@ -567,7 +568,8 @@ export default function Review() {
     if (!review && !scores) {
       getReview(sessionId)
         .then((data) => {
-          if (data.meta?.drill_learning) {
+          setReadOnly(Boolean(data.read_only));
+          if (data.meta?.drill_learning && !data.read_only) {
             navigate(`/topic-drill/learn/${sessionId}`, { replace: true });
             return;
           }
@@ -642,7 +644,7 @@ export default function Review() {
         ) : isJobPrep ? (
           <JobPrepReview scores={scores} overall={overall} questions={questions} answers={answers} meta={meta} />
         ) : showDrill ? (
-          <DrillReview scores={scores} overall={overall} questions={questions} answers={answers} topic={topic} sessionId={sessionId} initialRefAnswers={referenceAnswers} />
+          <DrillReview scores={scores} overall={overall} questions={questions} answers={answers} topic={topic} sessionId={sessionId} initialRefAnswers={referenceAnswers} readOnly={readOnly} />
         ) : (
           <>
             <DimensionScores

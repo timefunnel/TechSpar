@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SyncSessionPayloadSchema } from '@techspar/contracts'
-import { commitTaskResult, DataMigrationService, decodeSessionSource, PersistentTaskQueue, SyncWorkspaceService, type SessionArchiveRecord } from '@techspar/core'
+import { commitTaskResult, DataMigrationService, decodeSessionSource, deletedSyncContent, encodeSessionSource, PersistentTaskQueue, ResumeInterviewEngine, SyncWorkspaceService, type SessionArchiveRecord, type SyncPrincipal } from '@techspar/core'
 import { BunDataMigrationRepository, BunInterviewSessionRepository, BunResumeInterviewStateRepository, BunSessionSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunTaskRepository, BunTaskSourceAuthority, BunUserRepository, BunWebSessionRepository } from '@techspar/db'
 import { AsyncSourceMutationScope, FileCandidateProfileRepository, FileMigrationStore, TarGzipArchiveCodec } from '@techspar/platform'
 import { activateSessionSource } from '../../apps/api/src/boot/session-source.ts'
@@ -17,12 +17,12 @@ async function fixture(mode: 'server' | 'replica' = 'replica', accountId = 'loca
   cleanup.push(async () => { database.close(); await rm(directory, { recursive: true }) })
   const users = new BunUserRepository(database, `${accountId}@example.test`); users.initialize()
   await users.create({ id: accountId, email: `${accountId}@example.test`, name: '合成会话账户', password: 'unused' })
-  const instanceId = crypto.randomUUID(), scope = new AsyncSourceMutationScope(id => users.authorizationVersion(id))
+  const scope = new AsyncSourceMutationScope(id => users.authorizationVersion(id))
   let permitted = true, token: string | null = null, revokeBeforeCommit = false
   const blobs: BunSyncBlobRepository = new BunSyncBlobRepository(database, { accountByteLimit: 100 * 1024 * 1024, serverEpoch: () => sync.info().epoch,
     authorizeSource: id => permitted && scope.permits(id), authorizeDevice: principal => permitted && principal.accountId === accountId })
   const repository: BunSessionSourceRepository = new BunSessionSourceRepository(database, blobs, { run: (id, keys, action) => sync.sourceTransaction(id, keys, action) },
-    instanceId, () => scope.current()?.task?.token ?? token, id => permitted && scope.permits(id), id => sync.workspaceStatus(id).phase === 'aligning', () => scope.current()?.task?.fences)
+    () => sync.info().instanceId, () => scope.current()?.task?.token ?? token, id => permitted && scope.permits(id), id => sync.workspaceStatus(id).phase === 'aligning', () => scope.current()?.task?.fences)
   const adapters = repository.sources.map(source => ({ ...source, validateReferences(db: Database, id: string) { source.validateReferences?.(db, id); if (revokeBeforeCommit) permitted = false } }))
   const sync: BunSyncRepository = new BunSyncRepository(database, adapters, mode === 'server'
     ? { mode, authorize: principal => permitted && principal.accountId === accountId, authorizeSource: id => permitted && scope.permits(id), validateAttachment: (id, ref) => blobs.requireReference(id, ref) }
@@ -32,7 +32,7 @@ async function fixture(mode: 'server' | 'replica' = 'replica', accountId = 'loca
   const tasks = new BunTaskRepository(path); tasks.initialize(); cleanup.push(async () => tasks.close())
   const taskAuthority = new BunTaskSourceAuthority(database, scope, repository), scopedTasks = new BunTaskRepository(database, () => new Date(), taskAuthority); scopedTasks.initialize()
   const edit = <T>(action: () => T) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600_000, guard: () => true }, action)
-  return { accountId, directory, database, instanceId, users, repository, sessions, states, legacy, legacyStates, tasks, scopedTasks, taskAuthority, scope, sync, blobs, edit,
+  return { accountId, directory, database, instanceId: sync.info().instanceId, users, repository, sessions, states, legacy, legacyStates, tasks, scopedTasks, taskAuthority, scope, sync, blobs, edit,
     activate: (allowLegacyMigration = true) => activateSessionSource({ dataDir: directory, repository, sync, allowLegacyMigration }),
     revokeBeforeCommit: () => { revokeBeforeCommit = true }, token: (value: string | null) => { token = value },
     content: (id: string) => repository.sources[0]!.read(database, accountId, id)!,
@@ -97,6 +97,22 @@ test('malformed JSON, unknown metadata, orphan state and changed SQL backup bloc
   expect(f.database.query('SELECT 1 FROM source_migrations').all()).toEqual([])
 })
 
+test('legacy SQL migration and personal archive import retain the same stable messages across account mappings and workspaces', async () => {
+  const a = await fixture(), b = await fixture('replica', 'mapped-account'), id = 'shared-legacy-history'
+  for (const f of [a, b]) await f.legacy.createResumeCheckpoint({ sessionId: id, userId: f.accountId, meta: {}, state: resumeState(), opening: '合成开场' })
+  const oldPath = join(a.directory, 'old-archive.sqlite'), old = new BunInterviewSessionRepository(oldPath); old.initialize()
+  await old.createResumeCheckpoint({ sessionId: id, userId: a.accountId, meta: {}, state: resumeState(), opening: '合成开场' }); old.close()
+  const archive = (await new BunDataMigrationRepository(oldPath).exportSystem())!
+  const portable = (await new BunDataMigrationRepository(join(b.directory, 'source.sqlite')).sessionSnapshot(archive, a.accountId)).get(a.accountId)!.sessions[0]!.checkpoint
+  await a.activate(); await b.activate()
+  for (const f of [a, b]) {
+    const migrated = decodeSessionSource(f.content(id), ref => f.blobs.read(f.accountId, ref)).checkpoint
+    const identity = (messages: typeof migrated.transcript) => messages.map(({ message_id, parent_message_id }) => ({ message_id, parent_message_id }))
+    expect(identity(migrated.transcript)).toEqual(identity(portable.transcript))
+    expect(identity(migrated.resume_state!.messages)).toEqual(identity(portable.resume_state!.messages))
+  }
+})
+
 test('public checkpoints and blobs commit atomically with drafts; private runtime updates do not advance revisions or enqueue replication', async () => {
   const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
   await f.edit(() => f.sessions.createResumeCheckpoint({ sessionId: id, userId: f.accountId, meta: { target_role: '合成岗位' }, state: resumeState(), opening: '合成开场' }))
@@ -155,9 +171,9 @@ test('direct legacy SQL mutation after activation is detected instead of silentl
 test('resume state and the matching assistant transcript publish one atomic checkpoint with shared stable message identities', async () => {
   const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
   await f.edit(() => f.sessions.createResumeCheckpoint({ sessionId: id, userId: f.accountId, meta: {}, state: resumeState(), opening: '合成开场' }))
+  const state = (await f.states.load(id, f.accountId))!
   await f.edit(() => f.sessions.appendMessage(id, f.accountId, 'user', '合成回答'))
   const before = decodeSessionSource(f.content(id), ref => f.blobs.read(f.accountId, ref)).checkpoint
-  const state = (await f.states.load(id, f.accountId))!
   state.messages.push({ role: 'user', content: '合成回答' }, { role: 'assistant', content: '合成追问' }); state.phase_question_count = 1
   const revision = f.meta(id).revision
   await f.edit(() => f.states.save(id, f.accountId, state))
@@ -166,6 +182,73 @@ test('resume state and the matching assistant transcript publish one atomic chec
   expect(after.transcript.map(message => message.message_id)).toEqual(after.resume_state!.messages.map(message => message.message_id))
   expect(after.transcript.map(message => message.message_id).slice(0, 2)).toEqual(before.transcript.map(message => message.message_id))
   expect(after.transcript.map(message => message.content)).toEqual(['合成开场', '合成回答', '合成追问'])
+})
+
+for (const streaming of [false, true]) test(`failed resume provider input survives retry with stable identities and only role/content reach the provider (stream=${streaming})`, async () => {
+  const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
+  await f.edit(() => f.sessions.createResumeCheckpoint({ sessionId: id, userId: f.accountId, meta: {}, state: resumeState(), opening: '合成开场' }))
+  const initial = f.content(id), calls: unknown[] = []
+  let fail = true
+  const complete = async (_context: unknown, messages: unknown) => { calls.push(messages); if (fail) throw new Error('合成模型失败'); return '重试后的追问' }
+  const engine = new ResumeInterviewEngine({ complete, async *stream(context, messages) { yield await complete(context, messages) } }, f.states, { summary: async () => '', targetRole: async () => '', updateTargetRole: async () => undefined })
+  const context = { requestId: 'resume-provider-test', userId: f.accountId, signal: new AbortController().signal }
+  const turn = (message: string) => f.edit(async () => {
+    const state = (await f.states.load(id, f.accountId))!
+    await f.sessions.appendMessage(id, f.accountId, 'user', message)
+    if (streaming) { const events = []; for await (const event of engine.stream(context, id, state, message)) events.push(event); return events }
+    return engine.turn(context, id, state, message)
+  })
+  await expect(turn('第一次保存的回答')).rejects.toThrow('合成模型失败')
+  const failed = decodeSessionSource(f.content(id), ref => f.blobs.read(f.accountId, ref)).checkpoint
+  expect(failed.transcript.map(message => message.content)).toEqual(['合成开场', '第一次保存的回答'])
+  expect(failed.resume_state!.messages).toEqual(decodeSessionSource(initial, ref => f.blobs.read(f.accountId, ref)).checkpoint.resume_state!.messages)
+  fail = false; await turn('再次提交的回答')
+  const after = decodeSessionSource(f.content(id), ref => f.blobs.read(f.accountId, ref)).checkpoint
+  expect(after.transcript.map(message => message.content)).toEqual(['合成开场', '第一次保存的回答', '再次提交的回答', '重试后的追问'])
+  expect(after.resume_state!.messages).toEqual(after.transcript)
+  expect(after.transcript.slice(0, 2)).toEqual(failed.transcript)
+  expect(calls[1]).toEqual([{ role: 'system', content: expect.any(String) }, { role: 'assistant', content: '合成开场' }, { role: 'user', content: '第一次保存的回答' }, { role: 'user', content: '再次提交的回答' }])
+  expect(JSON.stringify(after)).not.toContain('source_base_hash')
+})
+
+for (const change of ['input', 'state', 'deletion', 'revoke'] as const) test(`a late resume result after ${change} preserves the authoritative checkpoint and saves a local candidate`, async () => {
+  const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
+  await f.edit(() => f.sessions.createResumeCheckpoint({ sessionId: id, userId: f.accountId, meta: {}, state: resumeState(), opening: '合成开场' }))
+  const stale = (await f.states.load(id, f.accountId))!
+  await f.edit(() => f.sessions.appendMessage(id, f.accountId, 'user', '原输入'))
+  stale.messages.push({ role: 'user', content: '原输入' }, { role: 'assistant', content: '迟到成果' })
+  if (change === 'input') await f.edit(() => f.sessions.appendMessage(id, f.accountId, 'user', '另一次输入'))
+  if (change === 'state') {
+    const newer = (await f.states.load(id, f.accountId))!
+    newer.messages.push({ role: 'assistant', content: '已提交的新成果' }); newer.phase_question_count++
+    await f.edit(() => f.states.save(id, f.accountId, newer))
+  }
+  if (change === 'deletion') await f.edit(() => f.sessions.delete(id, f.accountId))
+  if (change === 'revoke') f.database.query('UPDATE users SET auth_version=auth_version+1 WHERE id=?').run(f.accountId)
+  const before = f.repository.sources[0]!.read(f.database, f.accountId, id), sequence = f.sync.workspaceStatus(f.accountId).localSequence
+  await expect(f.edit(() => f.states.save(id, f.accountId, stale))).rejects.toThrow('只读恢复材料')
+  expect(f.repository.sources[0]!.read(f.database, f.accountId, id)).toEqual(before)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(sequence)
+  const candidates = f.database.query<{ content: string }, []>('SELECT content FROM resume_state_candidates').all()
+  expect(candidates).toHaveLength(1); expect(JSON.parse(candidates[0]!.content).messages.at(-1).content).toBe('迟到成果')
+  expect(candidates[0]!.content).not.toContain('source_base_hash')
+})
+
+test('malformed saved resume state or transcript is reported explicitly without replacing the original material', async () => {
+  const f = await fixture(), id = 'corrupt-resume'
+  await f.legacy.createResumeCheckpoint({ sessionId: id, userId: f.accountId, meta: {}, state: resumeState(), opening: '合成开场' })
+  for (const content of ['{', 'null', '{"messages":[]}']) {
+    f.database.query('UPDATE resume_interview_state SET state=? WHERE session_id=?').run(content, id)
+    await expect(f.legacyStates.load(id, f.accountId)).rejects.toThrow('损坏')
+    await expect(f.legacyStates.save(id, f.accountId, resumeState())).rejects.toThrow('损坏')
+    expect(f.database.query<{ state: string }, [string]>('SELECT state FROM resume_interview_state WHERE session_id=?').get(id)!.state).toBe(content)
+  }
+  f.database.query('UPDATE resume_interview_state SET state=? WHERE session_id=?').run(JSON.stringify(resumeState()), id)
+  for (const content of ['{', '{}', '[null]']) {
+    f.database.query('UPDATE sessions SET transcript=? WHERE session_id=?').run(content, id)
+    await expect(f.legacyStates.save(id, f.accountId, resumeState())).rejects.toThrow('损坏')
+    expect(f.database.query<{ transcript: string }, [string]>('SELECT transcript FROM sessions WHERE session_id=?').get(id)!.transcript).toBe(content)
+  }
 })
 
 const gate = () => { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done }); return { promise, resolve } }
@@ -320,4 +403,34 @@ test('malformed session source or a corrupted checkpoint fails archive preflight
   const broken = await codec.pack({ manifest: archive.manifest!, database: archive.database, files: archive.files })
   await expect(d.edit(() => migration(d).importPersonal(context(d.accountId), exported.filename, broken, { dbStrategy: 'overwrite', overwriteFiles: true }))).rejects.toThrow('附件')
   expect(d.database.query("SELECT 1 FROM sqlite_master WHERE name='personal_conversations'").get()).toBeNull(); expect(d.sync.pending(d.accountId).edits).toBe(0)
+})
+
+test('native push can update only its bound session writer, cannot forge the server or writer generation, and still permits explicit account deletion', async () => {
+  const s = await fixture('server', 'cloud-user'); await s.activate(false)
+  const replica = crypto.randomUUID(), principal: SyncPrincipal = { accountId: s.accountId, deviceId: crypto.randomUUID(), generation: '1', authVersion: 0, replicaInstanceId: replica }
+  const id = crypto.randomUUID(), value: SessionArchiveRecord['checkpoint'] = { meta: {}, questions: [], transcript: [], scores: [], weak_points: [], overall: {}, reference_answers: {}, review: null, resume_state: null }
+  const source = (writer: string = replica, generation = '1', review: string | null = null) => s.edit(() => encodeSessionSource({ mode: 'topic_drill', topic: 'java', status: 'ended', created_at: '', updated_at: '', writer: { instance_id: writer, generation } }, { ...value, review }, (data, media) => s.blobs.put(s.accountId, data, media)))
+  const initial = source(), info = s.sync.info()
+  const push = (actor: SyncPrincipal, key: string, content: ReturnType<typeof source>, base: ReturnType<typeof source> | null = null, revision = '0') => s.sync.push(actor, { protocol_version: 1, epoch: info.epoch, group_id: crypto.randomUUID(), replica_generation: actor.generation,
+    operations: [{ op_id: crypto.randomUUID(), key: { type: 'interview_session', id: key }, content, base_content: base, base_revision: revision, resolves: [] }] })
+  expect(push(principal, id, initial).receipts[0]!.status).toBe('accepted')
+  const before = s.content(id), watermark = s.sync.highWater(s.accountId)
+  expect(() => push(principal, id, source(info.instanceId, '1', '伪造服务器 writer'), before, '1')).toThrow('冒用')
+  expect(() => push({ ...principal, replicaInstanceId: crypto.randomUUID() }, id, source(replica, '1', '其他设备写入'), before, '1')).toThrow('冒用')
+  expect(() => push(principal, id, source(replica, '2', '隐式交接'), before, '1')).toThrow('隐式交接')
+  expect(() => push({ ...principal, replicaInstanceId: undefined }, crypto.randomUUID(), source())).toThrow('尚未绑定')
+  expect(s.content(id)).toEqual(before); expect(s.sync.highWater(s.accountId)).toBe(watermark)
+  expect(push({ ...principal, replicaInstanceId: crypto.randomUUID() }, id, deletedSyncContent(), before, '1').receipts[0]!.status).toBe('accepted')
+  expect(await s.sessions.get(id, s.accountId)).toBeUndefined()
+})
+
+test('a received checkpoint that cannot round-trip to the authoritative SQL rolls back source, changes and receipts together', async () => {
+  const s = await fixture('server', 'cloud-user'); await s.activate(false)
+  const principal: SyncPrincipal = { accountId: s.accountId, deviceId: crypto.randomUUID(), generation: '1', authVersion: 0, replicaInstanceId: crypto.randomUUID() }, id = crypto.randomUUID()
+  const checkpoint = { meta: {}, questions: [], transcript: [], scores: [], weak_points: [], overall: {}, reference_answers: {}, review: null, resume_state: null }
+  const ref = s.edit(() => s.blobs.put(s.accountId, new TextEncoder().encode(JSON.stringify(checkpoint, null, 2)), 'application/json'))
+  expect(() => s.sync.push(principal, { protocol_version: 1, epoch: s.sync.info().epoch, group_id: crypto.randomUUID(), replica_generation: '1', operations: [{ op_id: crypto.randomUUID(), key: { type: 'interview_session', id }, base_revision: '0', base_content: null, resolves: [],
+    content: { schema_version: 1, deleted: false, payload: { mode: 'topic_drill', topic: 'java', status: 'ended', created_at: '', updated_at: '', writer: { instance_id: principal.replicaInstanceId!, generation: '1' }, checkpoint: { $blob: ref.handle } }, blobs: [ref] } }] })).toThrow('checkpoint 不一致')
+  expect(await s.sessions.get(id, s.accountId)).toBeUndefined(); expect(s.sync.highWater(s.accountId)).toBe('0')
+  expect(s.database.query('SELECT 1 FROM sync_receipts').all()).toEqual([])
 })

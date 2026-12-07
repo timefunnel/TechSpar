@@ -19,7 +19,7 @@ export class SyncScheduler {
   private state: DesktopSyncStatus = { phase: 'disconnected', edits: 0, conflicts: 0, recovery: 0 }
   constructor(private readonly identity: () => SyncBindingIdentity | undefined,
     private readonly client: { execute(command: SyncWorkspaceCommand): Promise<SyncWorkspaceStatus> },
-    private readonly changed: (state: DesktopSyncStatus) => void, private readonly time: SyncClock = clock) {}
+    private readonly changed: (state: DesktopSyncStatus) => void, private readonly time: SyncClock = clock, private readonly expectedInstance?: () => string | undefined) {}
   status(): DesktopSyncStatus { return structuredClone(this.state) }
   start(): void { if (!this.stopped) return; this.stopped = false; this.nextCloudCheck = 0; this.schedule(0) }
   stop(): void { this.stopped = true; this.generation++; this.clearTimer() }
@@ -51,6 +51,11 @@ export class SyncScheduler {
       const local = await this.client.execute({ kind: 'status', account_id: identity.localAccountId })
       if (!active()) return
       this.state = { ...this.state, identity, edits: local.edits, conflicts: local.conflicts, recovery: local.recovery, cursor: local.cursor }
+      if (this.expectedInstance) {
+        const expected = this.expectedInstance()
+        if (!expected) throw new NativeHttpError(409, 'source_owner_unbound', '工作区身份尚未绑定，请重新授权')
+        if (local.instanceId !== expected) throw new NativeHttpError(409, 'sync_workspace_mismatch', '同步凭据属于其他工作区，请检查恢复的数据并重新授权')
+      }
       const localChanged = this.lastLocalSequence !== undefined && this.lastLocalSequence !== local.localSequence
       this.lastLocalSequence = local.localSequence
       const due = forced || (this.state.phase !== 'paused' && (this.time.now() >= this.nextCloudCheck || (localChanged && !this.failures)))

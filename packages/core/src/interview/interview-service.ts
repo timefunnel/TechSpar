@@ -259,6 +259,7 @@ export class InterviewService implements InterviewUseCases {
     if (!input.session_id && !input.request_id) throw new AppError('直接开始训练需要 request_id，请刷新页面后重试。', 400)
     const saved = input.session_id ? await this.deps.sessions.get(input.session_id, id) : undefined
     if (input.session_id && (!saved || saved.mode !== 'jd_prep')) throw new AppError('备面记录不存在。', 404)
+    if (saved?.read_only) throw new AppError('此会话由其他设备创建，请在原设备继续或创建新会话', 409, 'session_read_only')
     if (saved && saved.status !== 'prepared' && !saved.questions.length) throw new AppError('该记录不能开始训练。', 409)
     const fromSession = (session: InterviewSession): JobPrepStartResult => {
       const stored = session.meta
@@ -465,6 +466,7 @@ export class InterviewService implements InterviewUseCases {
     if (session.meta.drill_learning || session.meta.resume_drill_plan) throw new AppError('请在带教页面查看讲解，系统会记录辅助使用情况。', 409)
     const key = String(questionId)
     if (session.reference_answers[key]) return { reference_answer: session.reference_answers[key], cached: true }
+    if (session.read_only) throw new AppError('此会话由其他设备创建，请在原设备生成参考答案', 409, 'session_read_only')
     const question = session.questions.find((item) => String(item.id) === key)
     if (!question) throw new AppError('Question not found in session.', 404)
     if (!session.topic) throw new AppError('Session missing topic or question text.', 400)
@@ -481,7 +483,7 @@ export class InterviewService implements InterviewUseCases {
     const session = await this.deps.sessions.get(sessionId, id)
     if (!session) throw new AppError('Session not found.', 404)
     const state = session.mode === 'resume' ? await this.deps.states.load(sessionId, id) : undefined
-    return { ...(session.read_only === undefined ? {} : { read_only: session.read_only }), session_id: sessionId, mode: session.mode, topic: session.topic, status: session.status, review_error: session.review_error, transcript: session.transcript, questions: session.questions, target_role: String(session.meta.target_role || ''), job_description: String(session.meta.job_description || ''), meta: session.meta, can_continue: Boolean(!session.read_only && state && !state.is_finished), is_finished: Boolean(state?.is_finished), has_review: Boolean(session.review) }
+    return { ...(session.read_only === undefined ? {} : { read_only: session.read_only }), session_id: sessionId, mode: session.mode, topic: session.topic, status: session.status, review_error: session.review_error, transcript: session.transcript, questions: session.questions, target_role: String(session.meta.target_role || ''), job_description: String(session.meta.job_description || ''), meta: session.meta, can_continue: Boolean(!session.read_only && session.status === 'ongoing' && state && !state.is_finished), is_finished: Boolean(state?.is_finished), has_review: Boolean(session.review) }
   }
 
   async review(context: RequestContext, sessionId: string): Promise<InterviewSession> {

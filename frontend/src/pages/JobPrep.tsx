@@ -148,6 +148,7 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
       const status = resume as { has_resume: boolean; filename?: string; size?: number };
       setResumeFile(status.has_resume ? { filename: status.filename || "resume.pdf", size: status.size } : null);
       if (session) {
+        if (session.read_only) { navigate(`/interview/${encodeURIComponent(session.session_id)}`, { replace: true }); return; }
         if (session.mode !== "jd_prep") throw new Error("这不是岗位备面记录");
         setSavedStatus(session.status);
         const meta = session.meta;

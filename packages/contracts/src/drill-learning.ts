@@ -12,11 +12,12 @@ export const ResumeDrillPlanSchema = z.strictObject({
   points: z.array(z.strictObject({ id: z.string(), topic: z.string(), point: z.string(), project: z.string(), evidence: z.string(), pending_facts: z.array(z.string()) })),
   selected: z.array(z.string()), confirmed: z.boolean(), warnings: z.array(z.string()),
 })
-export const ResumeDrillPlansSchema = z.array(ResumeDrillPlanSchema)
+export const ResumeDrillPlanViewSchema = ResumeDrillPlanSchema.extend({ read_only: z.boolean().optional() })
+export const ResumeDrillPlansSchema = z.array(ResumeDrillPlanViewSchema)
 export const ResumeDrillConfirmSchema = z.strictObject({ revision: z.number().int().nonnegative(), source: ResumeDrillSourceSchema, selected: z.array(z.string().min(1).max(200)).min(1).max(12) })
 export const ResumeDrillStartSchema = z.strictObject({ plan_id: z.string().min(1).max(200), point_id: z.string().min(1).max(200), stage: ResumeDrillStageSchema })
 export type ResumeDrillSourceInput = z.infer<typeof ResumeDrillSourceSchema>
-export type ResumeDrillPlanResponse = z.infer<typeof ResumeDrillPlanSchema>
+export type ResumeDrillPlanResponse = z.infer<typeof ResumeDrillPlanViewSchema>
 export type ResumeDrillStartInput = z.infer<typeof ResumeDrillStartSchema>
 export const DrillKindSchema = z.enum(['judgment', 'choice', 'code', 'scenario'])
 export const DrillQuestionSchema = z.strictObject({
@@ -44,7 +45,7 @@ export const DrillStateSchema = z.strictObject({
   version: z.literal(1), revision: z.number().int().nonnegative(), source: z.enum(['new', 'due', 'mistakes']),
   questions: z.array(DrillQuestionSchema), progress: z.record(z.string(), DrillProgressSchema),
 })
-export const DrillSessionSchema = z.strictObject({ session_id: z.string(), topic: z.string(), status: z.enum(['ongoing', 'reviewed']), today: z.iso.date(), state: DrillStateSchema })
+export const DrillSessionSchema = z.strictObject({ session_id: z.string(), topic: z.string(), status: z.enum(['ongoing', 'reviewed']), today: z.iso.date(), state: DrillStateSchema, read_only: z.boolean().optional() })
 export const DrillStartSchema = z.strictObject({
   topic: z.string().trim().min(1).max(200), source: z.enum(['new', 'due', 'mistakes']).default('new'),
   points: z.array(z.string().trim().min(1).max(4000)).min(1).max(4).optional(),
