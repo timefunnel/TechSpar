@@ -7,7 +7,7 @@ import { validateCopilotPrepResult } from './prep-output.ts'
 import { validateHrProfile, validateMonitor } from './realtime-output.ts'
 
 export const MAX_COPILOT_CHECKPOINT_BYTES = 50 * 1024 * 1024
-const forbidden = new Set(['apikey', 'accesstoken', 'refreshtoken', 'privatekey', 'password', 'clientsecret', 'jwtsecret', 'authorization', 'cookie', 'token', 'audiopath', 'recordingpath', 'filepath', 'viewmarker', 'duereviews', 'pendingmemory', 'drillappliedattempts'])
+const forbidden = new Set(['apikey', 'githubkey', 'accesstoken', 'refreshtoken', 'privatekey', 'password', 'clientsecret', 'jwtsecret', 'authorization', 'cookie', 'token', 'proxy', 'audiopath', 'recordingpath', 'filepath', 'viewmarker', 'duereviews', 'pendingmemory', 'drillappliedattempts'])
 function safeJson(value: unknown): void {
   assertJsonStructure(value)
   const pending: unknown[] = [value]

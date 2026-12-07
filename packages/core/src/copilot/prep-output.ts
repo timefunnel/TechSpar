@@ -1,6 +1,9 @@
 import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, record, requiredText, stringArray, StructuredOutputError } from '../kernel/structured-output.ts'
 import { INTERVIEW_PHASES } from '../interview/model.ts'
+import { SyncCopilotPrepResultSchema, type SyncCopilotPrepCheckpoint } from '@techspar/contracts'
+import { AppError } from '../kernel/errors.ts'
+import { assertJsonStructure } from '../kernel/json-structure.ts'
 
 function text(value: unknown, path: string): string {
   if (typeof value !== 'string') throw new StructuredOutputError('expected a string', path)
@@ -133,4 +136,16 @@ export function validateCopilotPrepResult(value: Record<string, unknown>): void 
   validateFitReport(value.fit_report)
   const tree = validateStrategyTree(value.question_strategy_tree)
   validateRiskReport({ risk_summary: value.risk_summary, risk_map: value.risk_map, prep_hints: value.prep_hints }, new Set(Object.keys(record(tree.nodes))))
+}
+
+/** Normalize only documented execution/local fields; unknown source data remains an explicit schema error. */
+export function portableCopilotPrepResult(value: unknown, owner: string): NonNullable<SyncCopilotPrepCheckpoint['result']> {
+  assertJsonStructure(value)
+  const original = record(value), { user_id, status: _status, progress: _progress, error: _error, ...material } = original
+  if (user_id !== undefined && user_id !== owner) throw new AppError('Copilot 成果与原账户不一致', 409, 'source_identity_conflict')
+  const profile = material.profile
+  if (profile && typeof profile === 'object' && !Array.isArray(profile)) material.profile = Object.fromEntries(Object.entries(profile).filter(([key]) => !['view_marker', 'due_reviews', '_pending_memory', '_drill_applied_attempts'].includes(key)))
+  const parsed = SyncCopilotPrepResultSchema.parse(material)
+  validateCopilotPrepResult(parsed)
+  return parsed
 }

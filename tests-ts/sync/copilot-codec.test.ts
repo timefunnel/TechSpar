@@ -36,7 +36,7 @@ test('Copilot preparation preserves original accepted input and output without l
 
 test('Copilot checkpoints reject private state and invalid accepted output before publishing an attachment', () => {
   const f = storage()
-  for (const field of ['api_key', 'API.KEY', 'Refresh-Token', 'view_marker', '_pending_memory', 'audio_path']) {
+  for (const field of ['api_key', 'API.KEY', 'githubKey', 'Refresh-Token', 'view_marker', '_pending_memory', 'audio_path']) {
     const invalid = result(); Object.assign(invalid.profile, { [field]: 'synthetic-private-material' })
     expect(() => encodeCopilotPrepSource(prepHeader, { jd_text: '合成原 JD', result: invalid }, f.put)).toThrow('原材料含凭据')
   }
