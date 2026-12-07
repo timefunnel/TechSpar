@@ -134,7 +134,7 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     await rejectsBeforeWrites({ ...extraction, weak_points: [{ point: 'GIL 机制', topic: 'python', ...patch }] })
   })
 
-  test('preserves valid optional fields, false/zero/empty values and unknown extensions through HTTP', async () => {
+  test('keeps real zero confidence and accepted output without letting model fields control fact history or scheduling', async () => {
     const observation = {
       first_seen: '', last_seen: '', times_seen: 0, improved: false, improved_at: '', archived: false,
       archived_at: '', archived_reason: '', source: '', axis: '', confidence: 0,
@@ -150,8 +150,15 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     const response = await f.request()
     expect(response.status).toBe(200)
     const body = await response.json() as CandidateProfile
-    expect(body.strong_points[0]).toMatchObject({ ...observation, first_seen: expect.any(String) })
-    expect(body.weak_points[0]).toMatchObject({ archived: false, archived_at: '', confidence: 0, consolidates: [''], user_acknowledged: false, provider_observation: { kept: true } })
+    expect(body.strong_points[0]).toMatchObject({ point: 'SQL 索引', topic: 'database', source: 'observed', confidence: 0, first_seen: expect.any(String) })
+    expect(body.weak_points[0]).toMatchObject({ point: 'GIL 机制', source: 'observed', confidence: 0, times_seen: 1, improved: false, archived: false, sr: { last_score: 7, repetitions: 1 } })
+    for (const point of [body.strong_points[0]!, body.weak_points[0]!]) {
+      expect(point).not.toHaveProperty('provider_observation')
+      expect(point).not.toHaveProperty('archived_at')
+      expect(point).not.toHaveProperty('consolidates')
+      expect(point).not.toHaveProperty('user_acknowledged')
+    }
+    expect((body.weak_points[0]!.history as Array<Record<string, unknown>>)[0]).toMatchObject({ event: 'reviewed', score: 7 })
     expect(body.session_extractions).toMatchObject({ [session.session_id]: output })
     expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(3)
   })

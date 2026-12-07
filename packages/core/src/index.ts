@@ -68,3 +68,6 @@ export * from './kernel/json-structure.ts'
 export * from './interview/sync-codec.ts'
 export * from './interview/archive.ts'
 export * from './personal-agent/sync-codec.ts'
+
+export * from './profile/sync-codec.ts'
+export * from './profile/source-projection.ts'

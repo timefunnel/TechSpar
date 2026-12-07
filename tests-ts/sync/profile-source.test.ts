@@ -1,0 +1,211 @@
+import { afterEach, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { BunProfileSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunUserRepository } from '@techspar/db'
+import { AsyncSourceMutationScope, decodeLegacyProfile } from '@techspar/platform'
+import { defaultProfile, encodeProfileEvent, SyncWorkspaceService } from '@techspar/core'
+import { activateProfileSource } from '../../apps/api/src/boot/profile-source.ts'
+import { blobTransport } from './helpers/blob-transport.ts'
+
+const cleanup: Array<() => Promise<void>> = []
+afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
+const factId = '9e9d798a-bcf8-4a21-8c92-535b7de408f2', at = '2026-12-07T00:00:00.000Z'
+const legacy = () => ({ ...defaultProfile(), weak_points: [{ fact_id: factId, point: '跨领域合成规律', source: 'consolidated', confidence: 0.8, times_seen: 2 }] })
+async function fixture(mode: 'server' | 'replica', accountId: string) {
+  const directory = await mkdtemp(join(tmpdir(), 'techspar-profile-source-')), database = new Database(join(directory, 'source.sqlite'), { create: true })
+  cleanup.push(async () => { database.close(); await rm(directory, { recursive: true }) })
+  const users = new BunUserRepository(database, `${accountId}@example.test`); users.initialize()
+  await users.create({ id: accountId, email: `${accountId}@example.test`, password: 'unused', name: '合成画像账户' })
+  const scope = new AsyncSourceMutationScope(id => users.authorizationVersion(id)); let permitted = true, lateRevoke = false, token: string | null = null
+  const blobs: BunSyncBlobRepository = new BunSyncBlobRepository(database, { accountByteLimit: 100 * 1024 * 1024, serverEpoch: () => sync.info().epoch,
+    authorizeSource: id => permitted && scope.permits(id), authorizeDevice: principal => permitted && principal.accountId === accountId })
+  const profile: BunProfileSourceRepository = new BunProfileSourceRepository(database, blobs, { run: (account, keys, action) => sync.sourceTransaction(account, keys, action) }, () => sync.info().instanceId, () => token)
+  const sources = profile.sources.map(source => source.type !== 'profile_baseline' ? source : { ...source, validateReferences: (db: Database, account: string) => { source.validateReferences?.(db, account); if (lateRevoke) permitted = false } })
+  const sync: BunSyncRepository = new BunSyncRepository(database, sources, mode === 'server'
+    ? { mode, authorize: principal => permitted && principal.accountId === accountId, authorizeSource: id => permitted && scope.permits(id), validateAttachment: (id, ref) => blobs.requireReference(id, ref) }
+    : { mode, authorizeSource: id => permitted && scope.permits(id), validateAttachment: (id, ref) => blobs.requireReference(id, ref) })
+  const edit = <T>(action: () => T) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600000, guard: () => true }, action)
+  const write = async (filename: string, value: string | Uint8Array) => {
+    const path = join(directory, 'users', accountId, 'profile', filename); await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, value)
+  }
+  return { directory, database, users, blobs, profile, sync, accountId, edit, write,
+    activate: (allowLegacyMigration = true) => activateProfileSource({ dataDir: directory, repository: profile, sync, allowLegacyMigration }),
+    revoke: () => { permitted = false }, revokeBeforeCommit: () => { lateRevoke = true }, task: (value: string | null) => { token = value } }
+}
+function connection(server: Awaited<ReturnType<typeof fixture>>, desktop: Awaited<ReturnType<typeof fixture>>) {
+  const info = server.sync.info(), identity = { localAccountId: desktop.accountId, cloudAccountId: server.accountId, origin: 'https://sync.example.test', serverInstanceId: info.instanceId, epoch: info.epoch, generation: '1', deviceId: '1509325e-b438-4f0f-8ab5-7b67dc7166f4' }
+  const service = new SyncWorkspaceService(desktop.sync, (_identity, guard) => blobTransport(server, desktop, guard), async () => {})
+  return () => service.synchronize(identity)
+}
+
+test('stopped profile migration preserves original statistics, accepted text, stable facts, unknown boundaries and local marker', async () => {
+  const f = await fixture('server', 'owner'), profile = legacy()
+  profile.stats.total_sessions = 12
+  Object.assign(profile, { session_extractions: { old: { session_summary: '已接受旧成果', weak_points: [], strong_points: [], behavior_signals: [] } }, _pending_memory: { old: { createdAt: at, entries: [{ chunkType: 'session_summary', content: '尚未投影的旧文本' }] } }, _drill_applied_attempts: { 'old:question:attempt': true }, view_marker: { at } })
+  f.database.exec("CREATE TABLE sessions(user_id TEXT,session_id TEXT,review TEXT,status TEXT);INSERT INTO sessions VALUES ('owner','old','review','done'),('owner','uncertain','review','done');")
+  await f.write('profile.json', JSON.stringify(profile)); await f.write('.profile.json.synthetic.tmp', '未完成写入必须保留')
+  await expect(f.activate(false)).rejects.toThrow('显式允许')
+  expect(f.database.query('SELECT 1 FROM profile_baselines').all()).toEqual([])
+  await f.activate()
+  const snapshot = f.profile.snapshot(f.accountId)
+  expect(snapshot.profile.stats.total_sessions).toBe(12)
+  expect(snapshot.profile.weak_points[0]!.fact_id).toBe(factId)
+  expect(snapshot.profile.view_marker).toEqual({ at })
+  expect(snapshot.pending_artifacts).toEqual([])
+  const historySource = f.profile.sources[0]!.list(f.database, f.accountId)
+  expect([...historySource].some(value => JSON.stringify(value.content).includes('view_marker'))).toBe(false)
+  expect(f.database.query('SELECT 1 FROM source_recovery_material').all()).toHaveLength(1)
+  const migration = f.database.query<{ backup_path: string; manifest: string }, []>("SELECT backup_path,manifest FROM source_migrations WHERE module='profile'").get()!
+  const manifest = JSON.parse(migration.manifest)
+  expect(manifest.sources[0].capsule.unproven_sessions).toEqual(['uncertain'])
+  expect(manifest.sources[0].capsule.accepted_memory_text.old.entries[0].content).toBe('尚未投影的旧文本')
+  expect(JSON.parse(await readFile(join(migration.backup_path, 'users/owner/profile/profile.json'), 'utf8'))).toEqual(profile)
+  const before = f.sync.highWater(f.accountId); await f.activate(); expect(f.sync.highWater(f.accountId)).toBe(before)
+})
+
+test('unknown fields, broken UTF-8, malformed accepted material and symbolic links block migration before any source write', async () => {
+  const f = await fixture('server', 'owner')
+  for (const value of [JSON.stringify({ ...legacy(), api_key: 'synthetic-never-sync' }), new Uint8Array([0xff]), JSON.stringify({ ...legacy(), session_extractions: { old: { session_summary: 'incomplete' } } })]) {
+    await f.write('profile.json', value); await expect(f.activate()).rejects.toThrow()
+    expect(f.database.query('SELECT 1 FROM profile_baselines').all()).toEqual([])
+    expect(f.database.query('SELECT 1 FROM source_migrations').all()).toEqual([])
+  }
+  await rm(join(f.directory, 'users/owner/profile/profile.json')); await symlink('/dev/null', join(f.directory, 'users/owner/profile/profile.json'))
+  await expect(f.activate()).rejects.toThrow('特殊文件')
+})
+
+test('a resumed stage is invisible until activation and a changed legacy writer or staged material cannot activate', async () => {
+  const f = await fixture('server', 'owner'); await f.write('profile.json', JSON.stringify(legacy()))
+  const original = f.profile.stageLegacy.bind(f.profile)
+  f.profile.stageLegacy = (...args) => { original(...args); throw new Error('synthetic stage interruption') }
+  await expect(f.activate()).rejects.toThrow('synthetic stage interruption')
+  expect(f.profile.sources.flatMap(source => [...source.list(f.database, f.accountId)])).toEqual([])
+  expect(f.sync.highWater(f.accountId)).toBe('0')
+  f.profile.stageLegacy = original
+  await f.write('profile.json', JSON.stringify({ ...legacy(), name: 'changed writer' }))
+  await expect(f.activate()).rejects.toThrow('发生变化')
+  await f.write('profile.json', JSON.stringify(legacy()))
+  await f.activate(); expect(f.profile.snapshot(f.accountId).profile.name).toBe('')
+
+  const g = await fixture('server', 'other'); await g.write('profile.json', JSON.stringify(legacy()))
+  const stage = g.profile.stageLegacy.bind(g.profile)
+  g.profile.stageLegacy = (...args) => { const result = stage(...args); g.database.query("UPDATE profile_baselines SET content=? WHERE user_id=? AND entity_id='identity'").run(JSON.stringify({ schema_version: 1, deleted: false, payload: { kind: 'identity', name: 'tampered', target_role: '' }, blobs: [] }), g.accountId); return result }
+  await expect(g.activate()).rejects.toThrow('迁移清单不一致')
+  expect(g.database.query('SELECT 1 FROM source_migrations').all()).toEqual([])
+  expect(g.sync.highWater(g.accountId)).toBe('0')
+})
+
+test('three replicas converge concurrent offline feedback without repeating history or producing synchronization echoes', async () => {
+  const s = await fixture('server', 'cloud'), a = await fixture('replica', 'desktop-a'), b = await fixture('replica', 'desktop-b')
+  for (const f of [s, a, b]) { await f.write('profile.json', JSON.stringify(legacy())); await f.activate() }
+  const syncA = connection(s, a), syncB = connection(s, b)
+  await syncA(); await syncB()
+  const command = (f: typeof s, verdict: 'accurate' | 'inaccurate' | 'acknowledged') => {
+    const expected = f.profile.snapshot(f.accountId).basis
+    f.edit(() => f.profile.appendEvent(f.accountId, crypto.randomUUID(), expected, { kind: 'feedback', fact_id: factId, verdict }, at))
+  }
+  command(a, 'accurate'); command(b, 'inaccurate'); command(s, 'acknowledged')
+  await syncB(); await syncA(); await syncB()
+  const expected = s.profile.snapshot(s.accountId).profile
+  expect(a.profile.snapshot(a.accountId).profile).toEqual(expected); expect(b.profile.snapshot(b.accountId).profile).toEqual(expected)
+  expect(expected.weak_points[0]!.history).toHaveLength(2)
+  expect(expected.stats.total_sessions).toBe(0)
+  const before = s.sync.highWater(s.accountId); await syncA(); await syncB(); expect(s.sync.highWater(s.accountId)).toBe(before)
+})
+
+test('identity fields merge independently while two different old histories remain available for explicit selection', async () => {
+  const s = await fixture('server', 'cloud'), d = await fixture('replica', 'desktop'); await s.activate(false); await d.activate(false)
+  const synchronize = connection(s, d); await synchronize()
+  s.edit(() => s.profile.updateIdentity(s.accountId, { name: '服务器姓名' }, s.profile.snapshot(s.accountId).basis))
+  d.edit(() => d.profile.updateIdentity(d.accountId, { target_role: '桌面岗位' }, d.profile.snapshot(d.accountId).basis))
+  await synchronize()
+  expect(d.profile.snapshot(d.accountId).profile).toMatchObject({ name: '服务器姓名', target_role: '桌面岗位' })
+  const first = decodeLegacyProfile(new TextEncoder().encode(JSON.stringify(legacy())), s.accountId, []).capsule
+  const second = structuredClone(first); second.profile.stats.total_sessions = 9
+  const firstId = s.edit(() => s.profile.appendHistory(s.accountId, first)), secondId = d.edit(() => d.profile.appendHistory(d.accountId, second))
+  await synchronize()
+  const snapshot = d.profile.snapshot(d.accountId)
+  expect(snapshot.unacknowledged_baselines.sort()).toEqual([firstId, secondId].sort())
+  expect(snapshot.profile.stats.total_sessions).toBe(0)
+  expect(() => d.edit(() => d.profile.updateIdentity(d.accountId, { name: 'must pause' }, snapshot.basis))).toThrow('先明确选择')
+  d.edit(() => d.profile.chooseBaseline(d.accountId, secondId, snapshot.basis)); await synchronize()
+  expect(s.profile.snapshot(s.accountId).profile.stats.total_sessions).toBe(9)
+  expect(s.profile.snapshot(s.accountId).baselines).toHaveLength(3)
+  expect(s.profile.snapshot(s.accountId).unacknowledged_baselines).toEqual([])
+})
+
+test('accepted model material persists before semantic binding and stable retries never apply an event twice', async () => {
+  const f = await fixture('replica', 'owner'); await f.activate(false)
+  const expected = f.profile.snapshot(f.accountId).basis, artifactId = crypto.randomUUID(), eventId = crypto.randomUUID()
+  const body = { kind: 'retrospective' as const, topic: 'python', topic_name: 'Python', text: '已接受的合成回顾', session_ids: ['session'], session_count: 1 }
+  f.edit(() => f.profile.preserveArtifact(f.accountId, artifactId, expected, body, { input_manifest_hash: 'b'.repeat(64), accepted_at: at }))
+  expect(f.profile.snapshot(f.accountId).basis).toEqual(expected)
+  expect(f.profile.snapshot(f.accountId).pending_artifacts).toHaveLength(1)
+  const event = { kind: 'retrospective' as const, artifact_id: artifactId, topic: 'python' }
+  f.edit(() => f.profile.appendEvent(f.accountId, eventId, expected, event, at))
+  expect(f.profile.snapshot(f.accountId).pending_artifacts).toEqual([])
+  const before = f.sync.workspaceStatus(f.accountId).localSequence
+  f.edit(() => f.profile.appendEvent(f.accountId, eventId, expected, event, at))
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  expect(() => f.edit(() => f.profile.appendEvent(f.accountId, eventId, expected, { ...event, topic: 'other' }, at))).toThrow('用于不同事实')
+})
+
+test('stale source, missing targets and revoked authorization preserve accepted material and roll back event/blob/outbox together', async () => {
+  const f = await fixture('replica', 'owner'); await f.activate(false)
+  const expected = f.profile.snapshot(f.accountId).basis
+  f.edit(() => f.profile.updateIdentity(f.accountId, { name: 'new input' }, expected))
+  expect(() => f.edit(() => f.profile.preserveArtifact(f.accountId, crypto.randomUUID(), expected, { kind: 'retrospective', topic: 'python', topic_name: 'Python', text: 'old result', session_ids: [], session_count: 0 }, { input_manifest_hash: 'b'.repeat(64), accepted_at: at }))).toThrow('已变化')
+  const current = f.profile.snapshot(f.accountId).basis, before = f.sync.workspaceStatus(f.accountId).localSequence, blobs = f.database.query('SELECT 1 FROM sync_blobs').all().length
+  expect(() => f.edit(() => f.profile.appendEvent(f.accountId, crypto.randomUUID(), current, { kind: 'feedback', fact_id: factId, verdict: 'accurate' }, at))).toThrow('不能完整投影')
+  expect(f.database.query('SELECT 1 FROM profile_events').all()).toEqual([])
+  expect(f.database.query('SELECT 1 FROM sync_blobs').all()).toHaveLength(blobs)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  f.revoke()
+  expect(() => f.edit(() => f.profile.updateIdentity(f.accountId, { name: 'must fail' }, current))).toThrow('authorization')
+  expect(f.profile.snapshot(f.accountId).profile.name).toBe('new input')
+})
+
+test('local view markers create no source changes and task fences permit only their own accepted writes', async () => {
+  const f = await fixture('server', 'owner'); await f.activate(false)
+  const before = f.sync.highWater(f.accountId), fence = f.profile.captureFence(f.accountId)
+  f.edit(() => f.profile.viewed(f.accountId, { at, total_sessions: 0, topic_scores: {} }))
+  expect(f.sync.highWater(f.accountId)).toBe(before)
+  expect(f.profile.allowsFence(f.accountId, fence, 'task-a')).toBe(true)
+  f.task('task-a'); f.edit(() => f.profile.updateIdentity(f.accountId, { name: 'task write' }, f.profile.snapshot(f.accountId).basis))
+  expect(f.profile.allowsFence(f.accountId, fence, 'task-a')).toBe(true)
+  expect(f.profile.allowsFence(f.accountId, fence, 'task-b')).toBe(false)
+  f.task(null); f.edit(() => f.profile.updateIdentity(f.accountId, { name: 'user edit' }, f.profile.snapshot(f.accountId).basis))
+  expect(f.profile.allowsFence(f.accountId, fence, 'task-a')).toBe(false)
+})
+
+test('missing event ancestors and immutable artifact replacement are rejected before committing any source or draft', async () => {
+  const f = await fixture('replica', 'owner'); await f.activate(false)
+  const expected = f.profile.snapshot(f.accountId).basis, id = crypto.randomUUID(), source = f.profile.sources.find(value => value.type === 'profile_event')!
+  const before = f.sync.workspaceStatus(f.accountId).localSequence, blobs = f.database.query('SELECT 1 FROM sync_blobs').all().length
+  expect(() => f.edit(() => f.sync.sourceTransaction(f.accountId, [{ type: 'profile_event', id }], () => {
+    const content = encodeProfileEvent({ baseline_id: expected.baseline_id, actor: f.sync.info().instanceId, counter: '2', parents: [crypto.randomUUID()], occurred_at: at, event_type: 'feedback' }, { kind: 'feedback', fact_id: factId, verdict: 'accurate' }, (bytes, media) => f.blobs.put(f.accountId, bytes, media))
+    source.write(f.database, f.accountId, id, content)
+  }))).toThrow('合法祖先')
+  expect(f.database.query('SELECT 1 FROM profile_events').all()).toEqual([])
+  expect(f.database.query('SELECT 1 FROM sync_blobs').all()).toHaveLength(blobs)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  const artifactId = crypto.randomUUID(), body = { kind: 'retrospective' as const, topic: 'python', topic_name: 'Python', text: '原来的成果', session_ids: [], session_count: 0 }, meta = { input_manifest_hash: 'b'.repeat(64), accepted_at: at }
+  f.edit(() => f.profile.preserveArtifact(f.accountId, artifactId, expected, body, meta))
+  const sourceSequence = f.sync.workspaceStatus(f.accountId).localSequence
+  expect(() => f.edit(() => f.profile.preserveArtifact(f.accountId, artifactId, expected, { ...body, text: '不同的成果' }, meta))).toThrow('不可覆盖')
+  expect(f.profile.snapshot(f.accountId).pending_artifacts[0]!.body).toEqual(body)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(sourceSequence)
+})
+
+test('authorization lost after writing facts and drafts rolls back the complete source transaction', async () => {
+  const f = await fixture('replica', 'owner'); await f.write('profile.json', JSON.stringify(legacy())); await f.activate()
+  const expected = f.profile.snapshot(f.accountId).basis, before = f.sync.workspaceStatus(f.accountId).localSequence, blobs = f.database.query('SELECT 1 FROM sync_blobs').all().length
+  f.revokeBeforeCommit()
+  expect(() => f.edit(() => f.profile.appendEvent(f.accountId, crypto.randomUUID(), expected, { kind: 'feedback', fact_id: factId, verdict: 'inaccurate' }, at))).toThrow('changed before commit')
+  expect(f.profile.snapshot(f.accountId).profile.weak_points[0]!.confidence).toBe(0.8)
+  expect(f.database.query('SELECT 1 FROM profile_events').all()).toEqual([])
+  expect(f.database.query('SELECT 1 FROM sync_blobs').all()).toHaveLength(blobs)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+})

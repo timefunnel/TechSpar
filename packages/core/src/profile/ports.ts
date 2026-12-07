@@ -5,11 +5,34 @@ import type { KnowledgeStore } from '../knowledge/ports.ts'
 import type { EmbeddingUseCases, TextGenerationUseCases } from '../provider/ports.ts'
 import type { ResumeUseCases } from '../resume/ports.ts'
 import type { CandidateProfile, ProfileViewMarker, RetrospectiveResult, WeakPoint } from './model.ts'
+import type { SyncProfileArtifactBody, SyncProfileArtifactPayload, SyncProfileBasis, SyncProfileEventBody, SyncProfileHistoryCapsule } from '@techspar/contracts'
+import type { ProfileProjectionConflict, ProfileSourceArtifact } from './source-projection.ts'
 
 export interface CandidateProfileRepository {
   load(userId: string): Promise<CandidateProfile>
   save(userId: string, profile: CandidateProfile): Promise<void>
   update<T>(userId: string, mutate: (profile: CandidateProfile) => T | Promise<T>): Promise<T>
+}
+
+export type ProfileSourceSnapshot = {
+  profile: CandidateProfile
+  basis: SyncProfileBasis
+  baselines: Array<{ baseline_id: string; total_sessions: number; selected: boolean }>
+  unacknowledged_baselines: string[]
+  conflicts: ProfileProjectionConflict[]
+  pending_artifacts: ProfileSourceArtifact[]
+}
+/** Explicit fact commands replace arbitrary writes to a derived profile. */
+export interface ProfileSourceRepository {
+  load(userId: string): Promise<CandidateProfile>
+  snapshot(userId: string): ProfileSourceSnapshot
+  assertBasis(userId: string, expected: SyncProfileBasis): void
+  updateIdentity(userId: string, patch: { name?: string; target_role?: string }, expected: SyncProfileBasis): void
+  chooseBaseline(userId: string, baselineId: string, expected: SyncProfileBasis): void
+  appendHistory(userId: string, capsule: SyncProfileHistoryCapsule): string
+  preserveArtifact(userId: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity'>): ProfileSourceArtifact
+  appendEvent(userId: string, eventId: string, expected: SyncProfileBasis, body: SyncProfileEventBody, occurredAt: string): void
+  viewed(userId: string, marker: ProfileViewMarker): void
 }
 
 export type ProfileMemoryEntry = {

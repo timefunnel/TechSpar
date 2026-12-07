@@ -1,3 +1,5 @@
+import { applyProfileFeedback, applyDrillObservation, profileConceptKey, prepare, object, number, text, history, markImproved, markRegressed, reviewWeakPoint, sm2Update, applyBehaviorOps, updateMastery, roundedAverage, updateStats, BEHAVIOR_NAMESPACES, BEHAVIOR_ID } from './rules.ts'
+export { sm2Update } from './rules.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { DrillProfileObservation } from '../interview/drill-model.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
@@ -55,8 +57,6 @@ const RETROSPECTIVE_PROMPT = `你是面试教练，请基于「{topic_name}」�
 如果历史中没有足够证据支持某个部分，明确写「暂无足够记录」，不要用泛泛的夸奖或推测代替。`
 const CONSOLIDATION_PROMPT = `你是面试教练的模式识别引擎。仅从下列活跃薄弱点中归纳跨至少两个领域、比原观察更抽象、可被后续证据证伪的稳定规律。宁可返回空数组，不要编造。\n\n{weak_points}\n\n只返回 JSON：{"patterns":[{"statement":"40字以内的规律","supporting_wp_indices":[0,2],"topic":"cross_cutting","confidence":0.8}]}`
 
-const BEHAVIOR_NAMESPACES = new Set(['reasoning', 'narrative', 'communication', 'metacognition'])
-const BEHAVIOR_ID = /^([a-z_]+)\.([a-z][a-z0-9_]*)$/
 const WEAK_POINT_SIMILARITY = 0.75
 const REVIEW_SIMILARITY = 0.6
 const MEMORY_HALF_LIFE_DAYS = 14
@@ -68,9 +68,6 @@ const CONSOLIDATION_MIN_ACTIVE = 5
 const CONSOLIDATION_COOLDOWN_MS = 24 * 60 * 60 * 1000
 
 function id(context: RequestContext): string { if (!context.userId) throw new AuthenticationError(); return context.userId }
-function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
-function number(value: unknown): number | undefined { return typeof value === 'number' && Number.isFinite(value) ? value : undefined }
-function text(value: unknown): string { return typeof value === 'string' ? value.trim() : '' }
 
 function validateProfileObservation(value: unknown, path: string, weak: boolean): void {
   const item = record(value, path)
@@ -191,8 +188,6 @@ function trimExtractions(profile: CandidateProfile): void {
   for (const stale of completed.slice(0, -100)) delete extractions[stale]
 }
 
-function normalized(value: string): string { return value.toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') }
-
 function cosine(left: Float32Array | undefined, right: Float32Array | undefined): number {
   if (!left || !right || left.length !== right.length || !left.length) return -1
   let dot = 0; let leftNorm = 0; let rightNorm = 0
@@ -201,35 +196,13 @@ function cosine(left: Float32Array | undefined, right: Float32Array | undefined)
 }
 
 function bestTextMatch(query: string, candidates: readonly string[], vectors: Map<string, Float32Array>, threshold: number): number | undefined {
-  const key = normalized(query)
-  const exact = candidates.findIndex((candidate) => normalized(candidate) === key)
+  const key = profileConceptKey(query)
+  const exact = candidates.findIndex((candidate) => profileConceptKey(candidate) === key)
   if (exact >= 0) return exact
   const queryVector = vectors.get(query)
   let best: number | undefined; let score = threshold
   candidates.forEach((candidate, index) => { const similarity = cosine(queryVector, vectors.get(candidate)); if (similarity >= score) { score = similarity; best = index } })
   return best
-}
-
-function history(point: Record<string, unknown>): Array<Record<string, unknown>> {
-  if (!Array.isArray(point.history)) point.history = []
-  return point.history as Array<Record<string, unknown>>
-}
-
-function markImproved(point: WeakPoint, now: string, evidence: string): void {
-  if (point.improved) return
-  point.improved = true; point.improved_at = now
-  history(point).push({ date: now, event: 'improved', ...(evidence ? { evidence } : {}) })
-}
-
-function markRegressed(point: WeakPoint, now: string, evidence: string): void {
-  if (!point.improved) return
-  point.improved = false
-  history(point).push({ date: now, event: 'regressed', ...(evidence ? { evidence } : {}) })
-}
-
-function reviewWeakPoint(point: WeakPoint, score: number, now: string, evidence: string): void {
-  point.sr = sm2Update(object(point.sr), score, new Date(now))
-  history(point).push({ date: now, event: 'reviewed', score, ...(evidence ? { evidence } : {}) })
 }
 
 function behaviorSummary(profile: CandidateProfile): string {
@@ -249,28 +222,10 @@ function hydrate(value: CandidateProfile): CandidateProfile {
   }
 }
 
-function prepare(profile: CandidateProfile): void {
-  const base = defaultProfile()
-  profile.weak_points ||= []; profile.strong_points ||= []; profile.behavior_signals ||= {}; profile.topic_mastery ||= {}
-  profile.stats = { ...base.stats, ...(profile.stats || {}), score_history: profile.stats?.score_history || [] }
-}
-
 function salience(point: WeakPoint): number {
   const seen = String(point.last_seen || point.first_seen || '')
   const age = seen ? Math.max(0, (Date.now() - new Date(seen).getTime()) / 86_400_000) : 0
   return (0.5 ** (age / 30)) * (1 + Math.min(Math.log2(Number(point.times_seen || 1)), 2))
-}
-
-export function sm2Update(state: Record<string, unknown>, score: number, today = new Date()): Record<string, unknown> {
-  const quality = score <= 2 ? 0 : score <= 4 ? 2 : score <= 5 ? 3 : score <= 7 ? 4 : 5
-  let ease = Number(state.ease_factor || 2.5)
-  let repetitions = Number(state.repetitions || 0)
-  let interval: number
-  if (quality >= 3) { interval = repetitions === 0 ? 1 : repetitions === 1 ? 3 : Math.trunc(Number(state.interval_days || 1) * ease); repetitions += 1 }
-  else { interval = 1; repetitions = 0 }
-  ease = Math.max(1.3, ease + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02)))
-  const next = new Date(today.getTime()); next.setUTCDate(next.getUTCDate() + interval)
-  return { interval_days: interval, ease_factor: Math.round(ease * 100) / 100, repetitions, next_review: next.toISOString().slice(0, 10), last_score: score }
 }
 
 type ScoredObservation = { text: string; score: number; evidence: string }
@@ -287,112 +242,9 @@ function scoredObservations(session: InterviewSession): ScoredObservation[] {
   })
 }
 
-function scoreForText(point: string, observations: readonly ScoredObservation[], vectors: Map<string, Float32Array>, fallback: number): number {
+function scoreForText(point: string, observations: readonly ScoredObservation[], vectors: Map<string, Float32Array>, fallback: number|undefined): number|undefined {
   const match = bestTextMatch(point, observations.map((item) => item.text), vectors, REVIEW_SIMILARITY)
   return match === undefined ? fallback : observations[match]!.score
-}
-
-function applyBehaviorOps(profile: CandidateProfile, rawOps: unknown[], sessionId: string, now: string): void {
-  for (const raw of rawOps) {
-    const op = object(raw); const action = text(op.action).toUpperCase()
-    if (!action || action === 'NOOP') continue
-    const signalId = text(op.id); const match = signalId.match(BEHAVIOR_ID)
-    if (!match || !BEHAVIOR_NAMESPACES.has(match[1]!)) continue
-    const current = profile.behavior_signals[signalId]
-    if (action === 'ADD' && !current) {
-      const snippet = text(op.snippet)
-      profile.behavior_signals[signalId] = {
-        namespace: match[1], polarity: op.polarity === 'positive' ? 'positive' : 'negative', description: text(op.description),
-        first_seen: now, last_seen: now, times_seen: 1, improved: false,
-        examples: snippet ? [{ session_id: sessionId, date: now, snippet }] : [],
-      }
-      continue
-    }
-    if ((action === 'ADD' || action === 'UPDATE') && current) {
-      const snippet = text(op.snippet)
-      current.times_seen = Number(current.times_seen || 0) + 1; current.last_seen = now
-      if (current.improved) { current.improved = false; history(current).push({ date: now, event: 'regressed', ...(snippet ? { evidence: snippet } : {}) }) }
-      if (snippet) {
-        const examples = Array.isArray(current.examples) ? current.examples as Array<Record<string, unknown>> : []
-        examples.push({ session_id: sessionId, date: now, snippet }); current.examples = examples.slice(-5)
-      }
-      continue
-    }
-    if (action === 'IMPROVE' && current) {
-      current.improved = true; current.improved_at = now
-      history(current).push({ date: now, event: 'improved', evidence: text(op.evidence_snippet) })
-    }
-  }
-}
-
-function sessionScore(session: Pick<InterviewSession, 'questions' | 'scores'>): { score?: number; coverage: number } {
-  const values = session.scores.flatMap((raw) => {
-    const score = number(raw.score); if (score === undefined) return []
-    const difficulty = Math.max(1, number(raw.difficulty) || 1)
-    return [{ score, difficulty }]
-  })
-  const coverage = session.questions.length ? Math.min(1, values.length / session.questions.length) : 1
-  if (!values.length) return { coverage }
-  const weight = values.reduce((sum, value) => sum + value.difficulty, 0)
-  return { score: Math.round(values.reduce((sum, value) => sum + value.score * value.difficulty, 0) / weight * 100) / 10, coverage }
-}
-
-function updateMastery(profile: CandidateProfile, session: Pick<InterviewSession, 'topic' | 'questions' | 'scores'>, extraction: Record<string, unknown>, now: string): void {
-  if (!session.topic) return
-  const rawMastery = object(extraction.topic_mastery)
-  const mastery = Object.keys(object(rawMastery[session.topic])).length ? object(rawMastery[session.topic]) : rawMastery
-  const actual = sessionScore(session)
-  const score = number(mastery.score) ?? actual.score
-  const current = profile.topic_mastery[session.topic] ||= {}
-  if (score !== undefined) {
-    const count = Math.max(0, Number(current.session_count || 0))
-    const previous = number(current.score) ?? Number(current.level || 0) * 20
-    const coverage = Math.min(1, Math.max(0.1, number(mastery.coverage) ?? actual.coverage))
-    const weight = Math.max(0.15, 1 / (count + 1)) * coverage
-    current.score = Math.round((previous * (1 - weight) + score * weight) * 10) / 10
-    current.session_count = count + 1
-    delete current.level
-  }
-  if (text(mastery.notes)) current.notes = text(mastery.notes)
-  current.last_assessed = now
-}
-
-function roundedAverage(values: number[]): number | undefined {
-  return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length * 10) / 10 : undefined
-}
-
-function updateStats(profile: CandidateProfile, session: InterviewSession, extraction: Record<string, unknown>, now: string): void {
-  const stats = profile.stats
-  stats.total_sessions = Number(stats.total_sessions || 0) + 1
-  const countKey = ({ resume: 'resume_sessions', topic_drill: 'drill_sessions', jd_prep: 'job_prep_sessions', recording: 'recording_sessions' } as const)[session.mode]
-  stats[countKey] = Number(stats[countKey] || 0) + 1
-  const scoredAnswers = session.scores.filter((raw) => number(raw.score) !== undefined).length
-  const answerCount = scoredAnswers || session.transcript.filter((message) => message.role === 'user' && message.content.trim()).length
-  stats.total_answers = Number(stats.total_answers || 0) + answerCount
-
-  const overall = object(session.overall)
-  const numericScores = session.scores.map((raw) => number(raw.score)).filter((value): value is number => value !== undefined)
-  const avg = number(overall.avg_score) ?? number(extraction.avg_score) ?? roundedAverage(numericScores)
-  if (avg === undefined) return
-  const storedDimensions = object(overall.dimension_scores)
-  const dimensions = Object.fromEntries(Object.entries(Object.keys(storedDimensions).length ? storedDimensions : object(extraction.dimension_scores)).filter(([, value]) => number(value) !== undefined))
-  const entry = { date: now.slice(0, 10), mode: session.mode, topic: session.topic, avg_score: avg, session_id: session.session_id, ...(Object.keys(dimensions).length ? { dimension_scores: dimensions } : {}) }
-  stats.score_history.push(entry)
-
-  const windows: Record<string, [string, number]> = { topic_drill: ['drill_avg_score', 20], resume: ['resume_avg_score', 10], jd_prep: ['job_prep_avg_score', 10], recording: ['recording_avg_score', 20] }
-  for (const [mode, [key, window]] of Object.entries(windows)) {
-    const value = roundedAverage(stats.score_history.filter((item) => item.mode === mode).map((item) => number(item.avg_score)).filter((item): item is number => item !== undefined).slice(-window))
-    if (value !== undefined) stats[key] = value
-  }
-  stats.avg_score = roundedAverage(stats.score_history.map((item) => number(item.avg_score)).filter((item): item is number => item !== undefined).slice(-30)) || 0
-  const recentDimensions = stats.score_history.filter((item) => Object.keys(object(item.dimension_scores)).length).slice(-5)
-  if (recentDimensions.length) {
-    const keys = new Set(recentDimensions.flatMap((item) => Object.keys(object(item.dimension_scores))))
-    stats.dimension_scores = Object.fromEntries([...keys].flatMap((key) => {
-      const value = roundedAverage(recentDimensions.map((item) => number(object(item.dimension_scores)[key])).filter((item): item is number => item !== undefined))
-      return value === undefined ? [] : [[key, value]]
-    }))
-  }
 }
 
 export class ProfileService implements ProfileUseCases, CandidateProfilePort {
@@ -500,48 +352,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
 
   async recordDrillAttempt(context: RequestContext, observation: DrillProfileObservation): Promise<void> {
     const userId = id(context)
-    const { attempt, question, topic, session_id: sessionId } = observation
+    const { attempt } = observation
     if (Object.hasOwn(object((await this.profile(userId))._drill_applied_attempts), attempt.id)) return
-    await this.deps.repository.update(userId, profile => {
-      prepare(profile)
-      const applied = object(profile._drill_applied_attempts)
-      if (Object.hasOwn(applied, attempt.id)) return
-      const expression = question.resume_context?.stage === 'expression'
-      let point = profile.weak_points.find(item => item.topic === topic && item.point === question.review_point && item.source !== 'consolidated' && (expression ? item.axis === 'performance' : item.axis !== 'performance'))
-      if (!point) {
-        point = { point: question.review_point, topic, source: 'observed', ...(expression ? { axis: 'performance' as const } : {}), first_seen: attempt.at, times_seen: 0, improved: false }
-        profile.weak_points.push(point)
-      }
-      const productive = question.kind === 'code' || question.kind === 'scenario'
-      const qualifies = attempt.outcome === 'independent_correct' && productive
-      const entries = history(point)
-      const previous = [...entries].filter(item => item.event === 'drill_reviewed').sort((a, b) => String(b.date).localeCompare(String(a.date)))[0]
-      if (previous && String(previous.date) > attempt.at) {
-        entries.push({ date: attempt.at, event: 'drill_reviewed', score: attempt.feedback.score, assistance: attempt.assistance, outcome: attempt.outcome, qualifies, affects_schedule: false, session_id: sessionId, question_id: question.id })
-        applied[attempt.id] = true; profile._drill_applied_attempts = applied
-        return
-      }
-      // Assisted/recognition practice is useful, but does not lengthen the independent recall schedule.
-      const sameDay = previous && String(previous.date).slice(0, 10) === attempt.at.slice(0, 10)
-      const effectiveScore = qualifies && !sameDay ? attempt.feedback.score : Math.min(attempt.feedback.score, 4)
-      point.sr = sm2Update(object(point.sr), effectiveScore, new Date(attempt.at))
-      point.archived = false; delete point.archived_at; delete point.archived_reason
-      point.last_seen = attempt.at; point.times_seen = Number(point.times_seen || 0) + 1
-      point.drill_source = { session_id: sessionId, question_id: question.id }
-      const previousDate = typeof previous?.date === 'string' ? previous.date.slice(0, 10) : ''
-      const delayed = !!previousDate && previousDate < attempt.at.slice(0, 10)
-      const previousQualified = previous?.qualifies === true
-      point.improved = qualifies && delayed && previousQualified
-      entries.push({ date: attempt.at, event: 'drill_reviewed', score: attempt.feedback.score, effective_score: effectiveScore, assistance: attempt.assistance, outcome: attempt.outcome, qualifies, affects_schedule: true, session_id: sessionId, question_id: question.id })
-      if (point.improved) point.improved_at = attempt.at
-      else delete point.improved_at
-      if (!expression && attempt.assistance === 'independent' && productive) {
-        updateMastery(profile, { topic, questions: [question], scores: [{ question_id: question.id, score: attempt.feedback.score, difficulty: question.difficulty }] }, {}, attempt.at)
-      }
-      applied[attempt.id] = true
-      profile._drill_applied_attempts = applied
-      profile.updated_at = attempt.at
-    })
+    await this.deps.repository.update(userId, profile => { applyDrillObservation(profile,observation) })
   }
   async updateTargetRole(userId: string, role: string): Promise<void> {
     const value = role.trim(); if (!value) return
@@ -614,12 +427,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const updated = await this.deps.repository.update(id(context), (profile) => {
       const target = profile.weak_points.find((item) => item.source === 'consolidated' && item.point === point && !item.archived)
       if (!target) return undefined
-      const now = new Date().toISOString(); target.user_acknowledged = true
-      const confidence = Number(target.confidence || 0.7)
-      const history = Array.isArray(target.history) ? target.history : []
-      target.history = history
-      if (verdict === 'accurate') { target.confidence = Math.round(Math.min(1, confidence + 0.1) * 100) / 100; history.push({ date: now, event: 'user_confirmed' }) }
-      if (verdict === 'inaccurate') { target.confidence = Math.round(Math.max(0, confidence - 0.3) * 100) / 100; history.push({ date: now, event: 'user_refuted' }); if (target.confidence < 0.5) Object.assign(target, { archived: true, archived_at: now, archived_reason: 'user_refuted' }) }
+      applyProfileFeedback(target,verdict,new Date().toISOString())
       return { ...target }
     })
     if (!updated) throw new AppError('未找到该规律', 404)
@@ -731,7 +539,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       ...weak.map((item) => text(item.point)), ...strong.map((item) => text(item.point)), ...observations.map((item) => item.text),
     ]
     const vectors = await this.vectorsFor(input.userId, embeddingTexts, 'profile-update')
-    const overallScore = number(object(input.session.overall).avg_score) ?? number(extraction.avg_score) ?? roundedAverage(input.session.scores.map((score) => number(score.score)).filter((score): score is number => score !== undefined)) ?? 5
+    const overallScore = number(object(input.session.overall).avg_score) ?? number(extraction.avg_score) ?? roundedAverage(input.session.scores.map((score) => number(score.score)).filter((score): score is number => score !== undefined))
 
     const applied = await this.deps.repository.update(input.userId, (profile) => {
       // The initial load happens before LLM/embedding I/O; recheck under the repository lock.
@@ -749,9 +557,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
           if (existing.archived) { existing.archived = false; delete existing.archived_at; delete existing.archived_reason; history(existing).push({ date: now, event: 'unarchived' }) }
           markRegressed(existing, now, point)
           existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1
-          reviewWeakPoint(existing, score, now, point); reviewed.add(existing)
+          if(score!==undefined)reviewWeakPoint(existing,score,now,point);else history(existing).push({date:now,event:'observed',evidence:point});reviewed.add(existing)
         } else {
-          const created: WeakPoint = { ...item, point, topic, source: text(item.source) || 'observed', first_seen: now, last_seen: now, times_seen: 1, improved: false, sr: sm2Update({}, score, new Date(now)), history: [{ date: now, event: 'reviewed', score, evidence: point }] }
+          const created: WeakPoint = { point,topic,source:'observed',first_seen:now,last_seen:now,times_seen:1,improved:false,archived:false,...(number(item.confidence)!==undefined?{confidence:number(item.confidence)!}:{}),...(score!==undefined?{sr:sm2Update({},score,new Date(now))}:{}),history:[{date:now,event:score!==undefined?'reviewed':'observed',...(score!==undefined?{score}:{}),evidence:point}] }
           profile.weak_points.push(created); reviewed.add(created)
         }
       }
@@ -775,7 +583,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const weakMatch = bestTextMatch(point, candidates.map((value) => value.point), vectors, REVIEW_SIMILARITY)
         if (weakMatch !== undefined) markImproved(candidates[weakMatch]!, now, point)
         const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
-        if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now })
+        if (strongMatch === undefined) profile.strong_points.push({point,topic,source:'observed',first_seen:now,...(number(item.confidence)!==undefined?{confidence:number(item.confidence)!}:{})})
       }
 
       applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)

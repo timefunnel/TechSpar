@@ -25,9 +25,10 @@ const resumeFields = new Set(['title', 'basic', 'globalSettings', 'menuSections'
   'projects', 'skills', 'certificates', 'languages', 'interests', 'customSections', 'templateId', 'customData', 'skillContent', 'selfEvaluationContent'])
 const preferenceFields = new Set(['num_questions', 'divergence'])
 const topicFields = new Set(['name', 'icon'])
+const profileIdentityFields = new Set(['name', 'target_role'])
 
 export function syncIndependentFields(key: SyncEntityKey): ReadonlySet<string> | undefined {
-  return key.type === 'training_preferences' ? preferenceFields : key.type === 'resume_document' ? resumeFields : key.type === 'knowledge_topic' ? topicFields : undefined
+  return key.type === 'training_preferences' ? preferenceFields : key.type === 'resume_document' ? resumeFields : key.type === 'knowledge_topic' ? topicFields : key.type === 'profile_baseline' && key.id === 'identity' ? profileIdentityFields : undefined
 }
 
 function object(value: SyncValue): value is Record<string, SyncValue> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
@@ -67,7 +68,7 @@ function normalizedResumeContent(content: SyncContent, ignoreTimestamp = false):
   return { ...content, payload, blobs: [] }
 }
 export function sameSyncEntityContent(key: SyncEntityKey, left: SyncContent | null, right: SyncContent | null): boolean {
-  const hasFieldBlobs = ['resume_document', 'resume_pdf', 'knowledge_document', 'high_frequency'].includes(key.type)
+  const hasFieldBlobs = ['resume_document', 'resume_pdf', 'knowledge_document', 'high_frequency', 'profile_baseline', 'profile_event', 'profile_artifact'].includes(key.type)
   return sameSyncContent(hasFieldBlobs && left ? normalizedResumeContent(left, key.type === 'resume_document') : left,
     hasFieldBlobs && right ? normalizedResumeContent(right, key.type === 'resume_document') : right)
 }

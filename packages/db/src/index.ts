@@ -93,3 +93,4 @@ export * from './task-source-authority.ts'
 
 export * from './personal-source-repository.ts'
 export * from './personal-source-model.ts'
+export * from './profile-source-repository.ts'
