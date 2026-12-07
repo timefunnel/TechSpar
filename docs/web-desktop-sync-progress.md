@@ -47,6 +47,19 @@
 - 真实 loopback HTTP 集成覆盖网页 Cookie 写入、两台桌面的系统浏览器授权、DPoP、主进程桥及 sidecar 控制：独立偏好字段并发收敛、离线保存与重连、游标确认、设备撤销和秘密隔离。测试以显式网络注入映射合成 HTTPS issuer，不据此宣称生产 TLS 或 OS 凭据升级验收。
 - 隔离 macOS 开发启动 smoke 成功：Electron `43.4.1`、Node `24.18.1`，使用自动清理的临时用户数据目录。该结果不是 DMG/ZIP 验收，也未验证签名升级后的系统钥匙串访问。
 - 设备批准页使用合成数据检查了窄屏和宽屏、长设备名、请求过期和按钮禁用状态。临时服务与文件已清理。界面技能的加载器下载失败，依据现有组件与样式直接完成检查。
+- 知识库提交 `91ceba0b698c09e21abb0b9c5cd7ac55386777a0` 的 CI 发现新主题修改接口未登记在响应清单。修复提交 `c4b289d3078ff507b62e97c458210e62f4f8abbe` 的 GitHub CI 成功，run `47839720425`。
+
+## 会话与任务组件：已验证，尚未接入启动入口
+
+- 新增会话 checkpoint 契约与 codec；保存 metadata、问题、稳定消息 ID/祖先、评分、复盘、参考答案及简历恢复状态。worker 状态、设备路径和凭据不进入公开源。JSON 节点/深度和单 checkpoint 50 MiB 上限显式校验。
+- 会话继续使用唯一的 `sessions` / `resume_interview_state` 业务源，checkpoint 附件是不可变运输版本。Source UoW 同时提交 SQL、blob 与复制记录；远端会话只读，本机私有执行状态不产生同步回声；收到相同已确认内容不变更本地 worker revision/token。
+- 会话 SQL 停写迁移复用公共持久清单/备份执行器，逐项暂存 checkpoint，激活时才原子规范化旧 SQL 并 seed。中断、旧 writer 变更、坏 JSON、孤立恢复状态或篡改的数据库备份均停止；旧记录在激活前保持原样，未知旧任务不自动重播。旧合法会话 ID 保留，消息身份确定生成并持久化。
+- 新增 SQLite 写门禁与触发器，激活后 SQL writer 不能绕过源事务。历史列表与源清单读取已提交 header，不逐份加载全部 transcript/checkpoint。SQL 大记录预检逐项读取；中途错误时明确 finalize 独立 statement，避免复用未结束的迭代游标跳过记录。
+- 简历面试初始会话/恢复状态/开场同事务写入；后续 state 与对应 assistant transcript 同 checkpoint 提交，原 SSE 只有持久化后才发 done。真实 SQLite 中途失败验证 state 回滚、用户输入保留且不发伪成功。
+- 后台任务新增持久源授权、原 Web session、输入 hash、源 revision/writer 代际及 attempt fence。重启后的待执行任务不能自行生成新授权；本任务连续提交可使用自己的 token，其他源修改/删除/授权撤销使写权失效。
+- TaskQueue 续租拒绝、存储错误、停止或授权变化传播 AbortSignal；complete(false)、fail(false) 和恢复循环错误明确处理。未知外部执行可配置为不自动重播；迟到业务成果按原账户/task/attempt 保全为不可变本地候选。已有 Interview/Recording/Copilot/Retrospective handler 支持执行上下文与候选保存，完整生产接线仍待完成。
+- 本阶段后端全量 773 通过、0 失败；前端 75 通过、0 失败。会话源 12 项、codec 4 项、任务队列 11 项通过，包含迁移/激活回滚、三副本、墓碑、源修改/删除/撤销期间的迟到结果、Web logout 后恢复拒绝及 32 份大 checkpoint 的列表/单源保存边界。Bun/Node 类型、架构边界、契约生成和 API 构建通过；后续改动按范围复验。
+- 当前启动入口仍只接入训练偏好、简历和知识库。会话新旧个人归档、系统恢复、完整 server writer ownership、任务输入与成果接线、私有候选查看/恢复及保留策略未完成；不能把上述组件测试当作已上线的会话同步。
 
 ## 必须继续完成
 

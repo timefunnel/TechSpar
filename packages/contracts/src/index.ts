@@ -12,6 +12,8 @@ export * from './drill-teaching.ts'
 export * from './sync.ts'
 export * from './sync-resume.ts'
 export * from './sync-knowledge.ts'
+export * from './sync-session.ts'
+export * from './task-source-authority.ts'
 export * from './sync-auth.ts'
 
 const UploadedFileSchema = z.instanceof(File).meta({ type: 'string', format: 'binary' })

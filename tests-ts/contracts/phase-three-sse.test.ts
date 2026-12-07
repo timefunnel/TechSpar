@@ -134,10 +134,14 @@ describe('phase three real SSE transport boundaries', () => {
     disposers.push(h.dispose)
     h.ai.stream = async function* () { yield '你好' }
     const { session_id: id } = await (await h.request('/api/interview/start', 'POST', { mode: 'resume', target_role: '后端工程师' })).json() as { session_id: string }
-    const append = h.sessions.appendMessage.bind(h.sessions)
-    h.sessions.appendMessage = async (...args) => { if (args[2] === 'assistant') throw new Error('保存失败'); return append(...args) }
+    const before = await h.states.load(id, 'user-a')
+    h.sqlite.exec(`CREATE TRIGGER fail_assistant_checkpoint BEFORE UPDATE OF transcript ON sessions
+      WHEN json_extract(NEW.transcript,'$[#-1].role')='assistant' AND json_extract(NEW.transcript,'$[#-1].content')='你好'
+      BEGIN SELECT RAISE(ABORT,'保存失败'); END;`)
     const response = await h.request(chatPath, 'POST', { session_id: id, message: '开始' })
     expect<unknown>(parseFrames(await response.text())).toEqual([{ token: '你好' }, { error: '保存失败' }])
+    expect(await h.states.load(id, 'user-a')).toEqual(before)
+    expect((await h.sessions.get(id, 'user-a'))?.transcript.at(-1)).toMatchObject({ role: 'user', content: '开始' })
   })
 
   test('real rebuild service continues after a failed step and reports fatal setup failures', async () => {

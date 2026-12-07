@@ -4,7 +4,8 @@ import { AppError, AuthenticationError, ProviderResponseError } from '../kernel/
 import { parseJsonResponse } from '../kernel/json.ts'
 import { finiteNumber, identifier, objectArray, record, requiredText, stringArray, textValue, StructuredOutputError, uniqueIds } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
-import type { InterviewUseCases, InterviewDependencies } from './ports.ts'
+import type { InterviewUseCases, InterviewDependencies, TaskExecution } from './ports.ts'
+import { commitTaskResult, rejectedTaskWrite } from './task-queue.ts'
 import type { InterviewDraftResult, InterviewResumeResult, InterviewReviewSubmissionResult, InterviewStartResult, JobPrepPreview, JobPrepStartResult, TaskStatusResult } from './results.ts'
 import type {
   InterviewAnswer,
@@ -322,14 +323,7 @@ export class InterviewService implements InterviewUseCases {
       if (!targetRole) throw new AppError('请先填写目标岗位', 400)
       await this.deps.profile.updateTargetRole(id, targetRole)
       const started = await this.resumeEngine.start(context, { sessionId, targetRole, jobDescription: (input.job_description || '').trim(), resumeContext: await this.deps.resume.text(context) })
-      await this.deps.sessions.create({ sessionId, userId: id, mode: 'resume', topic: input.topic, meta: { target_role: targetRole, job_description: (input.job_description || '').trim() } })
-      try {
-        await this.deps.states.save(sessionId, id, started.state)
-        await this.deps.sessions.appendMessage(sessionId, id, 'assistant', started.opening)
-      } catch (error) {
-        await this.deps.sessions.delete(sessionId, id)
-        throw error
-      }
+      await this.deps.sessions.createResumeCheckpoint({ sessionId, userId: id, topic: input.topic, meta: { target_role: targetRole, job_description: (input.job_description || '').trim() }, state: started.state, opening: started.opening })
       return { session_id: sessionId, mode: 'resume', topic: input.topic, target_role: targetRole, job_description: (input.job_description || '').trim(), message: started.opening }
     }
     throw new AppError(`Unsupported mode for this endpoint: ${input.mode}`, 400)
@@ -342,7 +336,6 @@ export class InterviewService implements InterviewUseCases {
     if (state.is_finished) return { session_id: sessionId, message: '', is_finished: true }
     await this.deps.sessions.appendMessage(sessionId, id, 'user', message)
     const reply = await this.resumeEngine.turn(context, sessionId, state, message)
-    if (reply.message) await this.deps.sessions.appendMessage(sessionId, id, 'assistant', reply.message)
     return { session_id: sessionId, message: reply.message, is_finished: reply.isFinished }
   }
 
@@ -352,14 +345,12 @@ export class InterviewService implements InterviewUseCases {
     if (!state) throw new AppError('Session not found or no recoverable state.', 404)
     if (state.is_finished) { yield { done: true, is_finished: true }; return }
     await this.deps.sessions.appendMessage(sessionId, id, 'user', message)
-    let full = ''
     let completion: Extract<InterviewStreamEvent, { done: true }> | undefined
     for await (const event of this.resumeEngine.stream(context, sessionId, state, message)) {
-      if ('token' in event) { full += event.token; yield event }
+      if ('token' in event) yield event
       else completion = event
     }
-    // Completion is observable only after both state and transcript are durable.
-    if (full) await this.deps.sessions.appendMessage(sessionId, id, 'assistant', full)
+    // State persistence commits the matching transcript in the same checkpoint.
     if (completion) yield completion
   }
 
@@ -420,10 +411,11 @@ export class InterviewService implements InterviewUseCases {
     } catch { await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true }) }
   }
 
-  async runReviewTask(task: TaskRecord): Promise<Record<string, unknown> | undefined> {
+  async runReviewTask(task: TaskRecord, execution?: TaskExecution): Promise<Record<string, unknown> | undefined> {
     const session = await this.deps.sessions.get(task.task_id, task.user_id)
     if (!session) throw new Error('Session not found.')
-    const context: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: new AbortController().signal }
+    const context: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: execution?.signal ?? new AbortController().signal }
+    const saveReview = (input: Parameters<InterviewDependencies['sessions']['saveReview']>[0]) => commitTaskResult(execution, { kind: 'interview_review', ...input }, () => this.deps.sessions.saveReview(input))
     try {
       if (task.payload.profile_only === true) {
         if (session.review == null) throw new Error('No saved review to synchronize')
@@ -437,7 +429,7 @@ export class InterviewService implements InterviewUseCases {
         const transcript = state.messages.map((message) => `${message.role === 'user' ? '**候选人**' : '**面试官**'}: ${message.content}`).join('\n\n')
         const evaluations = state.eval_history.map((evaluation) => `- [${evaluation.phase || ''}] ${evaluation.score ?? '?'}/10 — ${evaluation.brief || ''}${evaluation.evidence ? `（原话：${evaluation.evidence}）` : ''}`).join('\n')
         const review = await this.deps.ai.complete(context, [{ role: 'system', content: fill(REVIEW_PROMPT, { mode: session.mode, topic: session.topic || '', transcript, evaluations, resume_context: state.resume_context }) }, { role: 'user', content: '请生成复盘报告。' }])
-        await this.deps.sessions.saveReview({ sessionId: session.session_id, userId: session.user_id, review })
+        await saveReview({ sessionId: session.session_id, userId: session.user_id, review })
       } else if (session.mode === 'topic_drill' || session.mode === 'jd_prep') {
         const answers = answerOverride(task.payload.answers_override) ?? answersFromTranscript(session)
         let parsed: Record<string, unknown>
@@ -452,7 +444,7 @@ export class InterviewService implements InterviewUseCases {
         const { scores, overall } = reviewResult(parsed, session)
         const difficulty = new Map(session.questions.map((question) => [String(question.id), question.difficulty || 3]))
         for (const score of scores) if (score.difficulty === undefined) score.difficulty = difficulty.get(String(score.question_id)) || 3
-        await this.deps.sessions.saveReview({ sessionId: session.session_id, userId: session.user_id, review: markdownReview(session.mode === 'topic_drill' ? '专项训练复盘' : 'JD 定向备面复盘', session, parsed), scores, weakPoints: Array.isArray(overall.new_weak_points) ? overall.new_weak_points : [], overall })
+        await saveReview({ sessionId: session.session_id, userId: session.user_id, review: markdownReview(session.mode === 'topic_drill' ? '专项训练复盘' : 'JD 定向备面复盘', session, parsed), scores, weakPoints: Array.isArray(overall.new_weak_points) ? overall.new_weak_points : [], overall })
       } else {
         throw new Error(`Unsupported review mode: ${session.mode}`)
       }
@@ -460,6 +452,7 @@ export class InterviewService implements InterviewUseCases {
       if (reviewed) await this.updateProfile(reviewed)
       return { session_id: session.session_id, status: 'done' }
     } catch (error) {
+      if (execution?.signal.aborted || rejectedTaskWrite(error)) throw error
       await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'review_failed', { reviewError: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500) })
       throw error
     }
@@ -488,7 +481,7 @@ export class InterviewService implements InterviewUseCases {
     const session = await this.deps.sessions.get(sessionId, id)
     if (!session) throw new AppError('Session not found.', 404)
     const state = session.mode === 'resume' ? await this.deps.states.load(sessionId, id) : undefined
-    return { session_id: sessionId, mode: session.mode, topic: session.topic, status: session.status, review_error: session.review_error, transcript: session.transcript, questions: session.questions, target_role: String(session.meta.target_role || ''), job_description: String(session.meta.job_description || ''), meta: session.meta, can_continue: Boolean(state && !state.is_finished), is_finished: Boolean(state?.is_finished), has_review: Boolean(session.review) }
+    return { ...(session.read_only === undefined ? {} : { read_only: session.read_only }), session_id: sessionId, mode: session.mode, topic: session.topic, status: session.status, review_error: session.review_error, transcript: session.transcript, questions: session.questions, target_role: String(session.meta.target_role || ''), job_description: String(session.meta.job_description || ''), meta: session.meta, can_continue: Boolean(!session.read_only && state && !state.is_finished), is_finished: Boolean(state?.is_finished), has_review: Boolean(session.review) }
   }
 
   async review(context: RequestContext, sessionId: string): Promise<InterviewSession> {

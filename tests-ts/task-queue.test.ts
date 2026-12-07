@@ -33,6 +33,58 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('persistent task queue leases', () => {
+  for (const failure of ['rejected', 'exception'] as const) test(`propagates ${failure} lease renewal to the handler and cannot report a late result as done`, async () => {
+    const path = await databasePath(), repository = new BunTaskRepository(path), db = new Database(path)
+    repository.initialize(); await repository.upsert({ taskId: 'lost-lease', userId: 'user-a', type: 'review', payload: {} })
+    const gate = deferred(), errors: unknown[] = []; let signal: AbortSignal | undefined, wrote = false
+    repository.renew = async () => { if (failure === 'exception') throw new Error('synthetic heartbeat storage error'); return false }
+    const queue = new PersistentTaskQueue(repository, { owner: 'old-worker', leaseDurationMs: 1000, heartbeatIntervalMs: 10, onError: error => errors.push(error) })
+    queue.register('review', async (_task, execution) => { signal = execution.signal; await gate.promise; execution.assertActive(); wrote = true; return { late: true } })
+    try {
+      await queue.start(); await waitFor(() => Boolean(signal?.aborted)); gate.resolve()
+      await waitFor(async () => (await repository.get('lost-lease', 'user-a'))?.status === 'error')
+      expect(wrote).toBeFalse(); expect(errors).toHaveLength(1)
+      expect((await repository.get('lost-lease', 'user-a'))?.attempts).toBe(1)
+      expect(db.query('SELECT 1 FROM task_result_candidates').all()).toEqual([])
+    } finally { gate.resolve(); queue.stop(); db.close(); repository.close() }
+  })
+
+  test('a rejected completion preserves a local candidate and leaves an explicit error instead of false success', async () => {
+    const path = await databasePath(), repository = new BunTaskRepository(path), db = new Database(path)
+    repository.initialize(); await repository.upsert({ taskId: 'late-result', userId: 'user-a', type: 'review', payload: {} })
+    repository.complete = async () => false
+    const queue = new PersistentTaskQueue(repository, { owner: 'worker', leaseDurationMs: 1000, heartbeatIntervalMs: 100, onError: () => {} })
+    queue.register('review', async () => ({ generated: '合成迟到结果' }))
+    try {
+      await queue.start(); await waitFor(async () => (await repository.get('late-result', 'user-a'))?.status === 'error')
+      expect((await repository.get('late-result', 'user-a'))?.result).toBeNull()
+      expect(db.query<{ result: string }, []>('SELECT result FROM task_result_candidates').all().map(row => JSON.parse(row.result))).toEqual([{ generated: '合成迟到结果' }])
+    } finally { queue.stop(); db.close(); repository.close() }
+  })
+
+  test('unknown provider execution is not automatically replayed after an expired lease', async () => {
+    const path = await databasePath(); let now = Date.UTC(2026, 11, 7)
+    const repository = new BunTaskRepository(path, () => new Date(now)); repository.initialize()
+    await repository.upsert({ taskId: 'unknown', userId: 'user-a', type: 'paid-review', payload: {} })
+    await repository.claim('unknown', 'user-a', { owner: 'dead-worker', durationMs: 1000 }); now += 1001
+    let calls = 0
+    const queue = new PersistentTaskQueue(repository, { owner: 'new-worker', recoveryPolicy: () => 'unknown' })
+    queue.register('paid-review', async () => { calls++; return { ok: true } })
+    try {
+      await queue.start(); expect(calls).toBe(0)
+      expect(await repository.get('unknown', 'user-a')).toMatchObject({ status: 'error', attempts: 1, error: '旧任务执行状态未知，请确认是否重新发起' })
+    } finally { queue.stop(); repository.close() }
+  })
+
+  test('recovery storage errors are surfaced at startup and reported by the background loop', async () => {
+    const path = await databasePath(), repository = new BunTaskRepository(path); repository.initialize()
+    const errors: unknown[] = []; repository.recoverable = async () => { throw new Error('synthetic recovery storage error') }
+    const queue = new PersistentTaskQueue(repository, { recoveryIntervalMs: 10, onError: error => errors.push(error) })
+    try {
+      await expect(queue.start()).rejects.toThrow('recovery storage error'); await waitFor(() => errors.length > 0)
+      expect(errors[0]).toBeInstanceOf(Error)
+    } finally { queue.stop(); repository.close() }
+  })
   test('migrates the legacy task table before claiming work', async () => {
     const path = await databasePath()
     const legacy = new Database(path, { create: true })

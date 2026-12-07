@@ -8552,6 +8552,7 @@ export interface components {
             saved: false;
         };
         InterviewResumeResponse: {
+            read_only?: boolean;
             session_id: string;
             /** @enum {string} */
             mode: "resume" | "topic_drill" | "jd_prep" | "recording";
@@ -8560,6 +8561,10 @@ export interface components {
             status: "prepared" | "ongoing" | "ended" | "reviewing" | "reviewed" | "review_failed";
             review_error?: string | null;
             transcript: ({
+                /** Format: uuid */
+                message_id?: string;
+                /** Format: uuid */
+                parent_message_id?: string | null;
                 /** @enum {string} */
                 role: "user" | "assistant";
                 content: string;
@@ -8588,6 +8593,7 @@ export interface components {
             has_review: boolean;
         };
         InterviewSessionResponse: {
+            read_only?: boolean;
             session_id: string;
             /** @enum {string} */
             mode: "resume" | "topic_drill" | "jd_prep" | "recording";
@@ -8607,6 +8613,10 @@ export interface components {
                 [key: string]: unknown;
             })[];
             transcript: ({
+                /** Format: uuid */
+                message_id?: string;
+                /** Format: uuid */
+                parent_message_id?: string | null;
                 /** @enum {string} */
                 role: "user" | "assistant";
                 content: string;
@@ -8684,6 +8694,7 @@ export interface components {
         });
         InterviewHistoryResponse: {
             items: {
+                read_only?: boolean;
                 session_id: string;
                 /** @enum {string} */
                 mode: "resume" | "topic_drill" | "jd_prep" | "recording";
@@ -8960,6 +8971,7 @@ export interface components {
             [key: string]: unknown;
         })[];
         ProfileTopicHistoryResponse: {
+            read_only?: boolean;
             session_id: string;
             /** @enum {string} */
             mode: "resume" | "topic_drill" | "jd_prep" | "recording";
@@ -8979,6 +8991,10 @@ export interface components {
                 [key: string]: unknown;
             })[];
             transcript: ({
+                /** Format: uuid */
+                message_id?: string;
+                /** Format: uuid */
+                parent_message_id?: string | null;
                 /** @enum {string} */
                 role: "user" | "assistant";
                 content: string;

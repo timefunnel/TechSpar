@@ -15,6 +15,8 @@ export const INTERVIEW_PHASES = [
 export type InterviewPhase = (typeof INTERVIEW_PHASES)[number]
 
 export type InterviewMessage = {
+  message_id?: string
+  parent_message_id?: string | null
   role: 'user' | 'assistant'
   content: string
   time?: string
@@ -61,6 +63,7 @@ export type ResumeInterviewState = {
 }
 
 export type InterviewSession = {
+  read_only?: boolean
   session_id: string
   mode: InterviewMode
   topic?: string | null
@@ -80,6 +83,7 @@ export type InterviewSession = {
 }
 
 export type SessionSummary = {
+  read_only?: boolean
   session_id: string
   mode: InterviewMode
   topic?: string | null

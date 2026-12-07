@@ -2,23 +2,12 @@ import { SYNC_RESUME_SECTION_FIELDS, SyncEntityKeySchema, SyncResumeBasicSchema,
 import { AppError } from '../kernel/errors.ts'
 import { canonicalSyncJson, syncSelectedFieldBlobs } from '../sync/model.ts'
 import { MAX_EDITOR_STATE_BYTES } from './ports.ts'
+import { assertJsonStructure } from '../kernel/json-structure.ts'
 
 export type ResumeLocalFields = { githubKey: string; activeSection: string; draggingProjectId: string | null }
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const allowed = new Set<string>(['id', 'title', 'createdAt', 'updatedAt', 'activeSection', 'draggingProjectId', ...SYNC_RESUME_SECTION_FIELDS])
-function checkJsonStructure(value: unknown): void {
-  const pending = [{ value, depth: 0 }]; let nodes = 0
-  while (pending.length) {
-    const item = pending.pop()!
-    if (++nodes > 200000 || item.depth > 64) throw new AppError('简历分区结构过深或节点过多，原内容保留', 422, 'resume_structure_limit')
-    const add = (child: unknown) => {
-      if (nodes + pending.length >= 200000 || item.depth >= 64) throw new AppError('简历分区结构过深或节点过多，原内容保留', 422, 'resume_structure_limit')
-      pending.push({ value: child, depth: item.depth + 1 })
-    }
-    if (Array.isArray(item.value)) for (const child of item.value) add(child)
-    else if (object(item.value)) for (const field in item.value) if (Object.hasOwn(item.value, field)) add(item.value[field])
-  }
-}
+const checkJsonStructure = (value: unknown) => assertJsonStructure(value, { message: '简历分区结构过深或节点过多，原内容保留', code: 'resume_structure_limit' })
 export function encodeSyncResume(record: Record<string, unknown>, put: (bytes: Uint8Array, mediaType: string) => SyncBlobReference): { content: SyncContent; local: ResumeLocalFields; updatedAt: string } {
   SyncEntityKeySchema.parse({ type: 'resume_document', id: record.id })
   if (Object.keys(record).some(field => !allowed.has(field))) throw new AppError('简历包含未识别字段，原内容保留，请升级后再保存', 422, 'resume_source_upgrade_required')

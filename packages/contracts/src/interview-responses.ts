@@ -8,6 +8,7 @@ const ReviewObjectSchema = z.record(z.string(), z.unknown()).describe('Persisted
 export const JobPrepPreviewCompatibilitySchema = z.record(z.string(), z.unknown()).describe('Caller-supplied preview_data is echoed unchanged, including legacy partial previews.')
 
 export const InterviewMessageSchema = z.object({
+  message_id: z.string().uuid().optional(), parent_message_id: z.string().uuid().nullable().optional(),
   role: z.enum(['user', 'assistant']), content: z.string(), time: z.string().optional(),
 }).passthrough()
 
@@ -44,12 +45,14 @@ export const InterviewDraftResponseSchema = z.discriminatedUnion('saved', [
   z.strictObject({ session_id: z.string(), status: SessionStatusSchema.exclude(['ongoing']), saved: z.literal(false) }),
 ])
 export const InterviewResumeResponseSchema = z.strictObject({
+  read_only: z.boolean().optional(),
   session_id: z.string(), mode: InterviewModeSchema, topic: z.string().nullish(), status: SessionStatusSchema,
   review_error: z.string().nullish(), transcript: z.array(InterviewMessageSchema), questions: z.array(InterviewQuestionSchema),
   target_role: z.string(), job_description: z.string(), meta: InterviewMetadataSchema,
   can_continue: z.boolean(), is_finished: z.boolean(), has_review: z.boolean(),
 })
 export const InterviewSessionResponseSchema = z.strictObject({
+  read_only: z.boolean().optional(),
   session_id: z.string(), mode: InterviewModeSchema, topic: z.string().nullish(), meta: InterviewMetadataSchema,
   questions: z.array(InterviewQuestionSchema), transcript: z.array(InterviewMessageSchema),
   scores: z.array(ReviewObjectSchema), weak_points: z.array(z.unknown()), overall: ReviewObjectSchema,
@@ -59,6 +62,7 @@ export const InterviewSessionResponseSchema = z.strictObject({
   created_at: z.string(), updated_at: z.string(),
 })
 export const InterviewSessionSummarySchema = z.strictObject({
+  read_only: z.boolean().optional(),
   session_id: z.string(), mode: InterviewModeSchema, topic: z.string().nullish(), meta: InterviewMetadataSchema,
   created_at: z.string(), avg_score: z.number().nullable(), status: SessionStatusSchema, review_error: z.string().nullish(),
 })

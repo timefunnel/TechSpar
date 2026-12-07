@@ -1,4 +1,6 @@
 import type { InterviewAnswer, InterviewQuestion, InterviewSession, TaskRecord } from '../interview/model.ts'
+import type { TaskExecution } from '../interview/ports.ts'
+import { commitTaskResult, rejectedTaskWrite } from '../interview/task-queue.ts'
 import { fill } from '../interview/prompts.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
@@ -96,7 +98,7 @@ export class RecordingService implements RecordingUseCases {
     return { session_id: sessionId, status: 'pending' }
   }
 
-  async runAnalysisTask(task: TaskRecord): Promise<Record<string, unknown>> {
+  async runAnalysisTask(task: TaskRecord, execution?: TaskExecution): Promise<Record<string, unknown>> {
     const session = await this.deps.sessions.get(task.task_id, task.user_id)
     if (!session) throw new Error('Session not found.')
     if (task.payload.profile_only === true) {
@@ -107,7 +109,7 @@ export class RecordingService implements RecordingUseCases {
     }
     const transcript = String(session.meta.source_transcript || session.transcript[0]?.content || '').trim()
     if (!transcript) throw new Error('Transcript must not be blank.')
-    const request: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: new AbortController().signal }
+    const request: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: execution?.signal ?? new AbortController().signal }
     try {
       let scores: Array<Record<string, unknown>> = []
       let overall: Record<string, unknown> = {}
@@ -120,8 +122,8 @@ export class RecordingService implements RecordingUseCases {
         const pairs = validateRecordingStructure(structured)
         const questions: InterviewQuestion[] = pairs.map((pair) => ({ id: pair.id as string | number, question: String(pair.question), difficulty: 3, focus_area: typeof pair.focus_area === 'string' ? pair.focus_area : '' }))
         const answers: InterviewAnswer[] = pairs.map((pair) => ({ question_id: pair.id as string | number, answer: pair.answer as string }))
-        await this.deps.sessions.saveQuestions(session.session_id, session.user_id, questions)
-        await this.deps.sessions.saveAnswers(session.session_id, session.user_id, answers)
+        await commitTaskResult(execution, { kind: 'recording_questions', sessionId: session.session_id, questions }, () => this.deps.sessions.saveQuestions(session.session_id, session.user_id, questions))
+        await commitTaskResult(execution, { kind: 'recording_answers', sessionId: session.session_id, answers }, () => this.deps.sessions.saveAnswers(session.session_id, session.user_id, answers))
         const qa = questions.map((question, index) => `### Q${question.id} (${question.focus_area || ''})\n**题目**: ${question.question}\n**回答**: ${answers[index]?.answer || ''}`).join('\n\n')
         const evaluated = parseJsonResponse(await this.deps.ai.complete(request, [
           { role: 'system', content: '你是面试评估引擎。只返回 JSON，不要其他内容。' },
@@ -144,11 +146,13 @@ export class RecordingService implements RecordingUseCases {
         scores = topics.map((topic, index) => ({ question_id: topic.id ?? index + 1, score: topic.score, difficulty: 3 }))
         review = formatSoloReview(topics, overall)
       }
-      await this.deps.sessions.saveReview({ sessionId: session.session_id, userId: session.user_id, review, scores, weakPoints: Array.isArray(overall.new_weak_points) ? overall.new_weak_points : [], overall })
+      const result = { sessionId: session.session_id, userId: session.user_id, review, scores, weakPoints: Array.isArray(overall.new_weak_points) ? overall.new_weak_points : [], overall }
+      await commitTaskResult(execution, { kind: 'recording_review', ...result }, () => this.deps.sessions.saveReview(result))
       const reviewed = await this.deps.sessions.get(session.session_id, session.user_id)
       if (reviewed) await this.updateProfile(reviewed)
       return { session_id: session.session_id, status: 'done' }
     } catch (error) {
+      if (execution?.signal.aborted || rejectedTaskWrite(error)) throw error
       await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'review_failed', { reviewError: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500) })
       throw error
     }

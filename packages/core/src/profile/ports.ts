@@ -1,5 +1,5 @@
 import type { RequestContext } from '../kernel/context.ts'
-import type { InterviewSessionRepository, PersistentTaskDispatcher } from '../interview/ports.ts'
+import type { InterviewSessionRepository, PersistentTaskDispatcher, TaskExecution } from '../interview/ports.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import type { KnowledgeStore } from '../knowledge/ports.ts'
 import type { EmbeddingUseCases, TextGenerationUseCases } from '../provider/ports.ts'
@@ -38,7 +38,7 @@ export interface ProfileUseCases {
   dueReviews(context: RequestContext, topic?: string): Promise<WeakPoint[]>
   topicHistory(context: RequestContext, topic: string): Promise<InterviewSession[]>
   retrospective(context: RequestContext, topic: string): Promise<{ task_id: string; status: 'pending' }>
-  runRetrospectiveTask(task: TaskRecord): Promise<RetrospectiveResult>
+  runRetrospectiveTask(task: TaskRecord, execution?: TaskExecution): Promise<RetrospectiveResult>
 }
 
 export type ProfileDependencies = {

@@ -4,7 +4,8 @@ import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, objectArray, record, requiredText, textValue, StructuredOutputError } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
-import type { CandidateProfilePort } from '../interview/ports.ts'
+import type { CandidateProfilePort, TaskExecution } from '../interview/ports.ts'
+import { commitTaskResult } from '../interview/task-queue.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import { fill } from '../interview/prompts.ts'
 import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
@@ -641,7 +642,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     return { task_id: taskId, status: 'pending' as const }
   }
 
-  async runRetrospectiveTask(task: TaskRecord): Promise<RetrospectiveResult> {
+  async runRetrospectiveTask(task: TaskRecord, execution?: TaskExecution): Promise<RetrospectiveResult> {
     const topic = String(task.payload.topic || '')
     const sessions = await this.deps.sessions.reviewedByTopic(task.user_id, topic)
     if (!sessions.length) throw new Error('该领域暂无训练记录')
@@ -650,10 +651,10 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const topicName = topics[topic]?.name || topic
     const history = sessions.map((session) => `### ${session.created_at.slice(0, 10)}\n${session.review || ''}\n评分：${JSON.stringify(session.scores)}`).join('\n\n')
     const mastery = profile.topic_mastery[topic] || {}
-    const context: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: new AbortController().signal }
+    const context: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: execution?.signal ?? new AbortController().signal }
     const retrospective = (await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试教练。用 Markdown 生成回顾报告。' }, { role: 'user', content: fill(RETROSPECTIVE_PROMPT, { topic_name: topicName, mastery: `${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${mastery.notes || ''}`, history }) }])).trim()
     const at = new Date().toISOString()
-    await this.deps.repository.update(task.user_id, (value) => { (value.topic_mastery[topic] ||= {}).retrospective = retrospective; value.topic_mastery[topic]!.retrospective_at = at })
+    await commitTaskResult(execution, { kind: 'profile_retrospective', topic, retrospective, at }, () => this.deps.repository.update(task.user_id, (value) => { (value.topic_mastery[topic] ||= {}).retrospective = retrospective; value.topic_mastery[topic]!.retrospective_at = at }))
     return { topic, topic_name: topicName, retrospective, retrospective_at: at, session_count: sessions.length }
   }
 

@@ -1,5 +1,5 @@
 import type { IdGenerator } from '../account/ports.ts'
-import type { CandidateProfilePort, PersistentTaskDispatcher } from '../interview/ports.ts'
+import type { CandidateProfilePort, PersistentTaskDispatcher, TaskExecution } from '../interview/ports.ts'
 import type { TaskRecord } from '../interview/model.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { EmbeddingUseCases, ProviderSettingsRepository, TextGenerationUseCases } from '../provider/ports.ts'
@@ -29,7 +29,7 @@ export interface CopilotPrepUseCases {
   list(context: RequestContext): Promise<Array<Record<string, unknown>>>
   tree(context: RequestContext, prepId: string): Promise<Record<string, unknown>>
   delete(context: RequestContext, prepId: string): Promise<{ ok: true }>
-  runPrepTask(task: TaskRecord): Promise<Record<string, unknown>>
+  runPrepTask(task: TaskRecord, execution?: TaskExecution): Promise<Record<string, unknown>>
 }
 
 export interface RealtimeAsrSession {

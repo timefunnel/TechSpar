@@ -37,6 +37,7 @@ export type InterviewDraftResult =
   | { session_id: string; status: 'ongoing'; saved: true }
   | { session_id: string; status: Exclude<SessionStatus, 'ongoing'>; saved: false }
 export type InterviewResumeResult = {
+  read_only?: boolean
   session_id: string
   mode: InterviewMode
   topic?: string | null

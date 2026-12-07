@@ -191,6 +191,7 @@ export class BunSyncRepository implements SyncReplicaStore {
     this.run(`INSERT INTO ${table}(account_id,entity_type,entity_id,revision,content) VALUES (?,?,?,?,?)
       ON CONFLICT(account_id,entity_type,entity_id) DO UPDATE SET revision=excluded.revision,content=excluded.content`,
     accountId, entity.key.type, entity.key.id, entity.revision, encoded(entity.content))
+    if (entity.content.deleted) this.run('INSERT OR IGNORE INTO sync_retired_entities VALUES (?,?,?)', accountId, entity.key.type, entity.key.id)
   }
   private validate(key: SyncEntityKey, value: SyncContent): void {
     SyncEntityKeySchema.parse(key)
@@ -221,6 +222,9 @@ export class BunSyncRepository implements SyncReplicaStore {
     return entity
   }
   private saveDraft(accountId: string, key: SyncEntityKey, value: SyncContent, groupId: string, before: SyncContent | null = null): void {
+    if (!value.deleted && this.get('SELECT 1 FROM sync_retired_entities WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, key.type, key.id))
+      fail('Deleted sources must be recovered with a new identity', 'source_deleted')
+    if (value.deleted) this.run('INSERT OR IGNORE INTO sync_retired_entities VALUES (?,?,?)', accountId, key.type, key.id)
     this.run('INSERT INTO sync_local_sequence DEFAULT VALUES')
     const sequence = this.get<{ seq: string }>('SELECT CAST(last_insert_rowid() AS TEXT) AS seq')!.seq
     const base = this.version(accountId, key, 'sync_shadow')

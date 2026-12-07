@@ -28,6 +28,7 @@ export interface InterviewSessionRepository {
   releaseJobPrep(userId: string, key: string, owner: string): Promise<void>
   completeJobPrep(input: { userId: string; key: string; owner: string; sessionId: string; meta: Record<string, unknown>; questions: InterviewQuestion[]; existing: boolean }): Promise<boolean>
   create(input: { sessionId: string; userId: string; mode: InterviewMode; topic?: string; questions?: InterviewQuestion[]; meta?: Record<string, unknown>; status?: 'ongoing' | 'prepared' }): Promise<void>
+  createResumeCheckpoint(input: { sessionId: string; userId: string; topic?: string; meta: Record<string, unknown>; state: ResumeInterviewState; opening: string }): Promise<void>
   confirmResumeDrillPlan(input: { sessionId: string; userId: string; expectedRevision: number; plan: ResumeDrillPlan }): Promise<boolean>
   get(sessionId: string, userId: string): Promise<InterviewSession | undefined>
   drillSessions(userId: string, topic?: string): Promise<InterviewSession[]>
@@ -55,6 +56,7 @@ export interface ResumeInterviewStateRepository {
 }
 
 export type TaskLease = Readonly<{ owner: string; durationMs: number }>
+export type TaskExecution = Readonly<{ signal: AbortSignal; owner: string; attempt: number; assertActive(): void; addGuard(guard: () => void): void; preserveCandidate(result: Record<string, unknown>, reason: string): Promise<void> }>
 
 export interface TaskRepository {
   initialize(): void
@@ -65,6 +67,9 @@ export interface TaskRepository {
   complete(taskId: string, userId: string, owner: string, result?: Record<string, unknown>): Promise<boolean>
   fail(taskId: string, userId: string, owner: string, error: string): Promise<boolean>
   recoverable(): Promise<TaskRecord[]>
+  ownsLease(taskId: string, userId: string, owner: string, attempt: number): boolean
+  interrupt(task: TaskRecord, reason: string): Promise<boolean>
+  preserveCandidate(task: TaskRecord, result: Record<string, unknown>, reason: string): Promise<void>
 }
 
 export interface PersistentTaskDispatcher {
@@ -96,7 +101,7 @@ export interface InterviewUseCases {
   delete(context: RequestContext, sessionId: string): Promise<{ ok: true }>
   topics(context: RequestContext): Promise<string[]>
   task(context: RequestContext, taskId: string): Promise<TaskStatusResult>
-  runReviewTask(task: TaskRecord): Promise<Record<string, unknown> | undefined>
+  runReviewTask(task: TaskRecord, execution?: TaskExecution): Promise<Record<string, unknown> | undefined>
 }
 
 export type InterviewDependencies = {

@@ -32,7 +32,11 @@ export async function createSourceMigrationBackup(database: Database, dataDir: s
     const integrity = copy.query<{ quick_check: string }, []>('PRAGMA quick_check').all()
     if (integrity.length !== 1 || integrity[0]?.quick_check !== 'ok') throw new AppError('源迁移备份校验失败，已停止启动', 503, 'source_backup_invalid')
   } finally { copy.close() }
-  await cp(join(dataDir, 'users'), join(directory, 'users'), { recursive: true, force: false, errorOnExist: true, filter: async path => {
+  let hasUsers = true
+  try { await lstat(join(dataDir, 'users')) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; hasUsers = false }
+  if (!hasUsers && files.length) throw new AppError('迁移文件缺少用户资料根目录，已停止并保留备份', 409, 'source_backup_invalid')
+  if (hasUsers) await cp(join(dataDir, 'users'), join(directory, 'users'), { recursive: true, force: false, errorOnExist: true, filter: async path => {
     if ((await lstat(path)).isSymbolicLink()) throw new AppError('用户资料含符号链接，无法建立独立迁移快照，已停止启动', 503, 'source_backup_invalid_path')
     return true
   } })
