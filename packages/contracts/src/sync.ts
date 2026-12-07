@@ -3,6 +3,7 @@ import { z } from 'zod'
 export const SYNC_PROTOCOL_VERSION = 1
 export const SYNC_MAX_OPERATIONS = 100
 export const SYNC_MAX_PAGE_BYTES = 1024 * 1024
+export const SYNC_BLOB_CHUNK_BYTES = 512 * 1024
 
 export const SyncEntityTypeSchema = z.enum([
   'resume_document', 'resume_pdf', 'knowledge_topic', 'knowledge_document', 'high_frequency',
@@ -20,6 +21,10 @@ export const SyncBlobReferenceSchema = z.strictObject({
   handle: z.string().uuid(), hash: z.string().regex(/^[a-f0-9]{64}$/),
   size: z.number().int().nonnegative().max(50 * 1024 * 1024), media_type: z.string().min(1).max(200),
 })
+export const SyncBlobStatusSchema = z.strictObject({ reference: SyncBlobReferenceSchema, complete: z.boolean(), received_bytes: z.number().int().nonnegative().max(50 * 1024 * 1024) })
+  .refine(value => value.received_bytes <= value.reference.size && (!value.complete || value.received_bytes === value.reference.size), 'Invalid persisted blob progress')
+export const SyncBlobChunkSchema = z.strictObject({ handle: z.string().uuid(), offset: z.number().int().nonnegative(),
+  data: z.string().max(4 * Math.ceil(SYNC_BLOB_CHUNK_BYTES / 3)).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/) })
 export const SyncContentSchema = z.strictObject({
   schema_version: z.literal(1), deleted: z.boolean(), payload: SyncValueSchema,
   blobs: z.array(SyncBlobReferenceSchema).max(50),
@@ -77,6 +82,11 @@ export const SyncHttpCommandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('push'), request: SyncPushSchema }),
   z.strictObject({ kind: z.literal('snapshot'), epoch: z.string().uuid(), snapshot_id: z.string().uuid().optional(), offset: z.number().int().nonnegative().optional() }),
   z.strictObject({ kind: z.literal('ack'), epoch: z.string().uuid(), cursor: SyncCounterSchema }),
+  z.strictObject({ kind: z.literal('blob_begin'), epoch: z.string().uuid(), reference: SyncBlobReferenceSchema }),
+  z.strictObject({ kind: z.literal('blob_write'), epoch: z.string().uuid(), chunk: SyncBlobChunkSchema }),
+  z.strictObject({ kind: z.literal('blob_finish'), epoch: z.string().uuid(), handle: z.string().uuid() }),
+  z.strictObject({ kind: z.literal('blob_status'), epoch: z.string().uuid(), handle: z.string().uuid() }),
+  z.strictObject({ kind: z.literal('blob_read'), epoch: z.string().uuid(), handle: z.string().uuid(), offset: z.number().int().nonnegative().max(50 * 1024 * 1024) }),
 ])
 export const SyncAccountIdSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/)
 export const SyncBindingIdentitySchema = z.strictObject({
@@ -119,3 +129,6 @@ export type SyncBindingIdentity = z.infer<typeof SyncBindingIdentitySchema>
 export type SyncWorkspaceCommand = z.infer<typeof SyncWorkspaceCommandSchema>
 export type SyncWorkspaceStatus = z.infer<typeof SyncWorkspaceStatusSchema>
 export type SyncDesktopStatus = z.infer<typeof SyncDesktopStatusSchema>
+export type SyncBlobReference = z.infer<typeof SyncBlobReferenceSchema>
+export type SyncBlobStatus = z.infer<typeof SyncBlobStatusSchema>
+export type SyncBlobChunk = z.infer<typeof SyncBlobChunkSchema>

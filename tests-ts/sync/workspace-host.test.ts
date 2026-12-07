@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import { AuthService, WebSessionService, SettingsService, SourcedProviderSettingsRepository, SyncWorkspaceService,
   type AuthUseCases, type KnowledgeUseCases, type QuotaUseCases, type ResumeUseCases, type SettingsUseCases } from '@techspar/core'
-import { BunSyncRepository, BunTrainingPreferencesRepository, trainingPreferencesSource, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository } from '@techspar/db'
+import { BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, trainingPreferencesSource, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository } from '@techspar/db'
 import { AsyncSourceMutationScope, FileProviderSettingsRepository, NativeOAuthProtocol, JoseDeviceProofVerifier, AesGcmSyncSecretCodec, SidecarSyncTransport } from '@techspar/platform'
 import { NativeAuthHost } from '../../apps/desktop/src/sync/native-auth.ts'
 import { NativeHttpError, type NativeNetwork } from '../../apps/desktop/src/sync/native-oauth-client.ts'
@@ -16,6 +16,8 @@ import { SyncSidecarClient } from '../../apps/desktop/src/sync/sidecar-client.ts
 import { createApp } from '../../apps/api/src/app.ts'
 import { sourceWriterResolver } from '../../apps/api/src/http/source-writer.ts'
 import { backupAlignmentSources } from '../../apps/api/src/boot/sync-alignment-backup.ts'
+import { fixtureAdapter } from './helpers/replica-harness.ts'
+import type { SyncContent, SyncEntityKey } from '@techspar/contracts'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
@@ -33,15 +35,21 @@ async function source(mode: 'replica' | 'server', accountId: string) {
   const users = new BunUserRepository(database, `${accountId}@example.test`); users.initialize()
   await users.create({ id: accountId, email: `${accountId}@example.test`, name: '合成账户', password: 'synthetic:password' })
   const scope = new AsyncSourceMutationScope(id => users.authorizationVersion(id))
+  database.exec('CREATE TABLE fixture_source(account TEXT,type TEXT,id TEXT,content TEXT,PRIMARY KEY(account,type,id))')
+  const documents = fixtureAdapter('knowledge_document')
   const training = new BunTrainingPreferencesRepository(database, { run: (account, keys, action) => sync.sourceTransaction(account, keys, action) })
   let grants: BunNativeGrantRepository
-  const sync = new BunSyncRepository(database, [trainingPreferencesSource], mode === 'replica' ? { mode, authorizeSource: account => scope.permits(account) }
-    : { mode, authorizeSource: account => scope.permits(account), authorize: principal => grants.validPrincipal(principal) })
+  const sync = new BunSyncRepository(database, [trainingPreferencesSource, documents], mode === 'replica' ? { mode, authorizeSource: account => scope.permits(account), validateAttachment: (account, reference) => blobs.requireReference(account, reference) }
+    : { mode, authorizeSource: account => scope.permits(account), authorize: principal => grants.validPrincipal(principal), validateAttachment: (account, reference) => blobs.requireReference(account, reference) })
+  const blobs = new BunSyncBlobRepository(database, { accountByteLimit: 50 * 1024 * 1024, serverEpoch: () => sync.info().epoch,
+    authorizeSource: account => scope.permits(account), authorizeDevice: principal => grants.validPrincipal(principal) })
   grants = new BunNativeGrantRepository(database, new AesGcmSyncSecretCodec(randomBytes(32).toString('base64url')), () => sync.info())
   training.activateLegacy({ records: [], manifest: [], backupPath: '' }, () => sync.seed(accountId))
   const save = (num_questions: number, divergence: number) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600000, guard: () => true },
     () => training.saveTraining(accountId, { num_questions, divergence }))
-  return { directory, database, users, scope, training, sync, grants, save }
+  const edit = <T>(action: () => T) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600000, guard: () => true }, action)
+  const document = (key: SyncEntityKey, content: SyncContent) => edit(() => sync.sourceTransaction(accountId, [key], () => documents.write(database, accountId, key.id, content)))
+  return { directory, database, users, scope, training, sync, grants, save, blobs, document, edit, documents }
 }
 async function cloud() {
   const f = await source('server', 'server-owner'), sessions = new WebSessionService(f.users, new BunWebSessionRepository(f.database))
@@ -50,17 +58,24 @@ async function cloud() {
       dailyCallLimit: 0, tokenLimit: 0, tokenWindow: 'day' }, { allowRegistration: false })
   const app = createApp({ auth: new AuthService(f.users, passwords, sessions, { next: () => crypto.randomUUID() }, { allowRegistration: false }), registration: { allowRegistration: false },
     tokens: sessions, browserAuthentication: { sessions, origin }, nativeAuthorization: new NativeOAuthProtocol(f.grants, new JoseDeviceProofVerifier(), origin),
-    syncServer: f.sync, sourceMutation: { scope: f.scope, writer: sourceWriterResolver({ mode: 'cookie', sessions }) }, settings,
+    syncServer: f.sync, syncBlobs: f.blobs, sourceMutation: { scope: f.scope, writer: sourceWriterResolver({ mode: 'cookie', sessions }) }, settings,
     knowledge: {} as KnowledgeUseCases, resume: {} as ResumeUseCases, quota: {} as QuotaUseCases })
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: app.fetch }); cleanup.push(async () => { await server.stop(true) })
   let online = true
+  let dropWrite = false
+  const chunkWrites: number[] = []
   // Explicit test network maps the approved synthetic HTTPS issuer to this real local HTTP server.
   // The production host has no such mapping or TLS bypass.
   const network: NativeNetwork = async (input, init) => {
     if (!online) throw new TypeError('synthetic connection refused')
     const url = new URL(String(input)); if (url.origin !== origin) throw new Error('Test cloud origin mismatch')
     const headers = new Headers(init?.headers); headers.set('host', new URL(origin).host)
-    return fetch(`http://127.0.0.1:${server.port}${url.pathname}${url.search}`, { ...init, headers })
+    const response = await fetch(`http://127.0.0.1:${server.port}${url.pathname}${url.search}`, { ...init, headers })
+    if (url.pathname.endsWith('/blob_write') && response.ok) {
+      chunkWrites.push(JSON.parse(String(init?.body)).chunk.offset)
+      if (dropWrite) { dropWrite = false; await response.body?.cancel(); throw new TypeError('synthetic lost response after chunk commit') }
+    }
+    return response
   }
   const login = await network(`${origin}/api/auth/login`, { method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ email: 'server-owner@example.test', password: 'password' }) })
@@ -68,7 +83,7 @@ async function cloud() {
   const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]!, csrf = (await login.json()).csrf_token
   const browser = (path: string, method = 'GET', body?: unknown) => network(`${origin}${path}`, { method,
     headers: { cookie, origin, 'x-csrf-token': csrf, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual' })
-  return { ...f, network, browser, online: (value: boolean) => { online = value } }
+  return { ...f, network, browser, online: (value: boolean) => { online = value }, dropChunkResponse: () => { dropWrite = true }, chunkWrites }
 }
 async function desktop(c: Awaited<ReturnType<typeof cloud>>, accountId: string) {
   const f = await source('replica', accountId), credentials = new Credentials()
@@ -81,7 +96,7 @@ async function desktop(c: Awaited<ReturnType<typeof cloud>>, accountId: string) 
   }, c.network)
   const identity = await auth.connect({ origin, localAccountId: accountId, deviceName: '合成桌面' })
   const bridge = await startProtectedSidecarBridge(auth, c.network); cleanup.push(() => bridge.stop())
-  const workspace = new SyncWorkspaceService(f.sync, input => new SidecarSyncTransport(bridge, input), async input => { backupAlignmentSources(f.database, f.directory, input) })
+  const workspace = new SyncWorkspaceService(f.sync, (input, guard) => new SidecarSyncTransport(bridge, input, fetch, f.blobs.replicaSink(accountId, guard)), async input => { backupAlignmentSources(f.database, f.directory, input) })
   let port = 0
   const app = createApp({ auth: {} as AuthUseCases, registration: { allowRegistration: false }, tokens: { async create() { return '' }, async decode() { return undefined } },
     settings: {} as SettingsUseCases, quota: {} as QuotaUseCases, knowledge: {} as KnowledgeUseCases, resume: {} as ResumeUseCases,
@@ -127,4 +142,21 @@ test('the sidecar control rejects browser requests, wrong launch capabilities an
   expect((await request({ ...command, headers: { authorization: 'synthetic' } })).status).toBe(422)
   expect(d.sync.binding('desktop-one')).toBeUndefined()
   expect((await fetch(`${d.origin}/private/sync/workspace`)).status).toBe(401)
+}, 15000)
+test('chunk commit response loss resumes upload and the second desktop applies a source only after verified attachment download', async () => {
+  const c = await cloud(), d1 = await desktop(c, 'desktop-one'), d2 = await desktop(c, 'desktop-two')
+  const bytes = new Uint8Array(1024 * 1024 + 19).fill(37), key: SyncEntityKey = { type: 'knowledge_document', id: crypto.randomUUID() }
+  const reference = d1.edit(() => d1.blobs.put('desktop-one', bytes, 'application/pdf'))
+  const content: SyncContent = { schema_version: 1, deleted: false, payload: { text: '合成附件源' }, blobs: [reference] }
+  d1.document(key, content); c.dropChunkResponse()
+  await expect(d1.client.execute({ kind: 'synchronize', identity: d1.identity })).rejects.toThrow('network is unavailable')
+  expect(c.documents.read(c.database, 'server-owner', key.id)).toBeNull()
+  expect(d1.sync.pending('desktop-one').edits).toBe(1)
+  expect(c.database.query<{ complete: number; received_bytes: number }, []>('SELECT complete,received_bytes FROM sync_blobs').get()).toEqual({ complete: 0, received_bytes: 512 * 1024 })
+  expect(await d1.client.execute({ kind: 'synchronize', identity: d1.identity })).toMatchObject({ phase: 'bound', edits: 0 })
+  expect(c.chunkWrites).toEqual([0, 512 * 1024, 1024 * 1024])
+  expect(await d2.client.execute({ kind: 'synchronize', identity: d2.identity })).toMatchObject({ phase: 'bound', edits: 0 })
+  expect(d2.documents.read(d2.database, 'desktop-two', key.id)).toEqual(content)
+  expect(d2.blobs.read('desktop-two', reference)).toEqual(bytes)
+  expect(c.blobs.read('server-owner', reference)).toEqual(bytes)
 }, 15000)

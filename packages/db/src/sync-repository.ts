@@ -5,7 +5,7 @@ import {
   SyncChangeSchema, SyncChangesPageSchema, SyncConflictSchema, SyncContentSchema,
   SyncEntitySchema, SyncPushSchema, SyncReceiptSchema, SyncSnapshotPageSchema,
   type SyncChange, type SyncChangesPage, type SyncConflict, type SyncContent, type SyncEntity,
-  type SyncEntityKey, type SyncEntityType, type SyncOperation, type SyncPush, type SyncReceipt, type SyncSnapshotPage, type SyncWorkspaceStatus,
+  type SyncEntityKey, type SyncEntityType, type SyncOperation, type SyncPush, type SyncReceipt, type SyncSnapshotPage, type SyncWorkspaceStatus, type SyncBlobReference,
 } from '@techspar/contracts'
 import {
   AppError, canonicalSyncJson, deletedSyncContent, mergeSyncContent, sameSyncContent, syncIndependentFields, syncLocalIntent,
@@ -32,7 +32,7 @@ type SyncRepositoryOptions = ({ mode: 'replica' } | {
   mode: 'server'
   /** Must query authoritative device/account grants using this same database transaction. */
   authorize: (principal: SyncPrincipal) => boolean
-}) & { authorizeSource: (accountId: string) => boolean }
+}) & { authorizeSource: (accountId: string) => boolean; validateAttachment?: (accountId: string, reference: SyncBlobReference) => void }
 
 function encoded(value: unknown): string { return canonicalSyncJson(value as Parameters<typeof canonicalSyncJson>[0]) }
 function digest(value: unknown): string { return createHash('sha256').update(encoded(value)).digest('hex') }
@@ -201,6 +201,7 @@ export class BunSyncRepository implements SyncReplicaStore {
       accountId, groupId, origin?.deviceId ?? null, origin?.opId ?? null, encoded(event))
   }
   private publish(accountId: string, key: SyncEntityKey, value: SyncContent, groupId: string, origin?: { deviceId: string; opId: string }): SyncEntity {
+    this.validateAttachments(accountId, value)
     const before = this.version(accountId, key)
     if (before && sameSyncContent(before.content, value)) return before
     const entity: SyncEntity = { key, revision: String(BigInt(before?.revision ?? '0') + 1n), content: value }
@@ -287,6 +288,13 @@ export class BunSyncRepository implements SyncReplicaStore {
   }
   private validateReferences(accountId: string): void {
     for (const adapter of this.adapters.values()) adapter.validateReferences?.(this.database, accountId)
+    for (const adapter of this.adapters.values()) for (const item of adapter.list(this.database, accountId)) this.validateAttachments(accountId, item.content)
+  }
+  private validateAttachments(accountId: string, value: SyncContent | null | undefined): void {
+    for (const reference of value?.blobs ?? []) {
+      if (!this.options.validateAttachment) fail('Attachment storage is not configured; source was not applied', 'blob_unavailable')
+      this.options.validateAttachment(accountId, reference)
+    }
   }
   private validateGroup(accountId: string, groupId: string): void {
     const rows = this.all<{ seq: string; group_id: string; device_id: string | null; op_id: string | null; event: string }>(
@@ -316,6 +324,8 @@ export class BunSyncRepository implements SyncReplicaStore {
       }
       const decisions = request.operations.map(op => {
         this.validate(op.key, op.content)
+        this.validateAttachments(principal.accountId, op.content)
+        this.validateAttachments(principal.accountId, op.base_content)
         const current = this.version(principal.accountId, op.key)
         for (const id of op.resolves) {
           const conflict = this.findConflict(principal.accountId, id)
@@ -383,6 +393,10 @@ export class BunSyncRepository implements SyncReplicaStore {
     return event.kind === 'entity' ? event.entity : null
   }
   private saveConflict(accountId: string, conflict: SyncConflict): void {
+    this.validate(conflict.key, conflict.local)
+    if (conflict.base) this.validate(conflict.key, conflict.base)
+    if (conflict.server) this.validate(conflict.key, conflict.server.content)
+    for (const value of [conflict.base, conflict.local, conflict.server?.content]) this.validateAttachments(accountId, value)
     this.run(`INSERT INTO sync_conflicts(account_id,conflict_id,entity_type,entity_id,content,resolved) VALUES (?,?,?,?,?,?)
       ON CONFLICT(account_id,conflict_id) DO UPDATE SET
       content=CASE WHEN sync_conflicts.resolved=1 AND excluded.resolved=0 THEN sync_conflicts.content ELSE excluded.content END,
@@ -507,6 +521,7 @@ export class BunSyncRepository implements SyncReplicaStore {
             this.run('UPDATE sync_drafts SET blocked=1,blocked_by=?,blocked_seq=? WHERE account_id=? AND entity_type=? AND entity_id=?', receipt.conflict.conflict_id, row.local_seq, accountId, key.type, key.id)
         } else {
           this.validate(key, receipt.entity.content)
+          this.validateAttachments(accountId, receipt.entity.content)
           const known = this.version(accountId, key, 'sync_shadow')
           if (known?.revision === receipt.entity.revision && !sameSyncContent(known.content, receipt.entity.content))
             fail('Server returned different content for the same revision', 'invalid_sync_response', 502)
@@ -567,6 +582,7 @@ export class BunSyncRepository implements SyncReplicaStore {
           continue
         }
         const entity = change.event.entity
+        this.validateAttachments(accountId, entity.content)
         const previous = this.version(accountId, entity.key, 'sync_shadow')
         if (previous?.revision === entity.revision && !sameSyncContent(previous.content, entity.content))
           fail('Source revision has inconsistent content', 'invalid_sync_response', 502)
@@ -599,6 +615,7 @@ export class BunSyncRepository implements SyncReplicaStore {
   queueResolution(accountId: string, input: { conflictIds: string[]; content: SyncContent; expectedRevision: string;
     expectedLocalSequence: string | null; copyKey?: SyncEntityKey }): void {
     this.database.transaction(() => {
+      if (!this.options.authorizeSource(accountId)) fail('Conflict source writer authorization is no longer valid', 'source_writer_revoked', 401)
       this.requireBinding(accountId)
       if (!input.conflictIds.length || input.conflictIds.length > SYNC_MAX_OPERATIONS) fail('Select conflicts to resolve', 'invalid_sync_request', 422)
       const conflicts = input.conflictIds.map(id => {
@@ -629,6 +646,7 @@ export class BunSyncRepository implements SyncReplicaStore {
         this.run('DELETE FROM sync_drafts WHERE account_id=? AND entity_type=? AND entity_id=?', accountId, originalKey.type, originalKey.id)
       }
       this.validateReferences(accountId)
+      if (!this.options.authorizeSource(accountId)) fail('Conflict source writer authorization changed before commit', 'source_writer_revoked', 401)
     }).immediate()
   }
 
@@ -673,11 +691,13 @@ export class BunSyncRepository implements SyncReplicaStore {
       if (next > 20_000) fail('Snapshot exceeds the current workspace capacity', 'quota_exceeded', 413)
       for (const entity of page.entities) {
         this.validate(entity.key, entity.content)
+        this.validateAttachments(binding.localAccountId, entity.content)
         const identity = `entity:${entityKey(entity.key)}`
         if (this.get('SELECT 1 FROM sync_bootstrap_items WHERE account_id=? AND identity=?', binding.localAccountId, identity)) fail('Duplicate snapshot source', 'invalid_sync_response', 502)
         this.run('INSERT INTO sync_bootstrap_items VALUES (?,?,?)', binding.localAccountId, identity, encoded({ kind: 'entity', entity }))
       }
       for (const conflict of page.conflicts) {
+        for (const value of [conflict.base, conflict.local, conflict.server?.content]) this.validateAttachments(binding.localAccountId, value)
         const identity = `conflict:${conflict.conflict_id}`
         if (this.get('SELECT 1 FROM sync_bootstrap_items WHERE account_id=? AND identity=?', binding.localAccountId, identity)) fail('Duplicate snapshot conflict', 'invalid_sync_response', 502)
         this.run('INSERT INTO sync_bootstrap_items VALUES (?,?,?)', binding.localAccountId, identity, encoded({ kind: 'conflict', conflict }))

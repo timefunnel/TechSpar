@@ -29,7 +29,7 @@ import {
   SettingsOperationsService,
   type PlatformProviderConfig,
 } from '@techspar/core'
-import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunTrainingPreferencesRepository, trainingPreferencesSource } from '@techspar/db'
+import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository, BunResumeInterviewStateRepository, BunTaskRepository, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, trainingPreferencesSource } from '@techspar/db'
 import {
   BcryptPasswordHasher,
   FileProviderSettingsRepository,
@@ -85,17 +85,19 @@ const localTokens = webSessions ? undefined : new JoseTokenService(config.jwtSec
 const tokens = webSessions ?? localTokens!
 let nativeGrants: BunNativeGrantRepository | undefined
 const syncHost = new BunSyncRepository(database, [trainingPreferencesSource], process.env.TECHSPAR_DESKTOP_MODE === '1'
-  ? { mode: 'replica', authorizeSource: account => sourceScope.permits(account) }
-  : { mode: 'server', authorize: principal => nativeGrants?.validPrincipal(principal) ?? false, authorizeSource: account => sourceScope.permits(account) })
+  ? { mode: 'replica', authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) }
+  : { mode: 'server', authorize: principal => nativeGrants?.validPrincipal(principal) ?? false, authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) })
+const blobStore = new BunSyncBlobRepository(database, { accountByteLimit: config.syncAccountByteLimit, serverEpoch: () => syncHost.info().epoch,
+  authorizeSource: account => sourceScope.permits(account), authorizeDevice: principal => nativeGrants?.validPrincipal(principal) ?? false })
 if (config.webAuthentication) nativeGrants = new BunNativeGrantRepository(database,
   new AesGcmSyncSecretCodec(config.webAuthentication.tokenRecoveryKey), () => syncHost.info())
 const nativeAuthorization = config.webAuthentication
   ? new NativeOAuthProtocol(nativeGrants!, new JoseDeviceProofVerifier(), config.webAuthentication.origin) : undefined
 await activateTrainingSource({ dataDir: config.dataDir, repository: trainingPreferences, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 const desktop = process.env.TECHSPAR_DESKTOP_MODE === '1'
-const workspace = desktop ? new SyncWorkspaceService(syncHost, identity => new SidecarSyncTransport({
+const workspace = desktop ? new SyncWorkspaceService(syncHost, (identity, assertActive) => new SidecarSyncTransport({
   origin: process.env.TECHSPAR_SYNC_HOST_ORIGIN ?? '', capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '',
-}, identity), async identity => { backupAlignmentSources(database, config.dataDir, identity) }) : undefined
+}, identity, fetch, blobStore.replicaSink(identity.localAccountId, assertActive)), async identity => { backupAlignmentSources(database, config.dataDir, identity) }) : undefined
 const auth = new AuthService(
   users,
   passwordHasher,
@@ -174,7 +176,7 @@ taskQueue.register('retrospective', (task) => profile.runRetrospectiveTask(task)
 await taskQueue.start()
 const { upgradeWebSocket, websocket } = createBunWebSocket()
 const app = createApp({ auth, registration, settings, settingsOperations, quota, tokens, knowledge, resume, interview, drill, profile, personalAgent, migration, recording, copilotPrep, copilotRealtime, websocketUpgrade: upgradeWebSocket, voiceprint,
-  ...(webSessions ? { browserAuthentication: { sessions: webSessions, origin: config.webAuthentication!.origin }, nativeAuthorization, syncServer: syncHost } : {}),
+  ...(webSessions ? { browserAuthentication: { sessions: webSessions, origin: config.webAuthentication!.origin }, nativeAuthorization, syncServer: syncHost, syncBlobs: blobStore } : {}),
   ...(workspace ? { privateSync: { workspace, capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '', expectedHost: () => `${config.host}:${server.port}` } } : {}),
   sourceMutation: { scope: sourceScope, writer: sourceWriterResolver(webSessions ? { mode: 'cookie', sessions: webSessions } : { mode: 'bearer', tokens: localTokens! }) },
   extendRoutes: (instance) => extensions.routes?.(instance, extensionContext), webDir: config.webDir })

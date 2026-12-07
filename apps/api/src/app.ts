@@ -8,6 +8,7 @@ import {
   DeviceNonceChallenge,
   type NativeAuthorizationUseCases,
   type SyncServerUseCases,
+  type SyncBlobServerUseCases,
   type SourceMutationScope,
   type SourceWriter,
   type AuthPolicy,
@@ -46,6 +47,7 @@ import { fastApiValidationBody } from './http/validation.ts'
 import { browserSessionMiddleware, type BrowserAuthentication } from './http/browser-session.ts'
 import { registerNativeAuthorizationRoutes } from './routes/sync-devices.ts'
 import { registerSyncRoutes } from './routes/sync.ts'
+import { registerSyncBlobRoutes } from './routes/sync-blobs.ts'
 import { registerPrivateSyncRoutes, type PrivateSyncHost } from './http/private-sync.ts'
 
 export type AppDependencies = {
@@ -58,6 +60,7 @@ export type AppDependencies = {
   browserAuthentication?: BrowserAuthentication
   nativeAuthorization?: NativeAuthorizationUseCases
   syncServer?: SyncServerUseCases
+  syncBlobs?: SyncBlobServerUseCases
   privateSync?: PrivateSyncHost
   sourceMutation?: { scope: SourceMutationScope; writer: (c: import('hono').Context) => Promise<SourceWriter | undefined> }
   knowledge: KnowledgeUseCases
@@ -120,7 +123,9 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
   if (deps.syncServer) {
     if (!deps.nativeAuthorization) throw new Error('Sync API requires native device authentication')
     registerSyncRoutes(app, deps.nativeAuthorization, deps.syncServer)
+    if (deps.syncBlobs) registerSyncBlobRoutes(app, deps.nativeAuthorization, deps.syncBlobs)
   }
+  if (deps.syncBlobs && !deps.syncServer) throw new Error('Sync blobs require the authenticated sync API')
   registerSettingsRoutes(app, deps)
   registerKnowledgeRoutes(app, deps)
   registerResumeRoutes(app, deps)

@@ -15,7 +15,7 @@ export class SyncWorkspaceService implements SyncWorkspaceUseCases {
   private readonly generations = new Map<string, number>()
   private readonly running = new Map<string, { identity: SyncBindingIdentity; operation: Promise<SyncWorkspaceStatus> }>()
   constructor(private readonly store: SyncWorkspaceStore,
-    private readonly transport: (identity: SyncBindingIdentity) => SyncTransport & SyncSnapshotTransport,
+    private readonly transport: (identity: SyncBindingIdentity, assertActive: () => void) => SyncTransport & SyncSnapshotTransport,
     private readonly beforeFirstAlignment: (identity: SyncBindingIdentity) => Promise<void>) {}
 
   status(accountId: string): SyncWorkspaceStatus { return this.store.workspaceStatus(accountId) }
@@ -38,7 +38,7 @@ export class SyncWorkspaceService implements SyncWorkspaceUseCases {
       if ((binding && !sameSyncIdentity(identity, identityOf(binding))) || (staged && !sameSyncIdentity(identity, identityOf(staged.binding))))
         throw new AppError('工作区绑定已变化，迟到响应未应用', 409, 'sync_binding_changed')
     }
-    const raw = this.transport(identity)
+    const raw = this.transport(identity, assertActive)
     const guard = async <T>(operation: () => Promise<T>): Promise<T> => { assertActive(); const result = await operation(); assertActive(); return result }
     const transport: SyncTransport & SyncSnapshotTransport = {
       capabilities: () => guard(() => raw.capabilities()), changes: (binding, highWater) => guard(() => raw.changes(binding, highWater)),

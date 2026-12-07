@@ -29,6 +29,7 @@ export type AppConfig = {
   webDir?: string
   webAuthentication?: { origin: string; tokenRecoveryKey: string }
   allowSourceMigration: boolean
+  syncAccountByteLimit: number
 }
 
 const truthy = new Set(['1', 'true', 'yes', 'on'])
@@ -56,6 +57,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const authMode = env.TECHSPAR_AUTH_MODE ?? 'bearer'
   const migration = env.TECHSPAR_SOURCE_MIGRATION ?? '0'
   if (migration !== '0' && migration !== '1') throw new Error('TECHSPAR_SOURCE_MIGRATION must be 0 or 1')
+  const syncAccountByteLimit = Number(env.TECHSPAR_SYNC_ACCOUNT_BYTE_LIMIT ?? 2 * 1024 * 1024 * 1024)
+  if (!Number.isSafeInteger(syncAccountByteLimit) || syncAccountByteLimit < 50 * 1024 * 1024) throw new Error('TECHSPAR_SYNC_ACCOUNT_BYTE_LIMIT must be a safe integer of at least 50 MiB')
   if (authMode !== 'bearer' && authMode !== 'cookie') throw new Error('TECHSPAR_AUTH_MODE must be bearer or cookie')
   if (env.TECHSPAR_DESKTOP_MODE === '1' && authMode !== 'bearer') throw new Error('Desktop sidecar requires local bearer authentication')
   let webAuthentication: AppConfig['webAuthentication']
@@ -100,6 +103,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ...(env.TECHSPAR_WEB_DIR ? { webDir: resolve(env.TECHSPAR_WEB_DIR) } : {}),
     ...(webAuthentication ? { webAuthentication } : {}),
     allowSourceMigration: migration === '1',
+    syncAccountByteLimit,
   }
 }
 

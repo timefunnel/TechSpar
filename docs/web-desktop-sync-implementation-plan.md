@@ -74,7 +74,7 @@
 | DB 基础 | `packages/db/src/{index,schema}.ts`、现有 repository 构造和初始化 | `packages/db/src/{database,unit-of-work,sync-repository,auth-session-repository}.ts`、版本化 migrations | 一个宿主内共享事务句柄；业务源和同步元数据原子提交 |
 | 现有 SQL 源 | `packages/db/src/{interview-repositories,personal-agent-repository,copilot-repository}.ts` | 各模块的复制适配与源提交方法 | 所有 create/update/delete、AI 结果和父子聚合接入统一提交；禁止同步 worker lease |
 | 文件源迁移 | `packages/platform/src/{resume-store,knowledge-store,profile-repository,provider-settings-repository}.ts` 的接线及迁移读取职责 | `packages/db/src/{resume-repository,knowledge-repository,profile-repository,training-preferences-repository}.ts` | SQLite 成为已迁模块唯一可写源；旧文件不作后台回退读源 |
-| 附件 | `packages/platform/src/personal-document-store.ts`；各领域文件端口 | `packages/platform/src/sync-blob-store.ts` | 不可变内容、哈希、原子持久化、大小和路径限制；DB 保存引用，不保存外部绝对路径 |
+| 附件 | `packages/platform/src/personal-document-store.ts`；各领域文件端口 | `packages/db/src/sync-blob-repository.ts`、core blob 端口和受限 transport | 首版不可变字节使用账户隔离的 512 KiB SQLite 分块；哈希校验后发布引用；备份与领域源一致，不保存外部绝对路径 |
 | 领域服务 | `packages/core/src/resume/`、`knowledge/`、`interview/`、`personal-agent/`、`profile/`、`copilot/`、`recording/` 内相关服务及 ports | 需要时新增领域专属源命令 / reducer | 业务 CAS、稳定消息/事件 ID、接受 AI 成果的版本检查；远端应用不重播 AI 业务 |
 | API | `apps/api/src/{app,entry.bun}.ts`、`http/{context,openapi,static-frontend}.ts`、`routes/{auth,copilot}.ts` 及源写路由 | `apps/api/src/routes/{sync,sync-devices,sync-blobs,sync-conflicts}.ts`、认证/本地来源校验中间件 | 原生授权、设备接口、Web 管理、分页、推送和事件提示；在静态 SPA 路由前注册 |
 | Electron | `apps/desktop/src/{main,contracts,preload,backend-supervisor}.ts` | `apps/desktop/src/sync/{native-auth,credential-store,transport,sidecar-client,scheduler}.ts` | 配对、OS 凭据保护、固定云端 API、启动能力、调度及状态通知；云端令牌留在主进程 |

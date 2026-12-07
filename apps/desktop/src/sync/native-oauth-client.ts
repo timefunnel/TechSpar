@@ -1,5 +1,5 @@
 import * as oauth from 'oauth4webapi'
-import { NativeAuthorizeParametersSchema, NativeTokenEnvelopeSchema, SyncCapabilitiesSchema, SyncChangesPageSchema, SyncHttpCommandSchema, SyncPushResultSchema, SyncSnapshotPageSchema,
+import { NativeAuthorizeParametersSchema, NativeTokenEnvelopeSchema, SyncCapabilitiesSchema, SyncChangesPageSchema, SyncHttpCommandSchema, SyncPushResultSchema, SyncSnapshotPageSchema, SyncBlobChunkSchema, SyncBlobStatusSchema,
   type SyncHttpCommand } from '@techspar/contracts'
 import type { NativeCredential } from './credential-store.ts'
 
@@ -85,6 +85,9 @@ export class NativeOAuthClient {
     let body: string | undefined
     if (command.kind === 'push') body = JSON.stringify(command.request)
     else if (command.kind === 'ack') body = JSON.stringify({ epoch: command.epoch, cursor: command.cursor })
+    else if (command.kind === 'blob_begin') body = JSON.stringify({ epoch: command.epoch, reference: command.reference })
+    else if (command.kind === 'blob_write') body = JSON.stringify({ epoch: command.epoch, chunk: command.chunk })
+    else if (command.kind === 'blob_finish') body = JSON.stringify({ epoch: command.epoch, handle: command.handle })
     else if (command.kind !== 'capabilities') for (const [key, value] of Object.entries(command)) {
       if (key !== 'kind' && value !== undefined) url.searchParams.set(key, String(value))
     }
@@ -105,7 +108,9 @@ export class NativeOAuthClient {
         typeof error?.detail === 'string' ? error.detail : `Cloud sync failed with HTTP ${response.status}`)
     }
     const responseSchema = command.kind === 'capabilities' ? SyncCapabilitiesSchema : command.kind === 'changes' ? SyncChangesPageSchema
-      : command.kind === 'push' ? SyncPushResultSchema : command.kind === 'snapshot' ? SyncSnapshotPageSchema : undefined
+      : command.kind === 'push' ? SyncPushResultSchema : command.kind === 'snapshot' ? SyncSnapshotPageSchema
+      : command.kind === 'blob_read' ? SyncBlobChunkSchema : command.kind === 'blob_status' ? SyncBlobStatusSchema.nullable()
+      : command.kind.startsWith('blob_') ? SyncBlobStatusSchema : undefined
     if (responseSchema) {
       const parsed = responseSchema.safeParse(result)
       if (!parsed.success) {
