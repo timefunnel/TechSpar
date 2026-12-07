@@ -171,6 +171,11 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
     const source = this.row('profile_artifact', account, id)
     return source ? { id, ...decodeProfileArtifact(source, ref => this.blobs.read(account, ref)) } : undefined
   }
+  event(account: string, id: string): ProfileSourceEvent | undefined {
+    this.requireActive(); ProfileFactIdSchema.parse(id)
+    const source = this.row('profile_event', account, id)
+    return source ? { id, ...decodeProfileEvent(source, ref => this.blobs.read(account, ref)) } : undefined
+  }
   reviewState(account: string, sessionId: string): ProfileReviewState {
     this.initialize(account)
     return this.database.transaction(() => {

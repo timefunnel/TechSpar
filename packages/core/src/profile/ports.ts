@@ -6,7 +6,7 @@ import type { EmbeddingUseCases, TextGenerationUseCases } from '../provider/port
 import type { ResumeUseCases } from '../resume/ports.ts'
 import type { CandidateProfile, ProfileViewMarker, RetrospectiveResult, WeakPoint } from './model.ts'
 import type { SyncContent, SyncProfileArtifactBody, SyncProfileArtifactPayload, SyncProfileBasis, SyncProfileEventBody, SyncProfileHistoryCapsule } from '@techspar/contracts'
-import type { ProfileProjectionConflict, ProfileSourceArtifact } from './source-projection.ts'
+import type { ProfileProjectionConflict, ProfileSourceArtifact, ProfileSourceEvent } from './source-projection.ts'
 import type { SourceWriterFence } from '../kernel/source-unit-of-work.ts'
 
 export interface CandidateProfileRepository {
@@ -38,6 +38,7 @@ export interface ProfileSourceRepository {
   memorySource(userId: string): ProfileMemorySourceSnapshot
   reviewState(userId: string, sessionId: string): ProfileReviewState
   artifact(userId: string, artifactId: string): ProfileSourceArtifact | undefined
+  event(userId: string, eventId: string): ProfileSourceEvent | undefined
   captureFence(userId: string): SourceWriterFence
   allowsFence(userId: string, fence: SourceWriterFence, token: string): boolean
 }
