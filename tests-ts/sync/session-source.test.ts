@@ -364,6 +364,20 @@ test('recovered pending tasks use their durable authorization and source fence, 
   expect(f.database.query('SELECT 1 FROM task_result_candidates').all()).toEqual([])
 })
 
+test('profile input capture is a verified public checkpoint that remains readable after the live review changes', async () => {
+  const f=await fixture();await f.activate(false);const id=crypto.randomUUID()
+  await f.edit(()=>f.sessions.create({sessionId:id,userId:f.accountId,mode:'topic_drill',topic:'java',questions:[{id:1,question:'原问题'}]}))
+  await f.edit(()=>f.sessions.saveReview({sessionId:id,userId:f.accountId,review:'原复盘',scores:[{question_id:1,score:7}]}))
+  await f.edit(()=>f.sessions.updateMeta(id,f.accountId,{profile_extract_failed:true}))
+  const captured=f.repository.captureProfileInput(f.accountId,id)
+  expect(captured.session).toMatchObject({session_id:id,user_id:f.accountId,status:'reviewed',review:'原复盘',questions:[{question:'原问题'}],scores:[{score:7}]})
+  expect(captured.session.meta).not.toHaveProperty('profile_extract_failed')
+  expect(captured.source_hash).toBe(captured.source.blobs[0]!.hash)
+  await f.edit(()=>f.sessions.saveReview({sessionId:id,userId:f.accountId,review:'新复盘',scores:[{question_id:1,score:9}]}))
+  expect(f.repository.captureProfileInput(f.accountId,id).source_hash).not.toBe(captured.source_hash)
+  expect(decodeSessionSource(captured.source,ref=>f.blobs.read(f.accountId,ref)).checkpoint.review).toBe('原复盘')
+})
+
 for (const invalidation of ['source edit', 'source deletion', 'account revoke'] as const) test(`${invalidation} while a provider is pending fences the task and preserves its generated candidate`, async () => {
   const f = await fixture(); await f.activate(false); const id = crypto.randomUUID()
   await f.edit(() => f.sessions.create({ sessionId: id, userId: f.accountId, mode: 'topic_drill', topic: 'java' }))

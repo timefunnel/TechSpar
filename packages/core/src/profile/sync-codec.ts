@@ -3,6 +3,7 @@ import { ProfileFactIdSchema, SyncValueSchema, SyncContentSchema, SyncProfileBas
 import { AppError } from '../kernel/errors.ts'
 import { assertJsonStructure } from '../kernel/json-structure.ts'
 import { canonicalSyncJson } from '../sync/model.ts'
+import { decodeSessionSource } from '../interview/sync-codec.ts'
 const MAX_CAPSULE_BYTES = 50 * 1024 * 1024
 function fail(message: string): never { throw new AppError(message, 422, 'invalid_profile_source') }
 function validateStructure(value:unknown):void {
@@ -56,16 +57,35 @@ export function decodeProfileEvent(content: SyncContent, read: (ref: SyncBlobRef
   if (meta.event_type !== body.kind || ('artifact_id' in body ? body.artifact_id !== meta.artifact_id : meta.artifact_id !== undefined)) fail('画像事件类型与材料不一致')
   return { meta, body }
 }
-export function encodeProfileArtifact(meta: Omit<SyncProfileArtifactPayload, 'kind' | 'body'>, body: SyncProfileArtifactBody, put: Put): SyncContent {
+function validateReviewInput(meta: SyncProfileArtifactPayload['review_input'], body: SyncProfileArtifactBody, read: (ref: SyncBlobReference) => Uint8Array): void {
+  if (!meta) return
+  if (body.kind !== 'review' || meta.session_id !== body.session.session_id || meta.source.blobs[0]?.hash !== body.session.source_hash) fail('画像成果与保留的原会话输入不一致')
+  const { payload } = decodeSessionSource(meta.source, read)
+  if (payload.mode !== body.session.mode || payload.topic !== body.session.topic) fail('画像成果与原会话输入的模式或领域不一致')
+}
+export function profileArtifactReferences(content: SyncContent): { meta: SyncProfileArtifactPayload; bodyReference: SyncBlobReference } {
+  const source = SyncContentSchema.parse(content), meta = SyncProfileArtifactPayloadSchema.parse(source.payload), ref = source.blobs.find(ref => ref.handle === meta.body.$blob)
+  if (source.deleted || !ref || ref.media_type !== 'application/json' || ref.size > MAX_CAPSULE_BYTES) fail('画像成果正文附件无效')
+  const inputs = meta.review_input?.source.blobs ?? [], expected = new Map([[ref.handle, ref], ...inputs.map(input => [input.handle, input] as const)])
+  if (expected.size !== inputs.length + 1 || source.blobs.length !== expected.size || source.blobs.some(value => canonicalSyncJson(value) !== canonicalSyncJson(expected.get(value.handle) ?? null))) fail('画像成果原输入的附件引用无效')
+  return { meta, bodyReference: ref }
+}
+export function encodeProfileArtifact(meta: Omit<SyncProfileArtifactPayload, 'kind' | 'body'>, body: SyncProfileArtifactBody, put: Put, readInput?: (ref: SyncBlobReference) => Uint8Array): SyncContent {
   validateStructure(body)
   const data = SyncProfileArtifactBodySchema.parse(body)
   if (meta.artifact_type !== data.kind) fail('画像成果类型与材料不一致')
+  if (meta.review_input) {
+    if (!readInput) fail('画像原会话输入缺少真实附件读取端口')
+    validateReviewInput(meta.review_input, data, readInput)
+  }
   const ref = encode(data, put), payload = SyncProfileArtifactPayloadSchema.parse({ ...meta, kind: 'artifact', body: { $blob: ref.handle } })
-  return { schema_version: 1, deleted: false, payload, blobs: [ref] }
+  const content: SyncContent = { schema_version: 1, deleted: false, payload, blobs: [ref, ...(meta.review_input?.source.blobs ?? [])] }
+  profileArtifactReferences(content); return content
 }
 export function decodeProfileArtifact(content: SyncContent, read: (ref: SyncBlobReference) => Uint8Array): { meta: SyncProfileArtifactPayload; body: SyncProfileArtifactBody } {
-  const meta = SyncProfileArtifactPayloadSchema.parse(content.payload), body = SyncProfileArtifactBodySchema.parse(decode(reference(content, meta.body.$blob), read))
+  const { meta, bodyReference } = profileArtifactReferences(content), body = SyncProfileArtifactBodySchema.parse(decode(bodyReference, read))
   if (meta.artifact_type !== body.kind) fail('画像成果类型与材料不一致')
+  validateReviewInput(meta.review_input, body, read)
   return { meta, body }
 }
 /** Causality precedes actor/identity tie-breaking. Wall-clock timestamps never settle concurrent writes. */

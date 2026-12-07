@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { DrillAttemptSchema, DrillQuestionSchema } from './drill-learning.ts'
 import { BehaviorSignalSchema, ProfileHistoryEventSchema, ProfileScoreHistoryEntrySchema, ProfileStatsSchema, ProfileStrongPointSchema, ProfileWeakPointSchema, SpacedRepetitionSchema, TopicMasterySchema } from './profile-responses.ts'
-import { SyncCounterSchema, SyncEntityKeySchema } from './sync.ts'
+import { SyncContentSchema, SyncCounterSchema, SyncEntityKeySchema } from './sync.ts'
 
 export const ProfileFactIdSchema = z.string().uuid()
 export const ProfileBaselineIdSchema = z.string().regex(/^[0-9a-f]{64}$/)
@@ -64,7 +64,8 @@ export const SyncProfileArtifactBodySchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('predicted'), prep_id: id, source_hash: digest, topic: z.string(), points: z.array(text) }),
 ])
 export const SyncProfileBasisSchema=z.strictObject({baseline_id:ProfileBaselineIdSchema,heads:z.array(z.string().uuid()).max(100).refine(value => new Set(value).size === value.length, 'Duplicate profile head'),profile_digest:digest,identity:z.strictObject({name:z.string().max(200),target_role:z.string().max(200)})})
-export const SyncProfileArtifactPayloadSchema = z.strictObject({ kind: z.literal('artifact'), baseline_id: ProfileBaselineIdSchema, artifact_type: z.enum(['review', 'consolidation', 'retrospective', 'predicted']), input_manifest_hash: digest, profile_basis:SyncProfileBasisSchema, accepted_at: z.iso.datetime({offset:true}), model_identity: z.strictObject({ configured_model: z.string().max(200), configuration_hash: digest }).optional(), body: blob }).refine(value=>value.baseline_id===value.profile_basis.baseline_id,'Artifact baseline differs from captured input basis')
+export const SyncProfileReviewInputSchema = z.strictObject({ session_id: id, revision: SyncCounterSchema, source: SyncContentSchema })
+export const SyncProfileArtifactPayloadSchema = z.strictObject({ kind: z.literal('artifact'), baseline_id: ProfileBaselineIdSchema, artifact_type: z.enum(['review', 'consolidation', 'retrospective', 'predicted']), input_manifest_hash: digest, profile_basis:SyncProfileBasisSchema, accepted_at: z.iso.datetime({offset:true}), model_identity: z.strictObject({ configured_model: z.string().max(200), configuration_hash: digest }).optional(), review_input: SyncProfileReviewInputSchema.optional(), body: blob }).refine(value=>value.baseline_id===value.profile_basis.baseline_id,'Artifact baseline differs from captured input basis').refine(value=>value.review_input===undefined||value.artifact_type==='review','Review input can only belong to a review artifact')
 export type SyncProfileHistoryCapsule = z.infer<typeof SyncProfileHistoryCapsuleSchema>
 export type SyncProfileBaselinePayload = z.infer<typeof SyncProfileBaselinePayloadSchema>
 export type SyncProfileEventPayload = z.infer<typeof SyncProfileEventPayloadSchema>

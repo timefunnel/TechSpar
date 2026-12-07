@@ -9,10 +9,10 @@ import {
 } from '@techspar/contracts'
 import {
   AppError, canonicalSyncJson, decodeProfileArtifact, decodeProfileEvent, decodeProfileHistory,
-  defaultProfile, encodeProfileArtifact, encodeProfileEvent, encodeProfileHistory, orderProfileEvents, profileMemorySourceEntries, projectProfileSources,
+  defaultProfile, encodeProfileArtifact, encodeProfileEvent, encodeProfileHistory, orderProfileEvents, profileArtifactReferences, profileMemorySourceEntries, projectProfileSources,
   sameSyncEntityContent, type CandidateProfile, type ProfileSourceArtifact, type ProfileSourceEvent,
   type ProfileSourceRepository, type ProfileSourceSnapshot, type ProfileViewMarker,
-  type SourceUnitOfWork, type SourceWriterFence, type ProfileMemorySourceSnapshot,
+  type SourceUnitOfWork, type SourceWriterFence, type ProfileMemorySourceSnapshot, type ProfileReviewState,
 } from '@techspar/core'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
@@ -59,8 +59,8 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
       else if (id !== body.kind || content.blobs.length) fail('画像身份或基线选择键无效', 'invalid_profile_source', 422)
     } else {
       ProfileFactIdSchema.parse(id)
-      const body = type === 'profile_event' ? SyncProfileEventPayloadSchema.parse(content.payload) : SyncProfileArtifactPayloadSchema.parse(content.payload)
-      this.blob(content, body.body.$blob)
+      if (type === 'profile_artifact') profileArtifactReferences(content)
+      else this.blob(content, SyncProfileEventPayloadSchema.parse(content.payload).body.$blob)
     }
   }
   private blob(content: SyncContent, handle: string): void {
@@ -166,6 +166,31 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
     return { profile: projection.profile, basis, baselines: histories, unacknowledged_baselines: histories.map(value => value.baseline_id).filter(id => !selection.acknowledged_baselines.includes(id)), conflicts: projection.conflicts, pending_artifacts: artifacts.filter(value => !used.has(value.id)) }
   }
   async load(account: string): Promise<CandidateProfile> { return this.snapshot(account).profile }
+  artifact(account: string, id: string): ProfileSourceArtifact | undefined {
+    this.requireActive(); ProfileFactIdSchema.parse(id)
+    const source = this.row('profile_artifact', account, id)
+    return source ? { id, ...decodeProfileArtifact(source, ref => this.blobs.read(account, ref)) } : undefined
+  }
+  reviewState(account: string, sessionId: string): ProfileReviewState {
+    this.initialize(account)
+    return this.database.transaction(() => {
+      const snapshot = this.project(account), baseline = decodeProfileHistory(this.row('profile_baseline', account, snapshot.basis.baseline_id)!, ref => this.blobs.read(account, ref))
+      if (baseline.unproven_sessions.includes(sessionId)) return { kind: 'unproven' as const }
+      if (baseline.covered_sessions.includes(sessionId)) return { kind: 'historical' as const, ...(baseline.accepted_extractions[sessionId] ? { extraction: structuredClone(baseline.accepted_extractions[sessionId]) } : {}) }
+      const applied = new Set(this.rows('profile_event', account).flatMap(row => {
+        const value = decodeProfileEvent(contentOf(row), ref => this.blobs.read(account, ref))
+        return value.meta.baseline_id === snapshot.basis.baseline_id && value.body.kind === 'review' && value.body.session_id === sessionId ? [value.body.artifact_id] : []
+      }))
+      const matches = this.rows('profile_artifact', account).flatMap(row => {
+        const value = decodeProfileArtifact(contentOf(row), ref => this.blobs.read(account, ref))
+        return value.meta.baseline_id === snapshot.basis.baseline_id && value.body.kind === 'review' && value.body.session.session_id === sessionId ? [{ id: row.entity_id, ...value }] : []
+      })
+      const bound = matches.filter(value => applied.has(value.id)), candidates = bound.length ? bound : matches
+      if (candidates.length > 1) fail('该会话有多份已接受画像成果，请先明确选择，原材料均保留', 'profile_material_choice_required')
+      const artifact = candidates[0]
+      return artifact ? { kind: 'artifact' as const, artifact, applied: applied.has(artifact.id) } : { kind: 'new' as const }
+    }).deferred()
+  }
   memorySource(account: string): ProfileMemorySourceSnapshot {
     this.initialize(account)
     return this.database.transaction(() => {
@@ -205,11 +230,11 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
     this.unitOfWork.run(account, [{ type: 'profile_baseline', id }], () => this.write('profile_baseline', account, id, encodeProfileHistory(parsed, this.put(account)), this.taskToken()))
     return id
   }
-  preserveArtifact(account: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity'>): ProfileSourceArtifact {
+  preserveArtifact(account: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input'>): ProfileSourceArtifact {
     ProfileFactIdSchema.parse(artifactId)
     return this.unitOfWork.run(account, [{ type: 'profile_artifact', id: artifactId }], () => {
       this.assertBasis(account, expected)
-      const content = encodeProfileArtifact({ ...meta, baseline_id: expected.baseline_id, profile_basis: expected, artifact_type: body.kind }, body, this.put(account))
+      const content = encodeProfileArtifact({ ...meta, baseline_id: expected.baseline_id, profile_basis: expected, artifact_type: body.kind }, body, this.put(account), ref => this.blobs.read(account, ref))
       this.write('profile_artifact', account, artifactId, content, this.taskToken())
       return { id: artifactId, ...decodeProfileArtifact(content, ref => this.blobs.read(account, ref)) }
     })

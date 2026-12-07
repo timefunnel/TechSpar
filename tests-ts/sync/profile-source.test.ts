@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { BunProfileSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunUserRepository } from '@techspar/db'
 import { AsyncSourceMutationScope, decodeLegacyProfile } from '@techspar/platform'
-import { defaultProfile, decodeProfileHistory, encodeProfileEvent, SyncWorkspaceService } from '@techspar/core'
+import { defaultProfile, decodeProfileHistory, decodeSessionSource, encodeProfileEvent, encodeSessionSource, SyncWorkspaceService } from '@techspar/core'
 import { activateProfileSource } from '../../apps/api/src/boot/profile-source.ts'
 import { blobTransport } from './helpers/blob-transport.ts'
 
@@ -302,4 +302,57 @@ test('accepted review memory is not indexed before its fact event; reading memor
   expect(f.profile.memorySource(f.accountId).entries[0]!.content).toBe('已经接受的摘要')
   expect(f.profile.snapshot(f.accountId).profile.stats.total_sessions).toBe(1)
   expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+})
+
+function reviewArtifact(sessionId: string, sourceHash = 'b'.repeat(64)) {
+  return { kind: 'review' as const, session: { session_id: sessionId, source_hash: sourceHash, mode: 'topic_drill' as const, topic: 'python', answer_count: 1, average: 7, dimensions: {}, mastery: { score: 70, coverage: 1, notes: '' } }, extraction: { session_summary: '已接受的原成果', weak_points: [], strong_points: [], behavior_signals: [] }, memory: [] }
+}
+
+test('review lookup distinguishes historical evidence, unproven history, unapplied material and applied facts without mutating sources', async () => {
+  const f = await fixture('server', 'owner'), profile = legacy()
+  const historicalExtraction = { session_summary: '旧提取', weak_points: [], strong_points: [], behavior_signals: [] }
+  Object.assign(profile, { session_extractions: { old: historicalExtraction } })
+  f.database.exec("CREATE TABLE sessions(user_id TEXT,session_id TEXT,review TEXT,status TEXT);INSERT INTO sessions VALUES ('owner','old','review','done'),('owner','uncertain','review','done');")
+  await f.write('profile.json', JSON.stringify(profile)); await f.activate()
+  const before = f.sync.highWater(f.accountId)
+  expect(f.profile.reviewState(f.accountId, 'old')).toEqual({ kind: 'historical', extraction: historicalExtraction })
+  expect(f.profile.reviewState(f.accountId, 'uncertain')).toEqual({ kind: 'unproven' })
+  expect(f.profile.reviewState(f.accountId, 'new')).toEqual({ kind: 'new' })
+  expect(f.sync.highWater(f.accountId)).toBe(before)
+  const expected = f.profile.snapshot(f.accountId).basis, id = crypto.randomUUID(), artifact = reviewArtifact('new')
+  f.edit(() => f.profile.preserveArtifact(f.accountId, id, expected, artifact, { input_manifest_hash: 'b'.repeat(64), accepted_at: at }))
+  expect(f.profile.reviewState(f.accountId, 'new')).toMatchObject({ kind: 'artifact', applied: false, artifact: { id, body: artifact } })
+  expect(f.profile.artifact(f.accountId, id)!.body).toEqual(artifact)
+  expect(f.profile.artifact(f.accountId, crypto.randomUUID())).toBeUndefined()
+  f.edit(() => f.profile.appendEvent(f.accountId, crypto.randomUUID(), expected, { kind: 'review', artifact_id: id, session_id: 'new', source_hash: artifact.session.source_hash, weak_actions: [], strong_actions: [], reviewed_actions: [] }, at))
+  expect(f.profile.reviewState(f.accountId, 'new')).toMatchObject({ kind: 'artifact', applied: true, artifact: { id } })
+  expect(f.profile.snapshot(f.accountId).profile.stats.total_sessions).toBe(1)
+})
+
+test('multiple pending review materials require an explicit choice and never choose by acceptance time', async () => {
+  const f = await fixture('replica', 'owner'); await f.activate(false)
+  const expected = f.profile.snapshot(f.accountId).basis
+  for (const acceptedAt of [at, '2026-12-08T00:00:00.000Z']) f.edit(() => f.profile.preserveArtifact(f.accountId, crypto.randomUUID(), expected, reviewArtifact('same-session'), { input_manifest_hash: 'b'.repeat(64), accepted_at: acceptedAt }))
+  const before = f.sync.workspaceStatus(f.accountId).localSequence
+  expect(() => f.profile.reviewState(f.accountId, 'same-session')).toThrow('先明确选择')
+  expect(f.profile.snapshot(f.accountId).pending_artifacts).toHaveLength(2)
+  expect(f.profile.snapshot(f.accountId).profile.stats.total_sessions).toBe(0)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+})
+
+test('review artifacts transfer their original checkpoint to another account without depending on a live session or source files', async () => {
+  const server = await fixture('server', 'cloud'), desktop = await fixture('replica', 'desktop')
+  await server.activate(false); await desktop.activate(false)
+  const synchronize = connection(server, desktop); await synchronize()
+  const expected = desktop.profile.snapshot(desktop.accountId).basis
+  const checkpoint = { meta: {}, questions: [{ id: 1, question: '原会话问题' }], transcript: [{ message_id: crypto.randomUUID(), parent_message_id: null, role: 'user' as const, content: '原回答' }], scores: [], weak_points: [], overall: {}, reference_answers: {}, review: '原复盘', resume_state: null }
+  const source = desktop.edit(() => encodeSessionSource({ mode: 'topic_drill', topic: 'python', status: 'reviewed', created_at: at, updated_at: at, writer: { instance_id: desktop.sync.info().instanceId, generation: '1' } }, checkpoint, (bytes, media) => desktop.blobs.put(desktop.accountId, bytes, media)))
+  const id = crypto.randomUUID(), artifact = reviewArtifact('original-session', source.blobs[0]!.hash)
+  desktop.edit(() => desktop.profile.preserveArtifact(desktop.accountId, id, expected, artifact, { input_manifest_hash: source.blobs[0]!.hash, accepted_at: at, review_input: { session_id: 'original-session', revision: '3', source } }))
+  await synchronize()
+  const restored = server.profile.artifact(server.accountId, id)!
+  expect(restored.body).toEqual(artifact)
+  expect(decodeSessionSource(restored.meta.review_input!.source, ref => server.blobs.read(server.accountId, ref)).checkpoint).toEqual(checkpoint)
+  expect(() => server.blobs.read('other-account', source.blobs[0]!)).toThrow('当前账户的附件不存在')
+  const before = server.sync.highWater(server.accountId); await synchronize(); expect(server.sync.highWater(server.accountId)).toBe(before)
 })

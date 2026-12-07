@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { SYNC_MAX_OPERATIONS, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncSessionMessageSchema, SyncSessionPayloadSchema, SyncSessionStatusSchema, SyncSessionWriterSchema,
   type SyncContent, type SyncSessionCheckpoint, type SyncSessionPayload } from '@techspar/contracts'
-import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, decodeSessionSource, encodeSessionSource, sameSyncContent, type InterviewSession, type SessionSummary, type SourceUnitOfWork, type SourceWriterFence, type SessionArchiveSnapshot } from '@techspar/core'
+import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, decodeSessionSource, encodeSessionSource, sameSyncContent, type InterviewSession, type SessionSummary, type SourceUnitOfWork, type SourceWriterFence, type SessionArchiveSnapshot, type ProfileReviewInputSnapshot } from '@techspar/core'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
 import { initializeInterviewSchema } from './interview-repositories.ts'
@@ -255,6 +255,19 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     return readCommittedSessionSource(this.database, account, id, reference => this.blobs.requireReference(account, reference))
   }
   verify(account: string, id: string): void { this.requireActive(); this.read(account, id) }
+  captureProfileInput(account: string, id: string): ProfileReviewInputSnapshot {
+    this.requireActive()
+    return this.database.transaction(() => {
+      const source = this.read(account, id), state = this.meta(account, id)
+      if (!source || !state) return fail('画像输入会话已删除，不能再生成成果', 'session_source_deleted', 404)
+      const { payload, checkpoint } = decodeSessionSource(source, ref => this.blobs.read(account, ref))
+      const session: InterviewSession = { session_id: id, user_id: account, mode: payload.mode, topic: payload.topic, status: payload.status,
+        created_at: payload.created_at, updated_at: payload.updated_at, meta: checkpoint.meta, questions: checkpoint.questions as InterviewSession['questions'],
+        transcript: checkpoint.transcript, scores: checkpoint.scores, weak_points: checkpoint.weak_points, overall: checkpoint.overall,
+        reference_answers: checkpoint.reference_answers, review: checkpoint.review, review_error: null, read_only: payload.writer.instance_id !== this.localInstance() }
+      return { session, source, source_hash: source.blobs[0]!.hash, revision: String(state.revision) }
+    }).deferred()
+  }
   present(session: InterviewSession): InterviewSession {
     this.verify(session.user_id, session.session_id)
     const meta = this.meta(session.user_id, session.session_id)!, writer = SyncSessionWriterSchema.parse(JSON.parse(meta.writer)), own = writer.instance_id === this.localInstance()

@@ -67,7 +67,17 @@ function normalizedResumeContent(content: SyncContent, ignoreTimestamp = false):
   }
   return { ...content, payload, blobs: [] }
 }
+function normalizedProfileArtifact(content: SyncContent): SyncContent {
+  if (content.deleted || !object(content.payload)) return content
+  const body = syncFieldBlobHandle(content.payload.body), reference = content.blobs.find(ref => ref.handle === body)
+  if (!reference) throw new AppError('画像成果正文缺少附件引用', 422, 'invalid_sync_content')
+  const payload: Record<string, SyncValue> = { ...content.payload, body: { $blob: { hash: reference.hash, size: reference.size, media_type: reference.media_type } } }
+  const input = payload.review_input
+  if (input !== undefined && object(input) && input.source !== undefined && object(input.source)) payload.review_input = { ...input, source: normalizedResumeContent(input.source as SyncContent) as unknown as SyncValue }
+  return { ...content, payload, blobs: [] }
+}
 export function sameSyncEntityContent(key: SyncEntityKey, left: SyncContent | null, right: SyncContent | null): boolean {
+  if (key.type === 'profile_artifact') return sameSyncContent(left ? normalizedProfileArtifact(left) : null, right ? normalizedProfileArtifact(right) : null)
   const hasFieldBlobs = ['resume_document', 'resume_pdf', 'knowledge_document', 'high_frequency', 'profile_baseline', 'profile_event', 'profile_artifact'].includes(key.type)
   return sameSyncContent(hasFieldBlobs && left ? normalizedResumeContent(left, key.type === 'resume_document') : left,
     hasFieldBlobs && right ? normalizedResumeContent(right, key.type === 'resume_document') : right)

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { AppError, decodeProfileArtifact, decodeProfileEvent, decodeProfileHistory, encodeProfileArtifact, encodeProfileEvent, encodeProfileHistory, orderProfileEvents } from '@techspar/core'
+import { AppError, canonicalSyncJson, decodeProfileArtifact, decodeProfileEvent, decodeProfileHistory, decodeSessionSource, encodeProfileArtifact, encodeProfileEvent, encodeProfileHistory, encodeSessionSource, orderProfileEvents } from '@techspar/core'
 import { BunSyncBlobRepository } from '@techspar/db'
 import type { SyncProfileHistoryCapsule, SyncProfileEventPayload } from '@techspar/contracts'
 const databases:Database[]=[]
@@ -47,4 +47,27 @@ test('missing blobs keep their storage error and noncanonical transport JSON is 
   const raw=f.put(new TextEncoder().encode(JSON.stringify({kind:'feedback',fact_id:fact,verdict:'accurate'},null,2)),'application/json')
   const changed={...event,payload:{...meta(),kind:'event',body:{$blob:raw.handle}},blobs:[raw]}
   expect(()=>decodeProfileEvent(changed,f.read)).toThrow('规范 JSON 编码')
+})
+
+test('accepted review retains the original verified checkpoint as an owned attachment rather than an unrecoverable hash',()=>{
+  const f=storage(),at='2026-12-07T00:00:00.000Z'
+  const checkpoint={meta:{},questions:[{id:1,question:'原来的输入问题'}],transcript:[],scores:[{question_id:1,score:7}],weak_points:[],overall:{},reference_answers:{},review:'原来的复盘正文',resume_state:null}
+  const source=encodeSessionSource({mode:'topic_drill',topic:'python',status:'reviewed',created_at:'',updated_at:'',writer:{instance_id:actor,generation:'1'}},checkpoint,f.put)
+  const artifact=encodeProfileArtifact({baseline_id:baseline,artifact_type:'review',input_manifest_hash:'b'.repeat(64),profile_basis:{baseline_id:baseline,heads:[],profile_digest:'c'.repeat(64),identity:{name:'',target_role:''}},accepted_at:at,review_input:{session_id:'review-session',revision:'2',source}},
+    {kind:'review',session:{session_id:'review-session',source_hash:source.blobs[0]!.hash,mode:'topic_drill',topic:'python',answer_count:1,average:7,dimensions:{},mastery:{score:70,coverage:1,notes:''}},extraction:{session_summary:'已接受原成果',weak_points:[],strong_points:[],behavior_signals:[]},memory:[]},f.put,f.read)
+  expect(artifact.blobs).toHaveLength(2)
+  const restored=decodeProfileArtifact(artifact,f.read)
+  expect(restored.meta.review_input).toEqual({session_id:'review-session',revision:'2',source})
+  expect(decodeSessionSource(restored.meta.review_input!.source,f.read).checkpoint).toEqual(checkpoint)
+  expect(()=>decodeProfileArtifact({...artifact,blobs:[artifact.blobs[0]!] },f.read)).toThrow('原输入的附件引用无效')
+  expect(()=>decodeProfileArtifact(artifact,ref=>{if(ref.handle===source.blobs[0]!.handle)throw new AppError('原输入 checkpoint 损坏',409,'input_blob_missing');return f.read(ref)})).toThrow('原输入 checkpoint 损坏')
+})
+
+test('an input checkpoint containing private fields is rejected before publishing the artifact body',()=>{
+  const f=storage(),at='2026-12-07T00:00:00.000Z',checkpoint={meta:{},questions:[{id:1,question:'输入问题',api_key:'synthetic-must-not-copy'}],transcript:[],scores:[],weak_points:[],overall:{},reference_answers:{},review:'原复盘',resume_state:null}
+  const ref=f.put(new TextEncoder().encode(canonicalSyncJson(checkpoint)),'application/json'),source={schema_version:1 as const,deleted:false,payload:{mode:'topic_drill',topic:'python',status:'reviewed',created_at:'',updated_at:'',writer:{instance_id:actor,generation:'1'},checkpoint:{$blob:ref.handle}},blobs:[ref]}
+  let writes=0
+  expect(()=>encodeProfileArtifact({baseline_id:baseline,artifact_type:'review',input_manifest_hash:'b'.repeat(64),profile_basis:{baseline_id:baseline,heads:[],profile_digest:'c'.repeat(64),identity:{name:'',target_role:''}},accepted_at:at,review_input:{session_id:'review-session',revision:'2',source}},
+    {kind:'review',session:{session_id:'review-session',source_hash:ref.hash,mode:'topic_drill',topic:'python',answer_count:0,average:null,dimensions:{},mastery:{score:null,coverage:0,notes:''}},extraction:{session_summary:'已接受原成果',weak_points:[],strong_points:[],behavior_signals:[]},memory:[]},(...args)=>{writes++;return f.put(...args)},f.read)).toThrow('禁止同步的凭据')
+  expect(writes).toBe(0)
 })

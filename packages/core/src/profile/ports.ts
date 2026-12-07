@@ -5,8 +5,9 @@ import type { KnowledgeStore } from '../knowledge/ports.ts'
 import type { EmbeddingUseCases, TextGenerationUseCases } from '../provider/ports.ts'
 import type { ResumeUseCases } from '../resume/ports.ts'
 import type { CandidateProfile, ProfileViewMarker, RetrospectiveResult, WeakPoint } from './model.ts'
-import type { SyncProfileArtifactBody, SyncProfileArtifactPayload, SyncProfileBasis, SyncProfileEventBody, SyncProfileHistoryCapsule } from '@techspar/contracts'
+import type { SyncContent, SyncProfileArtifactBody, SyncProfileArtifactPayload, SyncProfileBasis, SyncProfileEventBody, SyncProfileHistoryCapsule } from '@techspar/contracts'
 import type { ProfileProjectionConflict, ProfileSourceArtifact } from './source-projection.ts'
+import type { SourceWriterFence } from '../kernel/source-unit-of-work.ts'
 
 export interface CandidateProfileRepository {
   load(userId: string): Promise<CandidateProfile>
@@ -22,6 +23,7 @@ export type ProfileSourceSnapshot = {
   conflicts: ProfileProjectionConflict[]
   pending_artifacts: ProfileSourceArtifact[]
 }
+export type ProfileReviewState = { kind: 'new' | 'unproven' } | { kind: 'historical'; extraction?: Record<string, unknown> } | { kind: 'artifact'; artifact: ProfileSourceArtifact; applied: boolean }
 /** Explicit fact commands replace arbitrary writes to a derived profile. */
 export interface ProfileSourceRepository {
   load(userId: string): Promise<CandidateProfile>
@@ -30,10 +32,14 @@ export interface ProfileSourceRepository {
   updateIdentity(userId: string, patch: { name?: string; target_role?: string }, expected: SyncProfileBasis): void
   chooseBaseline(userId: string, baselineId: string, expected: SyncProfileBasis): void
   appendHistory(userId: string, capsule: SyncProfileHistoryCapsule): string
-  preserveArtifact(userId: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity'>): ProfileSourceArtifact
+  preserveArtifact(userId: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity' | 'review_input'>): ProfileSourceArtifact
   appendEvent(userId: string, eventId: string, expected: SyncProfileBasis, body: SyncProfileEventBody, occurredAt: string): void
   viewed(userId: string, marker: ProfileViewMarker): void
   memorySource(userId: string): ProfileMemorySourceSnapshot
+  reviewState(userId: string, sessionId: string): ProfileReviewState
+  artifact(userId: string, artifactId: string): ProfileSourceArtifact | undefined
+  captureFence(userId: string): SourceWriterFence
+  allowsFence(userId: string, fence: SourceWriterFence, token: string): boolean
 }
 
 export type ProfileMemoryEntry = {
@@ -49,6 +55,7 @@ export type ProfileMemoryEntry = {
 export type ProfileMemorySearchResult = Omit<ProfileMemoryEntry, 'embedding' | 'metadata'> & { score: number }
 export type ProfileMemorySourceEntry = Omit<ProfileMemoryEntry, 'embedding'> & { source_id: string }
 export type ProfileMemorySourceSnapshot = { source_hash: string; basis: SyncProfileBasis; entries: ProfileMemorySourceEntry[] }
+export type ProfileReviewInputSnapshot = { session: InterviewSession; source_hash: string; source: SyncContent; revision: string }
 export type ProfileIndexFence = { generation: string; operation_id: string; source_hash: string; configuration_hash: string }
 export type ProfileMemoryIndexStatus = { status: 'missing' | 'building' | 'ready' | 'stale' | 'error'; source_hash: string | null; configuration_hash: string | null; index_version: number; dimension: number | null; entry_count: number; error: string | null }
 export interface ProfileMemoryIndexStore {
