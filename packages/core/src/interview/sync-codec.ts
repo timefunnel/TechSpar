@@ -4,7 +4,10 @@ import { assertJsonStructure } from '../kernel/json-structure.ts'
 import { canonicalSyncJson } from '../sync/model.ts'
 
 export const MAX_SESSION_CHECKPOINT_BYTES = 50 * 1024 * 1024
-const forbidden = new Set(['api_key', 'githubKey', 'access_token', 'refresh_token', 'private_key', 'password', 'recording_path', 'audio_path', 'file_path', 'proxy'])
+export function assertSessionCheckpointIdentity(id: string, checkpoint: SyncSessionCheckpoint): void {
+  if (checkpoint.meta.resume_drill_plan && checkpoint.meta.resume_drill_plan.plan_id !== id) throw new AppError('会话与简历训练计划身份不一致', 422, 'invalid_session_source')
+}
+const forbidden = new Set(['apikey', 'githubkey', 'accesstoken', 'refreshtoken', 'privatekey', 'password', 'recordingpath', 'audiopath', 'filepath', 'proxy', 'clientsecret', 'jwtsecret', 'authorization', 'cookie', 'token'])
 function validateCheckpoint(value: unknown): SyncSessionCheckpoint {
   assertJsonStructure(value)
   const json = SyncValueSchema.safeParse(value)
@@ -14,7 +17,7 @@ function validateCheckpoint(value: unknown): SyncSessionCheckpoint {
     const item = pending.pop()
     if (Array.isArray(item)) for (const child of item) pending.push(child)
     else if (item && typeof item === 'object') for (const [key, child] of Object.entries(item)) {
-      if (forbidden.has(key)) throw new AppError('会话 checkpoint 含禁止同步的凭据或设备路径，原材料保留', 422, 'session_source_private_field')
+      if (forbidden.has(key.replace(/[_-]/g, '').toLowerCase())) throw new AppError('会话 checkpoint 含禁止同步的凭据或设备路径，原材料保留', 422, 'session_source_private_field')
       pending.push(child)
     }
   }

@@ -27,6 +27,7 @@ test('worker flags, credentials, unknown metadata and broken message ancestry fa
   expect(() => encodeSessionSource({ ...header('resume'), status: 'reviewing' } as never, value, c.put)).toThrow()
   expect(() => encodeSessionSource(header('resume'), { ...value, meta: { ...value.meta, profile_extract_failed: true } }, c.put)).toThrow('字段')
   expect(() => encodeSessionSource(header('jd_prep'), { ...value, meta: { preview: { githubKey: 'synthetic-canary' } } }, c.put)).toThrow('凭据')
+  expect(() => encodeSessionSource(header('jd_prep'), { ...value, meta: { preview: { AccessToken: 'synthetic-canary' } } }, c.put)).toThrow('凭据')
   expect(() => encodeSessionSource(header('resume'), { ...value, transcript: value.transcript.map(message => ({ ...message, parent_message_id: null })) }, c.put)).toThrow('消息引用')
   expect(c.values.size).toBe(0)
 })

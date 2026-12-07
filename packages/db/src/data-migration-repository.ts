@@ -3,8 +3,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { AppError, MAX_EDITOR_STATE_BYTES, MAX_KNOWLEDGE_UPLOAD_BYTES, MAX_RESUME_BYTES, decodeSyncResume, type KnowledgeArchiveSnapshot, type MigrationDatabase, type ResumeArchiveSnapshot, type TrainingSettings } from '@techspar/core'
-import { ResumeEditorStateSchema, SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncHighFrequencyPayloadSchema, SyncKnowledgeDocumentIdSchema, SyncKnowledgeDocumentPayloadSchema, SyncKnowledgeTopicPayloadSchema, SyncResumePdfPayloadSchema, TrainingSettingsSchema, type SyncBlobReference } from '@techspar/contracts'
+import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, MAX_EDITOR_STATE_BYTES, MAX_KNOWLEDGE_UPLOAD_BYTES, MAX_RESUME_BYTES, decodeSessionSource, encodeSessionSource, decodeSyncResume, type KnowledgeArchiveSnapshot, type MigrationDatabase, type ResumeArchiveSnapshot, type SessionArchiveSnapshot, type TrainingSettings } from '@techspar/core'
+import { ResumeEditorStateSchema, SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncHighFrequencyPayloadSchema, SyncKnowledgeDocumentIdSchema, SyncKnowledgeDocumentPayloadSchema, SyncKnowledgeTopicPayloadSchema, SyncResumePdfPayloadSchema, SyncSessionCheckpointSchema, SyncSessionPayloadSchema, TrainingSettingsSchema, type SyncBlobReference, type SyncContent, type SyncSessionPayload } from '@techspar/contracts'
+import { captureStoredSession, readCommittedSessionSource, type StoredSessionRow } from './session-source-repository.ts'
 
 const TABLES = {
   sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, mode TEXT NOT NULL, topic TEXT, meta TEXT DEFAULT '{}', questions TEXT DEFAULT '[]', transcript TEXT DEFAULT '[]', scores TEXT DEFAULT '[]', weak_points TEXT DEFAULT '[]', overall TEXT DEFAULT '{}', reference_answers TEXT DEFAULT '{}', review TEXT, status TEXT DEFAULT 'ongoing', review_error TEXT, user_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)` },
@@ -28,6 +29,39 @@ const RESUME_COLUMNS: Record<keyof typeof RESUME_TABLES, readonly string[]> = {
   sync_blob_chunks: ['account_id', 'handle', 'offset', 'bytes'],
 }
 const KNOWLEDGE_TABLES = ['knowledge_topics', 'knowledge_documents', 'knowledge_high_frequency'] as const
+const SESSION_FIELDS = ['session_id', 'mode', 'topic', 'meta', 'questions', 'transcript', 'scores', 'weak_points', 'overall', 'reference_answers', 'review', 'status', 'review_error', 'user_id', 'created_at', 'updated_at'] as const
+const RESUME_STATE_FIELDS = ['session_id', 'user_id', 'state', 'updated_at'] as const
+const RESUME_STATE_DDL = 'CREATE TABLE resume_interview_state(session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,state TEXT NOT NULL,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)'
+function *archiveRows<T>(database: Database, sql: string, ...args: string[]): Iterable<T> {
+  const statement = database.prepare<T, string[]>(sql)
+  try { yield* statement.iterate(...args) } finally { statement.finalize() }
+}
+function copySessionSource(source: Database, target: Database, owner: string): void {
+  if (!exists(source, 'session_source_state')) return
+  if (!exists(source, 'source_migrations') || !source.query("SELECT 1 FROM source_migrations WHERE module='interview_sessions' AND schema_version=1").get()) throw new AppError('会话源未激活，不能导出暂存数据', 409, 'source_archive_incomplete')
+  for (const [table, expected] of [['sessions', SESSION_FIELDS], ['resume_interview_state', RESUME_STATE_FIELDS]] as const)
+    if (!exists(source, table) || columns(source, table).length !== expected.length || !expected.every(field => columns(source, table).includes(field))) throw new AppError('会话源结构无法导出，请升级', 409, 'archive_upgrade_required')
+  target.exec(`${TABLES.sessions.ddl}; ${RESUME_STATE_DDL}; CREATE TABLE session_archive_sources(user_id TEXT NOT NULL,session_id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(user_id,session_id)); CREATE TABLE session_archive_state(user_id TEXT PRIMARY KEY,schema_version INTEGER NOT NULL);`)
+  target.query('INSERT INTO session_archive_state VALUES (?,1)').run(owner)
+  for (const table of ['sync_blobs', 'sync_blob_chunks'] as const) if (!exists(target, table)) target.exec(RESUME_TABLES[table])
+  for (const row of archiveRows<StoredSessionRow>(source, 'SELECT * FROM sessions WHERE user_id=? ORDER BY session_id', owner)) {
+    const content = readCommittedSessionSource(source, owner, row.session_id, reference => { snapshotBlob(source, owner, reference, { label: '会话 checkpoint', code: 'invalid_archive_session' }) })!
+    target.query(`INSERT INTO sessions(${SESSION_FIELDS.join(',')}) VALUES (${SESSION_FIELDS.map(() => '?').join(',')})`).run(...SESSION_FIELDS.map(field => row[field]))
+    const state = source.query<Record<string, unknown>, [string, string]>('SELECT * FROM resume_interview_state WHERE user_id=? AND session_id=?').get(owner, row.session_id)
+    if (state) target.query(`INSERT INTO resume_interview_state(${RESUME_STATE_FIELDS.join(',')}) VALUES (?,?,?,?)`).run(...RESUME_STATE_FIELDS.map(field => state[field] as never))
+    target.query('INSERT INTO session_archive_sources VALUES (?,?,?)').run(owner, row.session_id, canonicalSyncJson(content))
+    for (const ref of content.blobs) {
+      if (target.query('SELECT 1 FROM sync_blobs WHERE account_id=? AND handle=?').get(owner, ref.handle)) continue
+      for (const table of ['sync_blobs', 'sync_blob_chunks'] as const) {
+        const fields = RESUME_COLUMNS[table]
+        if (columns(source, table).length !== fields.length || !fields.every(field => columns(source, table).includes(field))) throw new AppError('会话附件结构无法导出，请升级', 409, 'archive_upgrade_required')
+        const insert = target.query(`INSERT INTO ${table}(${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`)
+        for (const blob of archiveRows<Record<string, unknown>>(source, `SELECT ${fields.join(',')} FROM ${table} WHERE account_id=? AND handle=?`, owner, ref.handle)) insert.run(...fields.map(field => blob[field] as never))
+      }
+    }
+  }
+  if (source.query('SELECT 1 FROM resume_interview_state r LEFT JOIN sessions s ON s.session_id=r.session_id AND s.user_id=r.user_id WHERE r.user_id=? AND s.session_id IS NULL LIMIT 1').get(owner)) throw new AppError('会话恢复状态缺少父记录，导出停止', 409, 'source_archive_incomplete')
+}
 function copyPersonalKnowledge(source: Database, target: Database, owner: string): void {
   if (!exists(source, 'knowledge_topics')) return
   if (!exists(source, 'source_migrations') || !source.query("SELECT 1 FROM source_migrations WHERE module='knowledge' AND schema_version=1").get()) throw new AppError('知识库源未激活，导出停止', 409, 'source_archive_incomplete')
@@ -81,19 +115,19 @@ function copyPersonalResumes(source: Database, target: Database, owner: string):
     target.query('INSERT INTO resume_workspace_state VALUES (?,?,?,?,?,?)').run(owner, 0, null, null, 0, '')
   }
 }
-function snapshotBlob(db: Database, owner: string, raw: SyncBlobReference): Uint8Array {
+function snapshotBlob(db: Database, owner: string, raw: SyncBlobReference, kind = { label: '简历', code: 'invalid_archive_resume' }): Uint8Array {
   const ref = SyncBlobReferenceSchema.parse(raw)
   const row = db.query<{ hash: string; size: number; media_type: string; complete: number; received_bytes: number }, [string, string]>('SELECT hash,size,media_type,complete,received_bytes FROM sync_blobs WHERE account_id=? AND handle=?').get(owner, ref.handle)
   if (!row || row.complete !== 1 || row.received_bytes !== ref.size || row.hash !== ref.hash || row.size !== ref.size || row.media_type !== ref.media_type || ref.size > MAX_RESUME_BYTES)
-    throw new AppError('归档简历附件缺失或引用不一致', 400, 'invalid_archive_resume')
+    throw new AppError(`归档${kind.label}附件缺失或引用不一致`, 400, kind.code)
   const output = new Uint8Array(ref.size), chunks = db.query<{ offset: number; bytes: Uint8Array }, [string, string]>('SELECT offset,bytes FROM sync_blob_chunks WHERE account_id=? AND handle=? ORDER BY offset').all(owner, ref.handle)
   let offset = 0
   for (const chunk of chunks) {
     if (chunk.offset !== offset || chunk.bytes.byteLength !== Math.min(SYNC_BLOB_CHUNK_BYTES, ref.size - offset) || !chunk.bytes.byteLength)
-      throw new AppError('归档简历附件分块不连续', 400, 'invalid_archive_resume')
+      throw new AppError(`归档${kind.label}附件分块不连续`, 400, kind.code)
     output.set(chunk.bytes, offset); offset += chunk.bytes.byteLength
   }
-  if (offset !== ref.size || createHash('sha256').update(output).digest('hex') !== ref.hash) throw new AppError('归档简历附件 hash 无效', 400, 'invalid_archive_resume')
+  if (offset !== ref.size || createHash('sha256').update(output).digest('hex') !== ref.hash) throw new AppError(`归档${kind.label}附件 hash 无效`, 400, kind.code)
   return output
 }
 
@@ -121,6 +155,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     try {
       source.transaction(() => {
         for (const [table, spec] of Object.entries(EXPORT_TABLES)) {
+          if (table === 'sessions' && exists(source, 'session_source_state')) continue
           target.exec(spec.ddl)
           if (!exists(source, table)) continue
           const common = columns(source, table).filter((column) => columns(target, table).includes(column))
@@ -131,6 +166,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
         }
         copyPersonalResumes(source, target, userId)
         copyPersonalKnowledge(source, target, userId)
+        copySessionSource(source, target, userId)
       }).deferred()
       target.exec('VACUUM')
       target.close(); source.close()
@@ -258,13 +294,101 @@ export class BunDataMigrationRepository implements MigrationDatabase {
     } finally { db?.close(); await rm(directory, { recursive: true }) }
   }
 
-  async importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite') {
+  async sessionSnapshot(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, SessionArchiveSnapshot>> {
+    const directory = await mkdtemp(join(tmpdir(), 'techspar-session-snapshot-')), path = join(directory, 'snapshot.sqlite')
+    let db: Database | undefined
+    try {
+      await Bun.write(path, bytes); db = new Database(path, { readonly: true })
+      const result = new Map<string, SessionArchiveSnapshot>(), portable = exists(db, 'session_archive_sources'), live = exists(db, 'session_source_state')
+      const invalid = (message: string): never => { throw new AppError(message, 400, 'invalid_archive_session') }
+      if (portable && live) invalid('归档同时包含两种会话源格式，未导入')
+      if (!exists(db, 'sessions')) {
+        if (portable || live || exists(db, 'resume_interview_state')) invalid('归档会话源缺少业务记录表')
+        return result
+      }
+      const sessionFields = columns(db, 'sessions')
+      if (!sessionFields.includes('session_id') || !sessionFields.includes('user_id') || sessionFields.some(field => !(SESSION_FIELDS as readonly string[]).includes(field))) throw new AppError('归档会话字段无法识别，请升级后导入', 400, 'archive_upgrade_required')
+      if ((portable || live) && (sessionFields.length !== SESSION_FIELDS.length || !exists(db, 'resume_interview_state'))) invalid('归档会话源缺少恢复状态或字段')
+      if (exists(db, 'resume_interview_state') && (columns(db, 'resume_interview_state').length !== RESUME_STATE_FIELDS.length || !RESUME_STATE_FIELDS.every(field => columns(db!, 'resume_interview_state').includes(field)))) throw new AppError('归档恢复状态字段无法识别，请升级后导入', 400, 'archive_upgrade_required')
+      const owner = (value: string) => {
+        if (!SyncAccountIdSchema.safeParse(value).success || expectedOwner !== undefined && value !== expectedOwner) throw new AppError('归档会话含其他账户或无归属资料', 400, 'archive_account_mismatch')
+        if (!result.has(value)) result.set(value, { sessions: [] })
+      }
+      for (const row of db.query<{ user_id: string }, []>('SELECT DISTINCT user_id FROM sessions').all()) owner(row.user_id)
+      if (portable) {
+        for (const [table, fields] of [['session_archive_sources', ['user_id', 'session_id', 'content']], ['session_archive_state', ['user_id', 'schema_version']]] as const)
+          if (!exists(db, table) || columns(db, table).length !== fields.length || !fields.every(field => columns(db!, table).includes(field))) invalid('归档会话源清单结构无效')
+        for (const row of db.query<{ user_id: string; schema_version: number }, []>('SELECT * FROM session_archive_state').all()) { owner(row.user_id); if (row.schema_version !== 1) throw new AppError('归档会话源版本无法识别，请升级', 400, 'archive_upgrade_required') }
+        for (const row of db.query<{ user_id: string }, []>('SELECT DISTINCT user_id FROM session_archive_sources').all()) owner(row.user_id)
+      }
+      if (live) {
+        if (!exists(db, 'source_migrations') || !db.query("SELECT 1 FROM source_migrations WHERE module='interview_sessions' AND schema_version=1").get()) invalid('归档会话源未激活，暂存资料不能导入')
+        if (exists(db, 'users')) for (const row of db.query<{ id: string }, []>('SELECT id FROM users').all()) owner(row.id)
+        for (const row of db.query<{ user_id: string }, []>('SELECT DISTINCT user_id FROM session_source_state').all()) owner(row.user_id)
+      }
+      if (exists(db, 'resume_interview_state')) {
+        for (const row of db.query<{ user_id: string }, []>('SELECT DISTINCT user_id FROM resume_interview_state').all()) owner(row.user_id)
+        if (db.query('SELECT 1 FROM resume_interview_state r LEFT JOIN sessions s ON s.session_id=r.session_id AND s.user_id=r.user_id WHERE s.session_id IS NULL LIMIT 1').get()) invalid('归档恢复状态缺少同账户父会话')
+      }
+      const legacyNamespace = 'e3c5e9c4-9a39-4f4a-8a61-98c9fbe060af'
+      for (const [account, snapshot] of result) {
+        if (portable && !db.query('SELECT 1 FROM session_archive_state WHERE user_id=? AND schema_version=1').get(account)) invalid('归档会话缺少账户源清单')
+        for (const raw of archiveRows<StoredSessionRow>(db, 'SELECT * FROM sessions WHERE user_id=? ORDER BY session_id', account)) {
+          SyncEntityKeySchema.parse({ type: 'interview_session', id: raw.session_id })
+          let content: SyncContent | undefined
+          if (live) content = readCommittedSessionSource(db, account, raw.session_id, ref => { snapshotBlob(db!, account, ref, { label: '会话 checkpoint', code: 'invalid_archive_session' }) })!
+          else if (portable) {
+            const row = db.query<{ content: string }, [string, string]>('SELECT content FROM session_archive_sources WHERE user_id=? AND session_id=?').get(account, raw.session_id)
+            if (!row) invalid('归档会话缺少对应 checkpoint 源')
+            let parsed: unknown
+            try { parsed = JSON.parse(row!.content) } catch { invalid('归档会话源 JSON 无效') }
+            const checked = SyncContentSchema.safeParse(parsed)
+            if (!checked.success) invalid('归档会话源结构无效')
+            content = checked.data!
+            const payload = SyncSessionPayloadSchema.parse(content.payload), c = captureStoredSession(db, raw, undefined, () => invalid('归档已激活消息缺少稳定身份'))
+            if (Object.keys(c.runtime).length || content.deleted || content.blobs.length !== 1) invalid('归档会话源含私有执行状态或无效附件')
+            const rebuilt = encodeSessionSource({ mode: raw.mode as SyncSessionPayload['mode'], topic: raw.topic, status: c.status, created_at: raw.created_at ?? '', updated_at: raw.updated_at ?? '', writer: payload.writer }, c.checkpoint, (data, media) => {
+              const ref = content!.blobs[0]!
+              if (ref.hash !== createHash('sha256').update(data).digest('hex') || ref.size !== data.byteLength || ref.media_type !== media) invalid('归档会话记录与 checkpoint 不一致')
+              return ref
+            })
+            if (canonicalSyncJson(rebuilt) !== canonicalSyncJson(content)) invalid('归档会话源与业务字段不一致')
+          }
+          if (content) {
+            const decoded = decodeSessionSource(content, ref => snapshotBlob(db!, account, ref, { label: '会话 checkpoint', code: 'invalid_archive_session' })), { checkpoint: _pointer, ...header } = decoded.payload
+            snapshot.sessions.push({ id: raw.session_id, header, checkpoint: decoded.checkpoint })
+          } else {
+            // Explicit compatibility with fields absent before their historical SQLite schema migration.
+            const row = Object.assign({ topic: null, meta: '{}', questions: '[]', transcript: '[]', scores: '[]', weak_points: '[]', overall: '{}', reference_answers: '{}', review: null, review_error: null, created_at: '', updated_at: '' },
+              raw, { status: sessionFields.includes('status') ? raw.status : raw.review ? 'reviewed' : 'ended' }) as StoredSessionRow
+            let messageIndex = 0
+            const c = captureStoredSession(db, row, undefined, () => {
+              const hex = createHash('sha256').update(JSON.stringify(['archive-message-v1', account, row.session_id, messageIndex++])).digest('hex')
+              return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+            }, exists(db, 'resume_interview_state') ? undefined : null)
+            const header = { mode: row.mode as SyncSessionPayload['mode'], topic: row.topic, status: c.status, created_at: row.created_at, updated_at: row.updated_at }
+            encodeSessionSource({ ...header, writer: { instance_id: legacyNamespace, generation: '1' } }, c.checkpoint, (data, media) => ({ handle: legacyNamespace, hash: createHash('sha256').update(data).digest('hex'), size: data.byteLength, media_type: media }))
+            snapshot.sessions.push({ id: raw.session_id, header, checkpoint: SyncSessionCheckpointSchema.parse(c.checkpoint) })
+          }
+          const record = snapshot.sessions.at(-1)!
+          assertSessionCheckpointIdentity(record.id, record.checkpoint)
+        }
+        if (portable && db.query<{ count: number }, [string]>('SELECT count(*) AS count FROM session_archive_sources WHERE user_id=?').get(account)!.count !== snapshot.sessions.length) invalid('归档 checkpoint 存在缺少业务记录的源')
+        if (live && db.query<{ count: number }, [string]>('SELECT count(*) AS count FROM session_source_state WHERE user_id=?').get(account)!.count !== snapshot.sessions.length) invalid('归档 checkpoint 版本缺少对应业务记录')
+      }
+      return result
+    } finally { db?.close(); await rm(directory, { recursive: true }) }
+  }
+
+  async importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite', sourceModules: readonly string[] = []) {
     const directory = await mkdtemp(join(tmpdir(), 'techspar-import-db-')); const sourcePath = join(directory, 'interviews.db'); await Bun.write(sourcePath, bytes)
     const source = new Database(sourcePath, { readonly: true }); const target = new Database(this.path, { create: true }); target.exec('PRAGMA journal_mode = WAL'); target.exec('PRAGMA busy_timeout = 5000')
     let inserted = 0; let skipped = 0
     try {
       target.transaction(() => {
         for (const [table, spec] of Object.entries(TABLES)) {
+          if (table === 'sessions' && sourceModules.includes('interview_sessions')) continue
+          if (table === 'sessions' && exists(target, 'source_migrations') && target.query("SELECT 1 FROM source_migrations WHERE module='interview_sessions'").get()) throw new AppError('会话源已激活，归档必须通过源事务导入', 409, 'source_archive_unavailable')
           target.exec(spec.ddl)
           if (!exists(source, table)) continue
           const targetColumns = columns(target, table)

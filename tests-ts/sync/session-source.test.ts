@@ -4,9 +4,9 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SyncSessionPayloadSchema } from '@techspar/contracts'
-import { commitTaskResult, decodeSessionSource, PersistentTaskQueue, SyncWorkspaceService } from '@techspar/core'
-import { BunInterviewSessionRepository, BunResumeInterviewStateRepository, BunSessionSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunTaskRepository, BunTaskSourceAuthority, BunUserRepository, BunWebSessionRepository } from '@techspar/db'
-import { AsyncSourceMutationScope } from '@techspar/platform'
+import { commitTaskResult, DataMigrationService, decodeSessionSource, PersistentTaskQueue, SyncWorkspaceService, type SessionArchiveRecord } from '@techspar/core'
+import { BunDataMigrationRepository, BunInterviewSessionRepository, BunResumeInterviewStateRepository, BunSessionSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunTaskRepository, BunTaskSourceAuthority, BunUserRepository, BunWebSessionRepository } from '@techspar/db'
+import { AsyncSourceMutationScope, FileCandidateProfileRepository, FileMigrationStore, TarGzipArchiveCodec } from '@techspar/platform'
 import { activateSessionSource } from '../../apps/api/src/boot/session-source.ts'
 import { blobTransport } from './helpers/blob-transport.ts'
 
@@ -32,7 +32,7 @@ async function fixture(mode: 'server' | 'replica' = 'replica', accountId = 'loca
   const tasks = new BunTaskRepository(path); tasks.initialize(); cleanup.push(async () => tasks.close())
   const taskAuthority = new BunTaskSourceAuthority(database, scope, repository), scopedTasks = new BunTaskRepository(database, () => new Date(), taskAuthority); scopedTasks.initialize()
   const edit = <T>(action: () => T) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600_000, guard: () => true }, action)
-  return { accountId, directory, database, instanceId, repository, sessions, states, legacy, legacyStates, tasks, scopedTasks, taskAuthority, scope, sync, blobs, edit,
+  return { accountId, directory, database, instanceId, users, repository, sessions, states, legacy, legacyStates, tasks, scopedTasks, taskAuthority, scope, sync, blobs, edit,
     activate: (allowLegacyMigration = true) => activateSessionSource({ dataDir: directory, repository, sync, allowLegacyMigration }),
     revokeBeforeCommit: () => { revokeBeforeCommit = true }, token: (value: string | null) => { token = value },
     content: (id: string) => repository.sources[0]!.read(database, accountId, id)!,
@@ -245,4 +245,79 @@ test('history and unchanged source inventory stay bounded to committed headers i
   expect([...f.repository.sources[0]!.list(f.database, f.accountId)]).toHaveLength(32); expect(checkpointReads).toBe(0)
   await f.edit(() => f.sessions.appendMessage(sourceIds[0]!, f.accountId, 'user', '只修改一份源'))
   expect(checkpointReads).toBeLessThanOrEqual(2)
+})
+
+const context = (userId: string) => ({ userId, requestId: 'session-archive', signal: new AbortController().signal })
+function migration(f: Awaited<ReturnType<typeof fixture>>) {
+  const database = new BunDataMigrationRepository(join(f.directory, 'source.sqlite'))
+  return new DataMigrationService({ database, users: f.users, codec: new TarGzipArchiveCodec(), files: new FileMigrationStore(f.directory), profiles: new FileCandidateProfileRepository(f.directory),
+    sessions: { import: (user, value, overwrite) => f.repository.importArchive(user, value, overwrite) } })
+}
+test('personal session export includes the complete resume checkpoint and referenced blob without exporting runtime, leases or authority', async () => {
+  const s = await fixture(), d = await fixture('replica', 'destination-user'); await s.activate(false); await d.activate(false); const id = crypto.randomUUID()
+  await s.edit(() => s.sessions.createResumeCheckpoint({ sessionId: id, userId: s.accountId, meta: { target_role: '合成岗位' }, state: resumeState(), opening: '合成开场' }))
+  await s.edit(() => s.sessions.saveReview({ sessionId: id, userId: s.accountId, review: '合成复盘', scores: [{ score: 8 }], overall: { avg_score: 8 } }))
+  await s.edit(() => s.sessions.saveReferenceAnswer(id, s.accountId, '1', '合成参考'))
+  await s.edit(() => s.sessions.updateMeta(id, s.accountId, { profile_extract_failed: true })); await s.edit(() => s.sessions.updateStatus(id, s.accountId, 'reviewing'))
+  const exported = await migration(s).exportPersonal(context(s.accountId), false), archive = await new TarGzipArchiveCodec().unpack(exported.bytes)
+  expect(archive.manifest!.source_modules).toEqual(['interview_sessions'])
+  const snapshotPath = join(s.directory, 'portable.sqlite'); await Bun.write(snapshotPath, archive.database!)
+  const snapshot = new Database(snapshotPath, { readonly: true })
+  try {
+    expect(snapshot.query('SELECT 1 FROM session_archive_sources').all()).toHaveLength(1)
+    for (const table of ['session_source_state', 'session_local_runtime', 'task_source_authorizations', 'tasks', 'web_auth_sessions']) expect(snapshot.query("SELECT 1 FROM sqlite_master WHERE name=?").get(table)).toBeNull()
+    expect(snapshot.query<{ meta: string; status: string }, []>('SELECT meta,status FROM sessions').get()).toMatchObject({ status: 'reviewed' })
+    expect(snapshot.query<{ state: string }, []>('SELECT state FROM resume_interview_state').get()!.state).toContain('合成简历')
+  } finally { snapshot.close() }
+  expect(await d.edit(() => migration(d).importPersonal(context(d.accountId), exported.filename, exported.bytes, { dbStrategy: 'skip', overwriteFiles: false }))).toMatchObject({ db_inserted: 0, source_imported: 1 })
+  expect(await d.sessions.get(id, d.accountId)).toMatchObject({ read_only: true, status: 'reviewed', review: '合成复盘', reference_answers: { '1': '合成参考' } })
+  expect((await d.sessions.get(id, d.accountId))!.meta).not.toHaveProperty('profile_extract_failed')
+  expect(await d.states.load(id, d.accountId)).toMatchObject({ resume_context: '合成简历' })
+  const sequence = d.sync.workspaceStatus(d.accountId).localSequence
+  expect(await d.edit(() => migration(d).importPersonal(context(d.accountId), exported.filename, exported.bytes, { dbStrategy: 'skip', overwriteFiles: false }))).toMatchObject({ source_imported: 0, source_skipped: 1 })
+  expect(d.sync.workspaceStatus(d.accountId).localSequence).toBe(sequence)
+})
+
+test('legacy v1/v2 session archives get deterministic message identities and source commits without replaying worker state', async () => {
+  for (const version of [1, 2]) {
+    const f = await fixture(); await f.activate(false)
+    const oldPath = join(f.directory, `legacy-${version}.sqlite`), old = new BunInterviewSessionRepository(oldPath)
+    old.initialize(); await old.create({ sessionId: 'legacy-history', userId: 'old-owner', mode: 'recording', meta: { recording_mode: 'solo', profile_extract_failed: true } })
+    await old.appendMessage('legacy-history', 'old-owner', 'user', '合成旧录音文字'); await old.updateStatus('legacy-history', 'old-owner', 'reviewing'); old.close()
+    const codec = new TarGzipArchiveCodec(), bytes = await codec.pack({ manifest: { schema_version: version, exported_at: '', user_id: 'old-owner', backup_kind: 'personal', includes_sensitive_credentials: false }, database: (await new BunDataMigrationRepository(oldPath).exportPersonal('old-owner'))!, files: new Map() })
+    expect(await f.edit(() => migration(f).importPersonal(context(f.accountId), 'legacy.tgz', bytes, { dbStrategy: 'skip', overwriteFiles: false }))).toMatchObject({ source_imported: 1, db_inserted: 0 })
+    const stored = (await f.sessions.get('legacy-history', f.accountId))!
+    expect(stored).toMatchObject({ read_only: false, status: 'ended', transcript: [expect.objectContaining({ content: '合成旧录音文字', message_id: expect.any(String) })] })
+    expect(stored.meta).not.toHaveProperty('profile_extract_failed')
+    const before = f.sync.workspaceStatus(f.accountId).localSequence
+    expect(await f.edit(() => migration(f).importPersonal(context(f.accountId), 'legacy.tgz', bytes, { dbStrategy: 'overwrite', overwriteFiles: false }))).toMatchObject({ source_imported: 0, source_skipped: 1 })
+    expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+  }
+})
+
+test('archive source imports cannot overwrite a remote writer or revive a tombstone, and a late group failure rolls back all earlier sources', async () => {
+  const f = await fixture(); await f.activate(false); const foreignId = crypto.randomUUID()
+  const record = (id: string): SessionArchiveRecord => ({ id, header: { mode: 'topic_drill', topic: 'java', status: 'ended', created_at: '', updated_at: '' }, checkpoint: { meta: {}, questions: [], transcript: [], scores: [], weak_points: [], overall: {}, reference_answers: {}, review: null, resume_state: null } })
+  const foreign = record(foreignId); foreign.header.writer = { instance_id: crypto.randomUUID(), generation: '1' }
+  await f.edit(() => f.repository.importArchive(f.accountId, { sessions: [foreign] }, true))
+  const before = f.sync.workspaceStatus(f.accountId).localSequence, blobs = f.database.query('SELECT 1 FROM sync_blobs').all().length
+  const group = Array.from({ length: 125 }, () => record(crypto.randomUUID()))
+  await expect(f.edit(() => f.repository.importArchive(f.accountId, { sessions: [...group, { ...foreign, checkpoint: { ...foreign.checkpoint, review: '不得覆盖远端' } }] }, true))).rejects.toThrow('只读')
+  expect([...f.repository.sources[0]!.list(f.database, f.accountId)]).toHaveLength(1); expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before); expect(f.database.query('SELECT 1 FROM sync_blobs').all()).toHaveLength(blobs)
+  await f.edit(() => f.sessions.delete(foreignId, f.accountId))
+  await expect(f.edit(() => f.repository.importArchive(f.accountId, { sessions: [foreign] }, true))).rejects.toThrow('new identity')
+  expect(await f.sessions.get(foreignId, f.accountId)).toBeUndefined()
+})
+
+test('malformed session source or a corrupted checkpoint fails archive preflight before another SQL table can be imported', async () => {
+  const s = await fixture(), d = await fixture('replica', 'destination-user'); await s.activate(false); await d.activate(false)
+  const id = crypto.randomUUID(); await s.edit(() => s.sessions.createResumeCheckpoint({ sessionId: id, userId: s.accountId, meta: {}, state: resumeState(), opening: '合成开场' }))
+  const exported = await migration(s).exportPersonal(context(s.accountId), false), codec = new TarGzipArchiveCodec(), archive = await codec.unpack(exported.bytes)
+  const path = join(s.directory, 'corrupt.sqlite'); await Bun.write(path, archive.database!); const db = new Database(path)
+  db.exec("INSERT INTO personal_conversations(conversation_id,user_id,title,messages) VALUES ('must-not-import','local-user','不得半导入','[]')")
+  db.query('UPDATE sync_blob_chunks SET bytes=?').run(new Uint8Array([0xff])); db.close()
+  archive.database = await Bun.file(path).bytes()
+  const broken = await codec.pack({ manifest: archive.manifest!, database: archive.database, files: archive.files })
+  await expect(d.edit(() => migration(d).importPersonal(context(d.accountId), exported.filename, broken, { dbStrategy: 'overwrite', overwriteFiles: true }))).rejects.toThrow('附件')
+  expect(d.database.query("SELECT 1 FROM sqlite_master WHERE name='personal_conversations'").get()).toBeNull(); expect(d.sync.pending(d.accountId).edits).toBe(0)
 })

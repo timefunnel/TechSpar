@@ -6,6 +6,7 @@ import { TrainingSettingsSchema } from '@techspar/contracts'
 import { defaultTrainingSettings, type TrainingSettings } from '../provider/model.ts'
 import type { ResumeArchiveSnapshot } from '../resume/ports.ts'
 import type { KnowledgeArchiveSnapshot } from '../knowledge/model.ts'
+import type { SessionArchiveSnapshot } from '../interview/archive.ts'
 import {
   DATA_ARCHIVE_SCHEMA_VERSION,
   MAX_ARCHIVE_UPLOAD_BYTES,
@@ -35,7 +36,7 @@ export class DataMigrationService implements DataMigrationUseCases {
 
   private manifest(userId: string | null, sensitive: boolean): ArchiveManifest {
     return { schema_version: DATA_ARCHIVE_SCHEMA_VERSION, exported_at: new Date().toISOString().slice(0, 19), user_id: userId, backup_kind: userId ? 'personal' : 'system', includes_sensitive_credentials: userId ? sensitive : true, source: 'data',
-      ...(this.deps.training || this.deps.resumes || this.deps.knowledge ? { source_modules: [...(this.deps.training ? ['training_preferences'] : []), ...(this.deps.resumes ? ['resume'] : []), ...(this.deps.knowledge ? ['knowledge'] : [])] } : {}) }
+      ...(this.deps.training || this.deps.resumes || this.deps.knowledge || this.deps.sessions ? { source_modules: [...(this.deps.training ? ['training_preferences'] : []), ...(this.deps.resumes ? ['resume'] : []), ...(this.deps.knowledge ? ['knowledge'] : []), ...(this.deps.sessions ? ['interview_sessions'] : [])] } : {}) }
   }
   private async trainingSnapshot(database: Uint8Array | undefined, owner?: string): Promise<Map<string, TrainingSettings>> {
     if (!this.deps.training || !database) return new Map()
@@ -69,6 +70,16 @@ export class DataMigrationService implements DataMigrationUseCases {
     const snapshot = await this.knowledgeSnapshot(database, owner)
     if (owner && !snapshot.has(owner)) throw new AppError('知识源快照缺少当前账户，导出未完成', 409, 'source_archive_incomplete')
   }
+  private async sessionSnapshot(database: Uint8Array | undefined, owner?: string): Promise<Map<string, SessionArchiveSnapshot>> {
+    if (!this.deps.sessions || !database) return new Map()
+    if (!this.deps.database.sessionSnapshot) throw new AppError('会话源导出接口未配置', 500, 'source_archive_unavailable')
+    return this.deps.database.sessionSnapshot(database, owner)
+  }
+  private async verifySessionExport(database: Uint8Array | undefined, owner?: string): Promise<void> {
+    if (!this.deps.sessions) return
+    const snapshot = await this.sessionSnapshot(database, owner)
+    if (owner && !snapshot.has(owner)) throw new AppError('会话源快照缺少当前账户，导出未完成', 409, 'source_archive_incomplete')
+  }
 
   async exportSystem(context: RequestContext) {
     const userId = id(context)
@@ -77,6 +88,7 @@ export class DataMigrationService implements DataMigrationUseCases {
     await this.addTrainingSnapshot(database, files)
     await this.verifyResumeExport(database)
     await this.verifyKnowledgeExport(database)
+    await this.verifySessionExport(database)
     return { filename: `techspar-backup-${timestamp()}.tar.gz`, bytes: await this.deps.codec.pack({ manifest: this.manifest(null, true), ...(database ? { database } : {}), files }) }
   }
 
@@ -86,6 +98,7 @@ export class DataMigrationService implements DataMigrationUseCases {
     await this.addTrainingSnapshot(database, files, userId)
     await this.verifyResumeExport(database, userId)
     await this.verifyKnowledgeExport(database, userId)
+    await this.verifySessionExport(database, userId)
     return { filename: `techspar-personal-${timestamp()}.tar.gz`, bytes: await this.deps.codec.pack({ manifest: this.manifest(userId, includeSensitive), ...(database ? { database } : {}), files }) }
   }
 
@@ -99,7 +112,7 @@ export class DataMigrationService implements DataMigrationUseCases {
     try { archive = await this.deps.codec.unpack(bytes) } catch (error) { throw new AppError(`归档解析失败: ${error instanceof Error ? error.message : String(error)}`, 400) }
     if (!archive.manifest?.user_id?.trim()) throw new AppError('归档解析失败: 仅支持带 user_id 的单账户备份，不能导入整站全量归档', 400)
     if (![1, 2].includes(archive.manifest.schema_version)) throw new AppError('归档版本无法识别，请使用兼容版本导入', 400, 'archive_upgrade_required')
-    const supported = new Set([...(this.deps.training ? ['training_preferences'] : []), ...(this.deps.resumes ? ['resume'] : []), ...(this.deps.knowledge ? ['knowledge'] : [])])
+    const supported = new Set([...(this.deps.training ? ['training_preferences'] : []), ...(this.deps.resumes ? ['resume'] : []), ...(this.deps.knowledge ? ['knowledge'] : []), ...(this.deps.sessions ? ['interview_sessions'] : [])])
     if (archive.manifest.source_modules?.some(module => !supported.has(module))) throw new AppError('归档含当前版本未支持的数据源，请升级后导入', 400, 'archive_upgrade_required')
     const accountFiles = new Map<string, Uint8Array>()
     for (const [path, content] of archive.files) {
@@ -142,7 +155,12 @@ export class DataMigrationService implements DataMigrationUseCases {
         importedTraining = value
       }
     }
-    const db = archive.database ? await this.deps.database.importPersonal(archive.database, userId, options.dbStrategy) : { inserted: 0, skipped: 0 }
+    const importedSessions = this.deps.sessions ? (await this.sessionSnapshot(archive.database, archive.manifest.user_id)).get(archive.manifest.user_id) : undefined
+    if (archive.manifest.source_modules?.includes('interview_sessions') && !importedSessions) throw new AppError('归档声明了会话源但缺少对应快照，未导入', 400, 'invalid_archive_session')
+    let db = { inserted: 0, skipped: 0 }
+    if (archive.database) db = this.deps.sessions
+      ? await this.deps.database.importPersonal(archive.database, userId, options.dbStrategy, ['interview_sessions'])
+      : await this.deps.database.importPersonal(archive.database, userId, options.dbStrategy)
     let sourceImported = 0, sourceSkipped = 0
     if (importedTraining && this.deps.training) {
       if (!options.overwriteFiles && await this.deps.training.hasTraining(userId)) sourceSkipped++
@@ -154,6 +172,10 @@ export class DataMigrationService implements DataMigrationUseCases {
     }
     if (importedKnowledge && this.deps.knowledge) {
       const result = await this.deps.knowledge.import(userId, importedKnowledge, options.overwriteFiles)
+      sourceImported += result.imported; sourceSkipped += result.skipped
+    }
+    if (importedSessions && this.deps.sessions) {
+      const result = await this.deps.sessions.import(userId, importedSessions, options.dbStrategy === 'overwrite')
       sourceImported += result.imported; sourceSkipped += result.skipped
     }
     let copied = 0; let skipped = 0; let importedProfile: CandidateProfile | undefined
@@ -186,6 +208,6 @@ export class DataMigrationService implements DataMigrationUseCases {
     })
     await this.deps.database.invalidateDerivedData(userId)
     return { ok: true, schema_version: archive.manifest.schema_version, current_schema_version: DATA_ARCHIVE_SCHEMA_VERSION, db_inserted: db.inserted, db_skipped: db.skipped, files_copied: copied, files_skipped: skipped,
-      ...(this.deps.training || this.deps.resumes || this.deps.knowledge ? { source_imported: sourceImported, source_skipped: sourceSkipped } : {}), requires_reindex: true }
+      ...(this.deps.training || this.deps.resumes || this.deps.knowledge || this.deps.sessions ? { source_imported: sourceImported, source_skipped: sourceSkipped } : {}), requires_reindex: true }
   }
 }

@@ -6,6 +6,7 @@ import type { TrainingSettings } from '../provider/model.ts'
 import type { ResumeArchiveSnapshot, ResumeArchiveStore } from '../resume/ports.ts'
 import type { KnowledgeArchiveSnapshot } from '../knowledge/model.ts'
 import type { KnowledgeArchiveStore } from '../knowledge/ports.ts'
+import type { SessionArchiveSnapshot, SessionArchiveStore } from '../interview/archive.ts'
 
 export const DATA_ARCHIVE_SCHEMA_VERSION = 2
 export const MAX_ARCHIVE_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -29,12 +30,13 @@ export interface DataArchiveCodec {
 export interface MigrationDatabase {
   exportPersonal(userId: string): Promise<Uint8Array | undefined>
   exportSystem(): Promise<Uint8Array | undefined>
-  importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite'): Promise<{ inserted: number; skipped: number }>
+  importPersonal(bytes: Uint8Array, userId: string, strategy: 'skip' | 'overwrite', sourceModules?: readonly string[]): Promise<{ inserted: number; skipped: number }>
   rebuiltStats(userId: string): Promise<Record<string, unknown>>
   invalidateDerivedData(userId: string): Promise<void>
   trainingSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, TrainingSettings>>
   resumeSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, ResumeArchiveSnapshot>>
   knowledgeSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, KnowledgeArchiveSnapshot>>
+  sessionSnapshot?(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, SessionArchiveSnapshot>>
 }
 
 export interface MigrationFileStore {
@@ -59,4 +61,5 @@ export type DataMigrationDependencies = {
   training?: TrainingPreferencesStore
   resumes?: ResumeArchiveStore
   knowledge?: KnowledgeArchiveStore
+  sessions?: SessionArchiveStore
 }

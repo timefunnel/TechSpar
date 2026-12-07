@@ -1,8 +1,8 @@
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
-import { SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncSessionMessageSchema, SyncSessionPayloadSchema, SyncSessionStatusSchema, SyncSessionWriterSchema,
+import { SYNC_MAX_OPERATIONS, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncSessionMessageSchema, SyncSessionPayloadSchema, SyncSessionStatusSchema, SyncSessionWriterSchema,
   type SyncContent, type SyncSessionCheckpoint, type SyncSessionPayload } from '@techspar/contracts'
-import { AppError, canonicalSyncJson, decodeSessionSource, encodeSessionSource, sameSyncContent, type InterviewSession, type SessionSummary, type SourceUnitOfWork, type SourceWriterFence } from '@techspar/core'
+import { AppError, assertSessionCheckpointIdentity, canonicalSyncJson, decodeSessionSource, encodeSessionSource, sameSyncContent, type InterviewSession, type SessionSummary, type SourceUnitOfWork, type SourceWriterFence, type SessionArchiveSnapshot } from '@techspar/core'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
 import { initializeInterviewSchema } from './interview-repositories.ts'
@@ -49,6 +49,46 @@ function messages(value: unknown, prior: unknown, id: () => string): SyncSession
   return result
 }
 
+export type StoredSessionRow = Row
+export function captureStoredSession(database: Database, row: StoredSessionRow, prior?: SyncSessionCheckpoint, generate: () => string = () => crypto.randomUUID(), archivedState?: { user_id: string; state: string } | null): { checkpoint: SyncSessionCheckpoint; runtime: Runtime; status: SyncSessionPayload['status'] } {
+  const fields = new Set(['session_id', 'user_id', 'mode', 'topic', 'status', 'created_at', 'updated_at', 'meta', 'questions', 'transcript', 'scores', 'weak_points', 'overall', 'reference_answers', 'review', 'review_error'])
+  if (Object.keys(row).some(field => !fields.has(field))) return fail('会话 SQL 含未识别字段，原记录保留，请升级后迁移', 'source_migration_unknown_field')
+  const meta = json(row.meta, {})
+  if (!object(meta)) return fail('会话 metadata 不是对象')
+  const runtime: Runtime = {}
+  if (Object.hasOwn(meta, 'profile_extract_failed')) {
+    if (typeof meta.profile_extract_failed !== 'boolean') fail('画像执行状态字段无效')
+    runtime.profile_extract_failed = meta.profile_extract_failed as boolean; delete meta.profile_extract_failed
+  }
+  let status = row.status
+  if (status === 'reviewing' || status === 'review_failed') { runtime.status_override = status; runtime.review_error = row.review_error; runtime.changed_at = Date.now(); status = row.review ? 'reviewed' : 'ended' }
+  const restored = archivedState === undefined ? database.query<{ user_id: string; state: string }, [string]>('SELECT user_id,state FROM resume_interview_state WHERE session_id=?').get(row.session_id) : archivedState
+  if (restored && restored.user_id !== row.user_id) return fail('会话恢复状态账户归属无效')
+  const state = restored ? json(restored.state, null) : null
+  if (state !== null && !object(state)) return fail('简历面试恢复状态不是对象')
+  const transcript = messages(json(row.transcript, []), prior?.transcript, generate)
+  const checkpoint = { meta, questions: json(row.questions, []), transcript,
+    scores: json(row.scores, []), weak_points: json(row.weak_points, []), overall: json(row.overall, {}), reference_answers: json(row.reference_answers, {}),
+    review: row.review, resume_state: state ? { ...state, messages: messages(state.messages, transcript, generate) } : null } as unknown as SyncSessionCheckpoint
+  return { checkpoint, runtime, status: SyncSessionStatusSchema.parse(status) }
+}
+
+/** Reconstruct and verify the same committed domain source for ordinary reads and portable exports. */
+export function readCommittedSessionSource(database: Database, account: string, id: string, requireReference: (reference: SyncContent['blobs'][number]) => void): SyncContent | null {
+  const row = database.query<StoredSessionRow, [string, string]>('SELECT * FROM sessions WHERE user_id=? AND session_id=?').get(account, id)
+  if (!row) return null
+  const meta = database.query<Meta, [string, string]>('SELECT writer,reference,revision,last_writer_token FROM session_source_state WHERE user_id=? AND session_id=?').get(account, id)
+  if (!meta) return fail('会话缺少已提交 checkpoint，旧 writer 禁止绕过源事务')
+  const capture = captureStoredSession(database, row, undefined, () => fail('已激活会话缺少稳定消息身份'))
+  assertSessionCheckpointIdentity(id, capture.checkpoint)
+  if (Object.keys(capture.runtime).length) return fail('运行状态仍位于公开会话源中')
+  const reference = SyncBlobReferenceSchema.parse(JSON.parse(meta.reference)); requireReference(reference)
+  return encodeSessionSource({ mode: row.mode as SyncSessionPayload['mode'], topic: row.topic, status: capture.status, created_at: row.created_at ?? '', updated_at: row.updated_at ?? '', writer: SyncSessionWriterSchema.parse(JSON.parse(meta.writer)) }, capture.checkpoint, (data, media) => {
+    if (hash(data) !== reference.hash || data.byteLength !== reference.size || media !== reference.media_type) return fail('会话字段与已提交 checkpoint 不一致，旧 writer 已停止')
+    return reference
+  })
+}
+
 /** Mutable business fields stay in sessions/state; immutable checkpoint bytes are the versioned transport snapshot. */
 export class BunSessionSourceRepository implements SessionSourceHooks {
   readonly sources: readonly SyncSourceAdapter[]
@@ -69,7 +109,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
       read: (_db, account, id) => this.active() ? this.read(account, id) : null,
       list: (_db, account) => this.active() ? this.listSources(account) : [],
       validate: (content, id) => { SyncEntityKeySchema.parse({ type: 'interview_session', id }); SyncContentSchema.parse(content); if (!content.deleted) SyncSessionPayloadSchema.parse(content.payload) },
-      validateContent: (_db, account, id, content) => { if (!content.deleted) { const parsed = decodeSessionSource(content, ref => this.blobs.read(account, ref)); if (parsed.checkpoint.meta.resume_drill_plan && parsed.checkpoint.meta.resume_drill_plan.plan_id !== id) fail('会话与简历训练计划身份不一致') } },
+      validateContent: (_db, account, id, content) => { if (!content.deleted) assertSessionCheckpointIdentity(id, decodeSessionSource(content, ref => this.blobs.read(account, ref)).checkpoint) },
       write: (_db, account, id, content) => { this.requireActive(); this.rowsWrite(() => this.write(account, id, content)) },
       validateReferences: (_db, account) => {
         if (!this.active()) return
@@ -118,26 +158,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
   private row(account: string, id: string): Row | undefined { return this.database.query<Row, [string, string]>('SELECT * FROM sessions WHERE user_id=? AND session_id=?').get(account, id) ?? undefined }
   private meta(account: string, id: string): Meta | undefined { return this.database.query<Meta, [string, string]>('SELECT writer,reference,revision,last_writer_token FROM session_source_state WHERE user_id=? AND session_id=?').get(account, id) ?? undefined }
   private runtime(account: string, id: string): Runtime { const row = this.database.query<{ content: string }, [string, string]>('SELECT content FROM session_local_runtime WHERE user_id=? AND session_id=?').get(account, id); return row ? JSON.parse(row.content) : {} }
-  private capture(row: Row, prior?: SyncSessionCheckpoint, generate: () => string = () => crypto.randomUUID(), database = this.database): { checkpoint: SyncSessionCheckpoint; runtime: Runtime; status: SyncSessionPayload['status'] } {
-    const meta = json(row.meta, {})
-    if (!object(meta)) return fail('会话 metadata 不是对象')
-    const runtime: Runtime = {}
-    if (Object.hasOwn(meta, 'profile_extract_failed')) {
-      if (typeof meta.profile_extract_failed !== 'boolean') fail('画像执行状态字段无效')
-      runtime.profile_extract_failed = meta.profile_extract_failed as boolean; delete meta.profile_extract_failed
-    }
-    let status = row.status
-    if (status === 'reviewing' || status === 'review_failed') { runtime.status_override = status; runtime.review_error = row.review_error; runtime.changed_at = Date.now(); status = row.review ? 'reviewed' : 'ended' }
-    const restored = database.query<{ user_id: string; state: string }, [string]>('SELECT user_id,state FROM resume_interview_state WHERE session_id=?').get(row.session_id)
-    if (restored && restored.user_id !== row.user_id) return fail('会话恢复状态账户归属无效')
-    const state = restored ? json(restored.state, null) : null
-    if (state !== null && !object(state)) return fail('简历面试恢复状态不是对象')
-    const transcript = messages(json(row.transcript, []), prior?.transcript, generate)
-    const checkpoint = { meta, questions: json(row.questions, []), transcript,
-      scores: json(row.scores, []), weak_points: json(row.weak_points, []), overall: json(row.overall, {}), reference_answers: json(row.reference_answers, {}),
-      review: row.review, resume_state: state ? { ...state, messages: messages(state.messages, transcript, generate) } : null } as unknown as SyncSessionCheckpoint
-    return { checkpoint, runtime, status: SyncSessionStatusSchema.parse(status) }
-  }
+  private capture(row: Row, prior?: SyncSessionCheckpoint, generate: () => string = () => crypto.randomUUID(), database = this.database) { return captureStoredSession(database, row, prior, generate) }
   private legacyHash(database: Database, row: Row): string {
     const restored = database.query('SELECT * FROM resume_interview_state WHERE session_id=?').get(row.session_id)
     return hash(bytes({ session: row, restored } as unknown as Parameters<typeof bytes>[0]))
@@ -159,6 +180,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
       const c = this.capture(row, undefined, this.legacyMessages(row.user_id, row.session_id), database)
       encodeSessionSource({ mode: row.mode as SyncSessionPayload['mode'], topic: row.topic, status: c.status, writer: { instance_id: this.localInstance(), generation: '1' },
         created_at: row.created_at ?? '', updated_at: row.updated_at ?? '' }, c.checkpoint, (data, media) => ({ handle: this.localInstance(), hash: hash(data), size: data.byteLength, media_type: media }))
+      assertSessionCheckpointIdentity(row.session_id, c.checkpoint)
       identities.add(`${row.user_id}/${row.session_id}`)
       byAccount.get(row.user_id)!.sessions.push({ id: row.session_id, hash: this.legacyHash(database, row) })
     }
@@ -217,14 +239,7 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     guard()
   }
   private read(account: string, id: string): SyncContent | null {
-    const row = this.row(account, id); if (!row) return null
-    const meta = this.meta(account, id); if (!meta) return fail('会话缺少已提交 checkpoint，旧 writer 禁止绕过源事务')
-    const capture = this.capture(row, undefined, () => fail('已激活会话缺少稳定消息身份'))
-    if (Object.keys(capture.runtime).length) return fail('运行状态仍位于公开会话源中')
-    const reference = SyncBlobReferenceSchema.parse(JSON.parse(meta.reference)); this.blobs.requireReference(account, reference)
-    if (hash(bytes(capture.checkpoint)) !== reference.hash) return fail('会话字段与已提交 checkpoint 不一致，旧 writer 已停止')
-    return { schema_version: 1, deleted: false, payload: SyncSessionPayloadSchema.parse({ mode: row.mode, topic: row.topic, created_at: row.created_at ?? '', updated_at: row.updated_at ?? '',
-      status: row.status, writer: SyncSessionWriterSchema.parse(JSON.parse(meta.writer)), checkpoint: { $blob: reference.handle } }), blobs: [reference] }
+    return readCommittedSessionSource(this.database, account, id, reference => this.blobs.requireReference(account, reference))
   }
   verify(account: string, id: string): void { this.requireActive(); this.read(account, id) }
   present(session: InterviewSession): InterviewSession {
@@ -320,5 +335,31 @@ export class BunSessionSourceRepository implements SessionSourceHooks {
     if (!Number.isSafeInteger(revision)) return fail('会话本地修订计数超过支持范围')
     this.database.query('INSERT INTO session_source_state VALUES (?,?,?,?,?,NULL) ON CONFLICT(user_id,session_id) DO UPDATE SET writer=excluded.writer,reference=excluded.reference,revision=excluded.revision,last_writer_token=NULL').run(account, id, JSON.stringify(payload.writer), JSON.stringify(content.blobs[0]), revision)
     if (payload.writer.instance_id !== this.localInstance()) this.database.query('DELETE FROM session_local_runtime WHERE user_id=? AND session_id=?').run(account, id)
+  }
+  async importArchive(account: string, snapshot: SessionArchiveSnapshot, overwrite: boolean): Promise<{ imported: number; skipped: number }> {
+    this.requireActive(); SyncAccountIdSchema.parse(account)
+    if (new Set(snapshot.sessions.map(session => session.id)).size !== snapshot.sessions.length) return fail('归档会话身份重复，未导入', 'invalid_archive_session', 400)
+    let imported = 0, skipped = 0
+    return this.database.transaction(() => {
+      for (let offset = 0; offset < snapshot.sessions.length; offset += SYNC_MAX_OPERATIONS) {
+        const group = snapshot.sessions.slice(offset, offset + SYNC_MAX_OPERATIONS)
+        this.unitOfWork.run(account, group.map(session => ({ type: 'interview_session', id: session.id })), () => {
+          for (const session of group) {
+            const before = this.read(account, session.id), oldWriter = before ? SyncSessionPayloadSchema.parse(before.payload).writer : undefined
+            if (before && !overwrite) { skipped++; continue }
+            if (before && oldWriter!.instance_id !== this.localInstance()) return fail('来自其他设备的会话只读，归档不能覆盖；请先保全并建立新分支', 'session_read_only')
+            const writer = oldWriter ?? session.header.writer ?? { instance_id: this.localInstance(), generation: '1' }
+            const content = encodeSessionSource({ ...session.header, writer }, session.checkpoint, (data, media) => this.blobs.put(account, data, media))
+            if (before && before.blobs[0]!.hash === content.blobs[0]!.hash && before.blobs[0]!.size === content.blobs[0]!.size && before.blobs[0]!.media_type === content.blobs[0]!.media_type) {
+              content.blobs = before.blobs
+              content.payload = { ...SyncSessionPayloadSchema.parse(content.payload), checkpoint: { $blob: before.blobs[0]!.handle } }
+            }
+            if (sameSyncContent(before, content)) { skipped++; continue }
+            this.rowsWrite(() => this.write(account, session.id, content)); imported++
+          }
+        })
+      }
+      return { imported, skipped }
+    }).immediate()
   }
 }
