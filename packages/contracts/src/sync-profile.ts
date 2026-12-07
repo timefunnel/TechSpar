@@ -25,14 +25,20 @@ export const SyncHistoricalProfileSchema = z.strictObject({
 const behaviorOp = z.strictObject({ action: z.enum(['ADD', 'UPDATE', 'IMPROVE', 'NOOP']), id: z.string().regex(/^(reasoning|narrative|communication|metacognition)\.[a-z][a-z0-9_]*$/), namespace: z.string().optional(), polarity: z.enum(['negative', 'positive']).optional(), description: text.optional(), snippet: text.optional(), evidence_snippet: text.optional() })
 export const SyncProfileExtractionSchema = z.strictObject({ session_summary: z.string().min(1), weak_points: z.array(rawWeakPoint), strong_points: z.array(rawStrongPoint), behavior_signals: z.array(behaviorOp), topic_mastery: z.union([z.strictObject({notes:text}),z.record(dictionaryKey,z.strictObject({score:z.number().min(0).max(100).optional(),coverage:z.number().min(0).max(1).optional(),notes:text.optional()}))]).optional(), avg_score: z.number().min(0).max(10).optional(), dimension_scores: z.record(z.string(), z.number().min(0).max(10)).optional() })
 const memory = z.strictObject({ chunkType: z.enum(['session_summary', 'insight', 'weak_point']), content: z.string(), topic: z.string().optional(), metadata: z.strictObject({ mode: z.string().optional(), source: z.string().optional() }).optional() })
+export const SyncProfileLegacyMemoryTextSchema = z.strictObject({ id: z.string().uuid(), chunk_type: z.enum(['session_summary', 'insight', 'weak_point']), content: z.string(), topic: z.string().nullable(), session_id: id.nullable(), metadata: z.strictObject({ mode: z.string().optional(), source: z.string().optional() }).nullable(), created_at: date.nullable() })
 export const SyncProfileHistoryCapsuleSchema = z.strictObject({
   profile: SyncHistoricalProfileSchema,
   covered_sessions: z.array(id).max(20000), unproven_sessions: z.array(id).max(20000), covered_drill_attempts: z.array(z.string().max(1000)).max(20000),
   accepted_extractions: z.record(id, SyncProfileExtractionSchema), accepted_memory_text: z.record(id, z.strictObject({ createdAt: date, entries: z.array(memory) })),
+  legacy_memory_text: z.array(SyncProfileLegacyMemoryTextSchema).max(20000).optional(),
 }).superRefine((value, context) => {
   const covered = new Set(value.covered_sessions)
   if (covered.size !== value.covered_sessions.length || new Set(value.unproven_sessions).size !== value.unproven_sessions.length || value.unproven_sessions.some(id => covered.has(id))) context.addIssue({ code: 'custom', message: 'Profile historical boundaries are inconsistent' })
   if (Object.keys(value.accepted_extractions).some(id => !covered.has(id)) || Object.keys(value.accepted_memory_text).some(id => !Object.hasOwn(value.accepted_extractions, id))) context.addIssue({ code: 'custom', message: 'Accepted profile material lacks its historical boundary or extraction' })
+  if (new Set(value.covered_drill_attempts).size !== value.covered_drill_attempts.length || value.covered_drill_attempts.some(id => ['__proto__', 'prototype', 'constructor'].includes(id))) context.addIssue({ code: 'custom', message: 'Invalid historical drill boundary' })
+  if (value.legacy_memory_text && new Set(value.legacy_memory_text.map(item => item.id)).size !== value.legacy_memory_text.length) context.addIssue({ code: 'custom', message: 'Duplicate legacy memory identity' })
+  const facts = [...value.profile.weak_points, ...value.profile.strong_points].map(point => point.fact_id)
+  if (new Set(facts).size !== facts.length) context.addIssue({ code: 'custom', message: 'Duplicate historical fact identity' })
 })
 export const SyncProfileBaselinePayloadSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('history'), body: blob }),
@@ -66,3 +72,4 @@ export type SyncProfileEventBody = z.infer<typeof SyncProfileEventBodySchema>
 export type SyncProfileArtifactPayload = z.infer<typeof SyncProfileArtifactPayloadSchema>
 export type SyncProfileArtifactBody = z.infer<typeof SyncProfileArtifactBodySchema>
 export type SyncProfileBasis = z.infer<typeof SyncProfileBasisSchema>
+export type SyncProfileLegacyMemoryText = z.infer<typeof SyncProfileLegacyMemoryTextSchema>

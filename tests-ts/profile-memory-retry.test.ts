@@ -25,6 +25,7 @@ async function fixture() {
   let llmCalls = 0
   let failure: 'none' | 'embedding' | 'storage' | 'partial' | 'nan' | 'dimension' = 'none'
   const deps: ProfileDependencies = {
+    context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }),
     repository, vectors: {
       appendProfileMemories: vectors.appendProfileMemories.bind(vectors),
       listProfileMemories: vectors.listProfileMemories.bind(vectors),

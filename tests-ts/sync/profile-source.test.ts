@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { BunProfileSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunUserRepository } from '@techspar/db'
 import { AsyncSourceMutationScope, decodeLegacyProfile } from '@techspar/platform'
-import { defaultProfile, encodeProfileEvent, SyncWorkspaceService } from '@techspar/core'
+import { defaultProfile, decodeProfileHistory, encodeProfileEvent, SyncWorkspaceService } from '@techspar/core'
 import { activateProfileSource } from '../../apps/api/src/boot/profile-source.ts'
 import { blobTransport } from './helpers/blob-transport.ts'
 
@@ -207,5 +207,99 @@ test('authorization lost after writing facts and drafts rolls back the complete 
   expect(f.profile.snapshot(f.accountId).profile.weak_points[0]!.confidence).toBe(0.8)
   expect(f.database.query('SELECT 1 FROM profile_events').all()).toEqual([])
   expect(f.database.query('SELECT 1 FROM sync_blobs').all()).toHaveLength(blobs)
+  expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
+})
+
+function memoryTable(database: Database) {
+  database.exec('CREATE TABLE memory_vectors(id INTEGER PRIMARY KEY,chunk_type TEXT NOT NULL,content TEXT NOT NULL,topic TEXT,session_id TEXT,metadata TEXT,embedding BLOB NOT NULL,user_id TEXT,created_at TEXT);')
+}
+test('migration preserves old accepted SQL memory text beyond the extraction cache without copying vectors or inventing historical stats', async () => {
+  const f = await fixture('server', 'owner'); memoryTable(f.database)
+  const embedding = new Uint8Array(new Float32Array([1, 0]).buffer), text = '已接受的旧洞察 🙂，原始提取已不在近期缓存内'
+  f.database.query('INSERT INTO memory_vectors VALUES (1,?,?,?,?,?,?,?,?)').run('insight', text, 'python', 'older-session', JSON.stringify({ mode: 'topic_drill', source: 'observed' }), embedding, f.accountId, at)
+  f.database.query('INSERT INTO memory_vectors VALUES (2,?,?,?,?,?,?,?,?)').run('topic_chunk', '其他模块的派生索引', 'python', null, '{}', embedding, f.accountId, at)
+  await expect(f.activate(false)).rejects.toThrow('显式允许')
+  await f.activate()
+  const source = [...f.profile.sources[0]!.list(f.database, f.accountId)].find(value => !['identity', 'selection'].includes(value.key.id))!
+  const capsule = decodeProfileHistory(source.content, ref => f.blobs.read(f.accountId, ref))
+  expect(capsule.legacy_memory_text).toEqual([expect.objectContaining({ chunk_type: 'insight', content: text, session_id: 'older-session', metadata: { mode: 'topic_drill', source: 'observed' }, created_at: at })])
+  expect(capsule.unproven_sessions).toEqual(['older-session'])
+  expect(capsule.profile.stats.total_sessions).toBe(0)
+  expect(capsule.accepted_extractions).toEqual({})
+  expect(JSON.stringify(capsule)).not.toContain('embedding')
+  expect(f.database.query<{ chunk_type: string }, []>('SELECT chunk_type FROM memory_vectors').all()).toEqual([{ chunk_type: 'topic_chunk' }])
+  const backup = f.database.query<{ backup_path: string }, []>("SELECT backup_path FROM source_migrations WHERE module='profile'").get()!.backup_path
+  const original = new Database(join(backup, 'database.sqlite'), { readonly: true })
+  try { expect(original.query<{ embedding: Uint8Array }, []>('SELECT embedding FROM memory_vectors WHERE id=1').get()!.embedding).toEqual(embedding) } finally { original.close() }
+})
+
+test('bad SQL memory encoding, unknown metadata and missing account ownership stop activation with original rows intact', async () => {
+  const f = await fixture('server', 'owner'); memoryTable(f.database)
+  const embedding = new Uint8Array([0, 0, 0, 0])
+  f.database.query('INSERT INTO memory_vectors VALUES (1,?,?,?,?,?,?,?,?)').run('insight', '原文本', 'python', 'older', '{}', embedding, f.accountId, at)
+  for (const mutate of [
+    () => f.database.query('UPDATE memory_vectors SET metadata=?').run('{bad json'),
+    () => f.database.query('UPDATE memory_vectors SET metadata=?').run(JSON.stringify({ api_key: 'synthetic-must-not-sync' })),
+    () => f.database.exec("UPDATE memory_vectors SET metadata='{}',content=CAST(X'ff' AS TEXT)"),
+    () => f.database.exec("UPDATE memory_vectors SET content='原文本',user_id=NULL"),
+  ]) {
+    mutate(); await expect(f.activate()).rejects.toThrow()
+    expect(f.database.query('SELECT 1 FROM profile_baselines').all()).toEqual([])
+    expect(f.database.query('SELECT 1 FROM memory_vectors').all()).toHaveLength(1)
+    expect(f.database.query('SELECT 1 FROM source_migrations').all()).toEqual([])
+  }
+})
+
+test('changed SQL memory during staging and tampered memory backup are rejected before deleting old vectors or publishing a baseline', async () => {
+  for (const change of ['writer', 'backup'] as const) {
+    const f = await fixture('server', `owner-${change}`); memoryTable(f.database)
+    f.database.query('INSERT INTO memory_vectors VALUES (1,?,?,?,?,?,?,?,?)').run('insight', '原来的已接受文本', 'python', 'older', '{}', new Uint8Array([0, 0, 0, 0]), f.accountId, at)
+    const original = f.profile.stageLegacy.bind(f.profile)
+    if (change === 'writer') {
+      f.profile.stageLegacy = (...args) => { const result = original(...args); f.database.query('UPDATE memory_vectors SET content=?').run('并发旧 writer 新文本'); return result }
+      await expect(f.activate()).rejects.toThrow('旧 writer')
+    } else {
+      f.profile.stageLegacy = (...args) => { original(...args); throw new Error('synthetic interrupted stage') }
+      await expect(f.activate()).rejects.toThrow('synthetic interrupted stage')
+      f.profile.stageLegacy = original
+      const path = f.database.query<{ backup_path: string }, []>("SELECT backup_path FROM source_migration_runs WHERE module='profile'").get()!.backup_path
+      const backup = new Database(join(path, 'database.sqlite'))
+      try { backup.query('UPDATE memory_vectors SET content=?').run('被篡改的已接受文本') } finally { backup.close() }
+      await expect(f.activate()).rejects.toThrow('已接受记忆文本与清单不一致')
+    }
+    expect(f.database.query('SELECT 1 FROM memory_vectors').all()).toHaveLength(1)
+    expect(f.database.query('SELECT 1 FROM source_migrations').all()).toEqual([])
+    expect(f.profile.sources.flatMap(source => [...source.list(f.database, f.accountId)])).toEqual([])
+    expect(f.sync.highWater(f.accountId)).toBe('0')
+  }
+})
+
+test('memory inputs are a rebuildable text projection; local viewing and identity edits do not create index inputs or another source', async () => {
+  const f = await fixture('server', 'owner'); await f.write('profile.json', JSON.stringify(legacy())); await f.activate()
+  const original = f.profile.memorySource(f.accountId), before = f.sync.highWater(f.accountId)
+  expect(original.entries).toEqual([expect.objectContaining({ chunkType: 'weak_point', content: '跨领域合成规律', createdAt: '', metadata: { source: 'consolidated' } })])
+  f.edit(() => f.profile.viewed(f.accountId, { at, total_sessions: 0, topic_scores: {} }))
+  expect(f.profile.memorySource(f.accountId).source_hash).toBe(original.source_hash)
+  expect(f.sync.highWater(f.accountId)).toBe(before)
+  f.edit(() => f.profile.updateIdentity(f.accountId, { name: '更新姓名', target_role: '更新岗位' }, f.profile.snapshot(f.accountId).basis))
+  expect(f.profile.memorySource(f.accountId).source_hash).toBe(original.source_hash)
+  expect(f.profile.memorySource(f.accountId).basis).not.toEqual(original.basis)
+  for (let index = 0; index < 2; index++) f.edit(() => f.profile.appendEvent(f.accountId, crypto.randomUUID(), f.profile.snapshot(f.accountId).basis, { kind: 'feedback', fact_id: factId, verdict: 'inaccurate' }, at))
+  expect(f.profile.memorySource(f.accountId).entries).toEqual([])
+  expect(f.profile.memorySource(f.accountId).source_hash).not.toBe(original.source_hash)
+})
+
+test('accepted review memory is not indexed before its fact event; reading memory does not replay facts, call models or mutate the manifest', async () => {
+  const f = await fixture('replica', 'owner'); await f.activate(false)
+  const expected = f.profile.snapshot(f.accountId).basis, id = crypto.randomUUID(), sourceHash = 'b'.repeat(64)
+  const artifact = { kind: 'review' as const, session: { session_id: 'review-session', source_hash: sourceHash, mode: 'topic_drill' as const, topic: 'python', answer_count: 1, average: 7, dimensions: {}, mastery: { score: 70, coverage: 1, notes: '' } }, extraction: { session_summary: '已经接受的摘要', weak_points: [], strong_points: [], behavior_signals: [] }, memory: [{ chunkType: 'session_summary' as const, content: '已经接受的摘要', topic: 'python' }] }
+  f.edit(() => f.profile.preserveArtifact(f.accountId, id, expected, artifact, { input_manifest_hash: sourceHash, accepted_at: at }))
+  expect(f.profile.memorySource(f.accountId).entries).toEqual([])
+  f.edit(() => f.profile.appendEvent(f.accountId, crypto.randomUUID(), expected, { kind: 'review', artifact_id: id, session_id: 'review-session', source_hash: sourceHash, weak_actions: [], strong_actions: [], reviewed_actions: [] }, at))
+  const before = f.sync.workspaceStatus(f.accountId).localSequence, first = f.profile.memorySource(f.accountId)
+  expect(first.entries).toEqual([{ source_id: `artifact/${id}/0`, chunkType: 'session_summary', content: '已经接受的摘要', topic: 'python', sessionId: 'review-session', createdAt: at }])
+  first.entries[0]!.content = '局部读缓存变动'
+  expect(f.profile.memorySource(f.accountId).entries[0]!.content).toBe('已经接受的摘要')
+  expect(f.profile.snapshot(f.accountId).profile.stats.total_sessions).toBe(1)
   expect(f.sync.workspaceStatus(f.accountId).localSequence).toBe(before)
 })

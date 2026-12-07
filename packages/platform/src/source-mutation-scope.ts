@@ -9,6 +9,6 @@ export class AsyncSourceMutationScope implements SourceMutationScope {
   permits(accountId: string): boolean {
     const writer = this.current()
     return Boolean(writer && writer.accountId === accountId && Number.isSafeInteger(writer.expiresAt) && writer.expiresAt > this.now() &&
-      Number.isSafeInteger(writer.authVersion) && writer.authVersion >= 0 && writer.authVersion === this.authVersion(accountId) && writer.guard())
+      Number.isSafeInteger(writer.authVersion) && writer.authVersion >= 0 && writer.authVersion === this.authVersion(accountId) && (!writer.signal || !writer.signal.aborted) && writer.guard())
   }
 }

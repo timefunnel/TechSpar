@@ -29,6 +29,7 @@ async function fixture(output: unknown, initial = defaultProfile()) {
   })
   let llmCalls = 0; let embeddingCalls = 0
   const service = new ProfileService({
+    context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }),
     repository, vectors,
     ai: { async complete() { llmCalls++; return JSON.stringify(output) }, async *stream() {} },
     embeddings: {

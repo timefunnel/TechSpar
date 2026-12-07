@@ -71,3 +71,6 @@ export * from './personal-agent/sync-codec.ts'
 
 export * from './profile/sync-codec.ts'
 export * from './profile/source-projection.ts'
+export * from './profile/review-evidence.ts'
+export * from './profile/memory-source.ts'
+export * from './profile/memory-index-service.ts'

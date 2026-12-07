@@ -353,6 +353,7 @@ test('recovered pending tasks use their durable authorization and source fence, 
   const queue = new PersistentTaskQueue(f.scopedTasks, { runWithContext: (task, execution, action) => f.taskAuthority.run(task, execution, action), recoveryPolicy: () => 'unknown' })
   cleanup.push(async () => queue.stop())
   queue.register('drill_review', async (task, execution) => {
+    expect(f.scope.current()?.signal).toBe(execution.signal)
     await commitTaskResult(execution, { questions: ['合成问题'] }, () => f.sessions.saveQuestions(id, f.accountId, [{ id: 1, question: '合成问题' }]))
     await commitTaskResult(execution, { review: '合成复盘' }, () => f.sessions.saveReview({ sessionId: task.task_id, userId: task.user_id, review: '合成复盘' }))
     return { session_id: id, status: 'done' }

@@ -37,7 +37,7 @@ test('feedback preserves a real zero confidence and every delivery order gives t
 })
 
 test('concurrent new observations alias the same concept, count both sessions once and preserve all material', () => {
-  const firstId = uuid(), secondId = uuid(), first = review('session-a', [{ fact_id: firstId, point: 'Python · 字典', source: 'observed', times_seen: 1 }]), second = review('session-b', [{ fact_id: secondId, point: 'python字典', source: 'observed', times_seen: 1 }])
+  const firstId = uuid(), secondId = uuid(), first = review('session-a', [{ fact_id: firstId, point: 'Python 字典', source: 'observed', times_seen: 1 }]), second = review('session-b', [{ fact_id: secondId, point: 'python字典', source: 'observed', times_seen: 1 }])
   second.observed.meta.actor = actorB
   for (const values of [[first.observed, second.observed], [second.observed, first.observed]]) {
     const result = project(history(), values, [second.accepted, first.accepted])
@@ -152,4 +152,12 @@ test('projection never mutates source inputs and rejects a review for another so
   if (r.accepted.body.kind !== 'review') throw new Error('fixture')
   r.accepted.body.session.source_hash = 'c'.repeat(64)
   expect(() => project(capsule, events, artifacts)).toThrow('会话身份不一致')
+})
+
+test('punctuation that identifies a language or code expression cannot alias distinct concurrent facts', () => {
+  const a = review('cpp', [{ fact_id: uuid(), point: 'C++ 引用', source: 'observed' }]), b = review('csharp', [{ fact_id: uuid(), point: 'C# 引用', source: 'observed' }])
+  b.observed.meta.actor = actorB
+  const result = project(history(), [b.observed, a.observed], [a.accepted, b.accepted])
+  expect(result.profile.weak_points).toHaveLength(2)
+  expect(result.conflicts).toEqual([])
 })

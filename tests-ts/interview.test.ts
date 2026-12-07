@@ -375,7 +375,7 @@ describe('interview application service', () => {
     const repository = new FileCandidateProfileRepository(root)
     const vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
     const embeddings = { async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1])) }, async signature() { return 'test' }, reset() {} }
-    const candidateProfile = new ProfileService({ repository, sessions, tasks, ai, embeddings, vectors, resume, knowledgeStore })
+    const candidateProfile = new ProfileService({ repository, sessions, tasks, ai, embeddings, vectors, resume, knowledgeStore, context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }) })
     const service = new InterviewService(interviewDependencies({ sessions, states, ai, tasks, knowledgeStore, candidateProfile }))
 
     await sessions.create({ sessionId: 'resume-metrics', userId: 'user-a', mode: 'resume', meta: { target_role: '后端工程师' } })

@@ -1,19 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { AppError, type DrillSessionProjection, type KnowledgeVectorRepository, type ProfileMemoryEntry, type ProfileVectorMemoryPort, type VectorChunk } from '@techspar/core'
-
-function toBlob(vector: Float32Array): Uint8Array {
-  const bytes = new Uint8Array(vector.length * 4)
-  const view = new DataView(bytes.buffer)
-  vector.forEach((value, index) => view.setFloat32(index * 4, value, true))
-  return bytes
-}
-
-function fromBlob(bytes: Uint8Array): Float32Array {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const values = new Float32Array(bytes.byteLength / 4)
-  for (let index = 0; index < values.length; index += 1) values[index] = view.getFloat32(index * 4, true)
-  return values
-}
+import { vectorBytes as toBlob, vectorFromBytes as fromBlob } from './vector-bytes.ts'
 
 function metadata(value: string | null): Record<string, unknown> {
   try { const parsed = JSON.parse(value || '{}'); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {} } catch { return {} }

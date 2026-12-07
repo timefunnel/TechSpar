@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { Database } from 'bun:sqlite'
 import {
   AuthService,
+  AppError,
   WebSessionService,
   SourcedProviderSettingsRepository,
   SyncWorkspaceService,
@@ -164,7 +165,14 @@ const interviewStates = new BunResumeInterviewStateRepository(database, sessionS
 interviewStates.initialize()
 const taskQueue = new PersistentTaskQueue(taskRepository, { runWithContext: (task, execution, action) => taskAuthority.run(task, execution, action), recoveryPolicy: () => 'unknown' })
 const profileRepository = new FileCandidateProfileRepository(config.dataDir)
-const profile = new ProfileService({ repository: profileRepository, sessions, tasks: taskQueue, ai, embeddings, vectors: vectorRepository, resume, knowledgeStore })
+const profile = new ProfileService({ repository: profileRepository, sessions, tasks: taskQueue, ai, embeddings, vectors: vectorRepository, resume, knowledgeStore,
+  context(userId, operation) {
+    const writer = sourceScope.current()
+    writer?.signal?.throwIfAborted()
+    if (!writer?.signal || !sourceScope.permits(userId)) throw new AppError('画像调用缺少有效的请求或任务上下文', 401, 'profile_context_required')
+    return { userId, requestId: `profile:${operation}:${userId}`, signal: writer.signal }
+  },
+})
 const personalAgentRepository = new BunPersonalAgentRepository(database,personalStore)
 personalAgentRepository.initialize()
 const personalAgent = new PersonalAgentService({ repository: personalAgentRepository, files: personalStore, extractor: new PortablePersonalDocumentExtractor(), embeddings, ai, profile, ids: new ShortUuidGenerator() })

@@ -55,6 +55,7 @@ export async function realServiceHarness(replies: string[] = []) {
   })
   const resume = dependencyStub<InterviewDependencies['resume']>({ async text() { return '合成测试简历：后端服务项目。' } })
   const profile = new ProfileService({
+    context: (userId, operation) => ({ userId, requestId: `profile:${operation}:${userId}`, signal: new AbortController().signal }),
     repository, sessions, tasks: dispatcher, ai, resume, knowledgeStore,
     embeddings: unavailable as ProfileDependencies['embeddings'], vectors: unavailable as ProfileDependencies['vectors'],
   })

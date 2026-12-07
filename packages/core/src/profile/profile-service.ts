@@ -1,4 +1,5 @@
-import { applyProfileFeedback, applyDrillObservation, profileConceptKey, prepare, object, number, text, history, markImproved, markRegressed, reviewWeakPoint, sm2Update, applyBehaviorOps, updateMastery, roundedAverage, updateStats, BEHAVIOR_NAMESPACES, BEHAVIOR_ID } from './rules.ts'
+import { applyProfileFeedback, applyDrillObservation, observedWeakPoint, observedStrongPoint, profileCosine as cosine, profileTextMatch as bestTextMatch, prepare, object, number, text, history, markImproved, markRegressed, reviewWeakPoint, applyBehaviorOps, updateMastery, roundedAverage, updateStats, BEHAVIOR_NAMESPACES, BEHAVIOR_ID } from './rules.ts'
+import { profileReviewMemory as sessionMemory, profileScoreObservations as scoredObservations, PROFILE_WEAK_SIMILARITY as WEAK_POINT_SIMILARITY, PROFILE_REVIEW_SIMILARITY as REVIEW_SIMILARITY, PROFILE_STRONG_SIMILARITY } from './review-evidence.ts'
 export { sm2Update } from './rules.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { DrillProfileObservation } from '../interview/drill-model.ts'
@@ -57,8 +58,6 @@ const RETROSPECTIVE_PROMPT = `你是面试教练，请基于「{topic_name}」�
 如果历史中没有足够证据支持某个部分，明确写「暂无足够记录」，不要用泛泛的夸奖或推测代替。`
 const CONSOLIDATION_PROMPT = `你是面试教练的模式识别引擎。仅从下列活跃薄弱点中归纳跨至少两个领域、比原观察更抽象、可被后续证据证伪的稳定规律。宁可返回空数组，不要编造。\n\n{weak_points}\n\n只返回 JSON：{"patterns":[{"statement":"40字以内的规律","supporting_wp_indices":[0,2],"topic":"cross_cutting","confidence":0.8}]}`
 
-const WEAK_POINT_SIMILARITY = 0.75
-const REVIEW_SIMILARITY = 0.6
 const MEMORY_HALF_LIFE_DAYS = 14
 const MEMORY_DECAY_WEIGHT = 0.3
 const MEMORY_CANDIDATE_COUNT = 20
@@ -170,39 +169,10 @@ function validateConsolidation(value: unknown, active: readonly WeakPoint[]): Ar
   })
 }
 
-function sessionMemory(extraction: Record<string, unknown>, session: InterviewSession, createdAt: string): PendingProfileMemory {
-  const weak = (Array.isArray(extraction.weak_points) ? extraction.weak_points : []).map(object).filter(item => text(item.point))
-  const strong = (Array.isArray(extraction.strong_points) ? extraction.strong_points : []).map(object).filter(item => text(item.point))
-  const summary = text(extraction.session_summary)
-  const insight = [summary, weak.length ? `薄弱点：${weak.map(item => text(item.point)).join('、')}` : '', strong.length ? `强项：${strong.map(item => text(item.point)).join('、')}` : ''].filter(Boolean).join('\n').slice(0, 2000)
-  const entries: PendingProfileMemory['entries'] = []
-  if (summary) entries.push({ chunkType: 'session_summary', content: summary, topic: session.topic || undefined, metadata: { mode: session.mode } })
-  if (insight) entries.push({ chunkType: 'insight', content: insight, topic: session.topic || undefined, metadata: { mode: session.mode } })
-  for (const item of weak) entries.push({ chunkType: 'weak_point', content: text(item.point), topic: text(item.topic) || session.topic || undefined, metadata: { source: text(item.source) || 'observed' } })
-  return { createdAt, entries }
-}
-
 function trimExtractions(profile: CandidateProfile): void {
   const extractions = object(profile.session_extractions)
   const completed = Object.keys(extractions).filter(key => !profile._pending_memory?.[key])
   for (const stale of completed.slice(0, -100)) delete extractions[stale]
-}
-
-function cosine(left: Float32Array | undefined, right: Float32Array | undefined): number {
-  if (!left || !right || left.length !== right.length || !left.length) return -1
-  let dot = 0; let leftNorm = 0; let rightNorm = 0
-  for (let index = 0; index < left.length; index += 1) { const a = left[index]!; const b = right[index]!; dot += a * b; leftNorm += a * a; rightNorm += b * b }
-  return leftNorm > 1e-12 && rightNorm > 1e-12 ? dot / Math.sqrt(leftNorm * rightNorm) : -1
-}
-
-function bestTextMatch(query: string, candidates: readonly string[], vectors: Map<string, Float32Array>, threshold: number): number | undefined {
-  const key = profileConceptKey(query)
-  const exact = candidates.findIndex((candidate) => profileConceptKey(candidate) === key)
-  if (exact >= 0) return exact
-  const queryVector = vectors.get(query)
-  let best: number | undefined; let score = threshold
-  candidates.forEach((candidate, index) => { const similarity = cosine(queryVector, vectors.get(candidate)); if (similarity >= score) { score = similarity; best = index } })
-  return best
 }
 
 function behaviorSummary(profile: CandidateProfile): string {
@@ -228,21 +198,7 @@ function salience(point: WeakPoint): number {
   return (0.5 ** (age / 30)) * (1 + Math.min(Math.log2(Number(point.times_seen || 1)), 2))
 }
 
-type ScoredObservation = { text: string; score: number; evidence: string }
-
-function scoredObservations(session: InterviewSession): ScoredObservation[] {
-  const questions = new Map(session.questions.map((question) => [String(question.id), question]))
-  return session.scores.flatMap((raw) => {
-    const score = number(raw.score); if (score === undefined) return []
-    const question = questions.get(String(raw.question_id))
-    const weak = typeof raw.weak_point === 'string' ? raw.weak_point : text(object(raw.weak_point).point)
-    const point = text(weak) || text(question?.focus_area) || text(question?.question)
-    if (!point) return []
-    return [{ text: point, score, evidence: `${question?.question || point} (${score}/10)` }]
-  })
-}
-
-function scoreForText(point: string, observations: readonly ScoredObservation[], vectors: Map<string, Float32Array>, fallback: number|undefined): number|undefined {
+function scoreForText(point: string, observations: ReturnType<typeof scoredObservations>, vectors: Map<string, Float32Array>, fallback: number|undefined): number|undefined {
   const match = bestTextMatch(point, observations.map((item) => item.text), vectors, REVIEW_SIMILARITY)
   return match === undefined ? fallback : observations[match]!.score
 }
@@ -253,23 +209,28 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   private async profile(userId: string): Promise<CandidateProfile> { return hydrate(await this.deps.repository.load(userId)) }
 
   private context(userId: string, operation: string): RequestContext {
-    return { requestId: `profile:${operation}:${userId}`, userId, signal: new AbortController().signal }
+    const context = this.deps.context(userId, operation)
+    if (context.userId !== userId) throw new AppError('画像请求上下文与账户不一致', 401, 'profile_context_mismatch')
+    context.signal.throwIfAborted()
+    return context
   }
 
   private async vectorsFor(userId: string, values: readonly string[], operation: string): Promise<Map<string, Float32Array>> {
     const texts = [...new Set(values.map((value) => value.trim()).filter(Boolean))]
     if (!texts.length) return new Map()
+    const context = this.context(userId, operation)
     try {
-      const vectors = await this.deps.embeddings.embed(this.context(userId, operation), texts)
+      const vectors = await this.deps.embeddings.embed(context, texts)
       return new Map(texts.flatMap((value, index) => vectors[index] ? [[value, vectors[index]!]] : []))
-    } catch { return new Map() }
+    } catch { context.signal.throwIfAborted(); return new Map() }
   }
 
   async semanticHistory(userId: string, topic: string, query = `${topic} 面试薄弱点 常见错误`, topK = 3): Promise<ProfileMemorySearchResult[]> {
+    const context = this.context(userId, 'memory-search')
     try {
       const rows = await this.deps.vectors.listProfileMemories({ userId, chunkTypes: ['session_summary', 'insight'] })
       if (!rows.length) return []
-      const queryVector = (await this.deps.embeddings.embed(this.context(userId, 'memory-search'), [query]))[0]
+      const queryVector = (await this.deps.embeddings.embed(context, [query]))[0]
       if (!queryVector) return []
       const now = Date.now()
       const ranked = rows.map((row) => {
@@ -301,7 +262,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         seen.add(content)
         return true
       }).slice(0, Math.max(1, topK))
-    } catch { return [] }
+    } catch { context.signal.throwIfAborted(); return [] }
   }
 
   private async appendMemories(userId: string, entries: Array<Omit<ProfileMemoryEntry, 'embedding' | 'createdAt'>>, now: string): Promise<void> {
@@ -459,7 +420,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const topicName = topics[topic]?.name || topic
     const history = sessions.map((session) => `### ${session.created_at.slice(0, 10)}\n${session.review || ''}\n评分：${JSON.stringify(session.scores)}`).join('\n\n')
     const mastery = profile.topic_mastery[topic] || {}
-    const context: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: execution?.signal ?? new AbortController().signal }
+    const context: RequestContext = { ...this.context(task.user_id, `task:${task.task_id}`), ...(execution ? { signal: execution.signal } : {}) }
     const retrospective = (await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试教练。用 Markdown 生成回顾报告。' }, { role: 'user', content: fill(RETROSPECTIVE_PROMPT, { topic_name: topicName, mastery: `${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${mastery.notes || ''}`, history }) }])).trim()
     const at = new Date().toISOString()
     await commitTaskResult(execution, { kind: 'profile_retrospective', topic, retrospective, at }, () => this.deps.repository.update(task.user_id, (value) => { (value.topic_mastery[topic] ||= {}).retrospective = retrospective; value.topic_mastery[topic]!.retrospective_at = at }))
@@ -527,7 +488,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const parsed = parseJsonResponse(await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试分析引擎。只返回 JSON。' }, { role: 'user', content: fill(EXTRACT_PROMPT, { mode: input.session.mode, topic: input.session.topic || '综合', transcript, scores: JSON.stringify(input.session.scores), existing_behavior_signals: behaviorSummary(before), review: input.session.review || '' }) }], STRUCTURED_CHAT_OPTIONS))
         extraction = validateProfileExtraction(parsed)
       }
-      catch { /* retry once */ }
+      catch { context.signal.throwIfAborted() }
     }
     if (!extraction) throw new Error('画像提取失败')
     const now = new Date().toISOString()
@@ -559,7 +520,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
           existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1
           if(score!==undefined)reviewWeakPoint(existing,score,now,point);else history(existing).push({date:now,event:'observed',evidence:point});reviewed.add(existing)
         } else {
-          const created: WeakPoint = { point,topic,source:'observed',first_seen:now,last_seen:now,times_seen:1,improved:false,archived:false,...(number(item.confidence)!==undefined?{confidence:number(item.confidence)!}:{}),...(score!==undefined?{sr:sm2Update({},score,new Date(now))}:{}),history:[{date:now,event:score!==undefined?'reviewed':'observed',...(score!==undefined?{score}:{}),evidence:point}] }
+          const created = observedWeakPoint({ point, topic, now, confidence: number(item.confidence), score })
           profile.weak_points.push(created); reviewed.add(created)
         }
       }
@@ -582,8 +543,8 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const candidates = profile.weak_points.filter((value) => value.source !== 'consolidated' && !value.archived && (!topic || value.topic === topic))
         const weakMatch = bestTextMatch(point, candidates.map((value) => value.point), vectors, REVIEW_SIMILARITY)
         if (weakMatch !== undefined) markImproved(candidates[weakMatch]!, now, point)
-        const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
-        if (strongMatch === undefined) profile.strong_points.push({point,topic,source:'observed',first_seen:now,...(number(item.confidence)!==undefined?{confidence:number(item.confidence)!}:{})})
+        const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, PROFILE_STRONG_SIMILARITY)
+        if (strongMatch === undefined) profile.strong_points.push(observedStrongPoint({ point, topic, now, confidence: number(item.confidence) }))
       }
 
       applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)

@@ -8,10 +8,10 @@ export function sourceWriterResolver(auth: { mode: 'cookie'; sessions: WebSessio
     if (auth.mode === 'cookie') {
       if (c.req.header('authorization')) return undefined
       const session = auth.sessions.session(sessionToken(c))
-      return session ? { accountId: session.accountId, authVersion: session.authVersion, expiresAt: session.expiresAt, webSessionId: session.id, guard: () => auth.sessions.valid(session) } : undefined
+      return session ? { accountId: session.accountId, authVersion: session.authVersion, expiresAt: session.expiresAt, webSessionId: session.id, signal: c.req.raw.signal, guard: () => auth.sessions.valid(session) } : undefined
     }
     const match = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')
     const principal = match ? await auth.tokens.principal(match[1]!) : undefined
-    return principal ? { ...principal, guard: () => true } : undefined
+    return principal ? { ...principal, signal: c.req.raw.signal, guard: () => true } : undefined
   }
 }

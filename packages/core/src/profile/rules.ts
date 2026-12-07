@@ -11,7 +11,25 @@ export function number(value: unknown): number | undefined { return typeof value
 
 export function text(value: unknown): string { return typeof value === 'string' ? value.trim() : '' }
 
-export function profileConceptKey(value: string): string { return value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') }
+export function profileConceptKey(value: string): string { return value.toLowerCase().replace(/\s+/gu, '') }
+
+export function profileCosine(left: Float32Array | undefined, right: Float32Array | undefined): number {
+  if (!left || !right || left.length !== right.length || !left.length) return -1
+  let dot = 0, leftNorm = 0, rightNorm = 0
+  for (let index = 0; index < left.length; index++) { const a = left[index]!, b = right[index]!; dot += a * b; leftNorm += a * a; rightNorm += b * b }
+  return leftNorm > 1e-12 && rightNorm > 1e-12 ? dot / Math.sqrt(leftNorm * rightNorm) : -1
+}
+
+export function profileTextMatch(query: string, candidates: readonly string[], vectors: ReadonlyMap<string, Float32Array>, threshold: number): number | undefined {
+  const exact = candidates.findIndex(candidate => profileConceptKey(candidate) === profileConceptKey(query))
+  if (exact >= 0) return exact
+  let best: number | undefined, score = threshold
+  for (let index = 0; index < candidates.length; index++) {
+    const similarity = profileCosine(vectors.get(query.trim()), vectors.get(candidates[index]!.trim()))
+    if (similarity >= score) { score = similarity; best = index }
+  }
+  return best
+}
 
 export function history(point: Record<string, unknown>): Array<Record<string, unknown>> {
   if (!Array.isArray(point.history)) point.history = []
@@ -33,6 +51,20 @@ export function markRegressed(point: WeakPoint, now: string, evidence: string): 
 export function reviewWeakPoint(point: WeakPoint, score: number, now: string, evidence: string): void {
   point.sr = sm2Update(object(point.sr), score, new Date(now))
   history(point).push({ date: now, event: 'reviewed', score, ...(evidence ? { evidence } : {}) })
+}
+
+export function observedWeakPoint(input: { point: string; topic: string; now: string; confidence?: number; score?: number; factId?: string }): WeakPoint {
+  const { point, topic, now, score, confidence, factId } = input
+  return {
+    ...(factId ? { fact_id: factId } : {}), point, topic, source: 'observed', first_seen: now, last_seen: now,
+    times_seen: 1, improved: false, archived: false, ...(confidence !== undefined ? { confidence } : {}),
+    ...(score !== undefined ? { sr: sm2Update({}, score, new Date(now)) } : {}),
+    history: [{ date: now, event: score !== undefined ? 'reviewed' : 'observed', ...(score !== undefined ? { score } : {}), evidence: point }],
+  }
+}
+
+export function observedStrongPoint(input: { point: string; topic: string; now: string; confidence?: number; factId?: string }): WeakPoint {
+  return { ...(input.factId ? { fact_id: input.factId } : {}), point: input.point, topic: input.topic, source: 'observed', first_seen: input.now, ...(input.confidence !== undefined ? { confidence: input.confidence } : {}) }
 }
 
 export function sm2Update(state: Record<string, unknown>, score: number, today = new Date()): Record<string, unknown> {

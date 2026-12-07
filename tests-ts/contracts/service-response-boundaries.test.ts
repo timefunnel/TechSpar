@@ -37,6 +37,7 @@ class MemoryProfileRepository implements CandidateProfileRepository {
 
 function profileService(repository: CandidateProfileRepository): ProfileService {
   return new ProfileService({
+    context: unavailable as never,
     repository,
     sessions: unavailable as never,
     tasks: unavailable as never,

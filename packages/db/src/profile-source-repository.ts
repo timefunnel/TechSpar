@@ -9,10 +9,10 @@ import {
 } from '@techspar/contracts'
 import {
   AppError, canonicalSyncJson, decodeProfileArtifact, decodeProfileEvent, decodeProfileHistory,
-  defaultProfile, encodeProfileArtifact, encodeProfileEvent, encodeProfileHistory, orderProfileEvents, projectProfileSources,
+  defaultProfile, encodeProfileArtifact, encodeProfileEvent, encodeProfileHistory, orderProfileEvents, profileMemorySourceEntries, projectProfileSources,
   sameSyncEntityContent, type CandidateProfile, type ProfileSourceArtifact, type ProfileSourceEvent,
   type ProfileSourceRepository, type ProfileSourceSnapshot, type ProfileViewMarker,
-  type SourceUnitOfWork, type SourceWriterFence,
+  type SourceUnitOfWork, type SourceWriterFence, type ProfileMemorySourceSnapshot,
 } from '@techspar/core'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
@@ -114,6 +114,7 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
       }
     }
     for (const artifact of artifacts.values()) if (!histories.has(artifact.baseline_id) || artifact.profile_basis.heads.some(id => byId.get(id)?.meta.baseline_id !== artifact.baseline_id)) fail('画像成果缺少原始历史分支或输入事件', 'invalid_profile_reference')
+    this.project(account)
   }
   private emptyHistory(): SyncProfileHistoryCapsule {
     const { name: _, target_role: __, ...profile } = defaultProfile()
@@ -165,6 +166,17 @@ export class BunProfileSourceRepository implements ProfileSourceRepository {
     return { profile: projection.profile, basis, baselines: histories, unacknowledged_baselines: histories.map(value => value.baseline_id).filter(id => !selection.acknowledged_baselines.includes(id)), conflicts: projection.conflicts, pending_artifacts: artifacts.filter(value => !used.has(value.id)) }
   }
   async load(account: string): Promise<CandidateProfile> { return this.snapshot(account).profile }
+  memorySource(account: string): ProfileMemorySourceSnapshot {
+    this.initialize(account)
+    return this.database.transaction(() => {
+      const snapshot = this.project(account), read = (ref: SyncContent['blobs'][number]) => this.blobs.read(account, ref)
+      const source = this.row('profile_baseline', account, snapshot.basis.baseline_id)!
+      const events = this.rows('profile_event', account).map(row => ({ id: row.entity_id, ...decodeProfileEvent(contentOf(row), read) }))
+      const artifacts = this.rows('profile_artifact', account).map(row => ({ id: row.entity_id, ...decodeProfileArtifact(contentOf(row), read) }))
+      const entries = profileMemorySourceEntries({ baseline_id: snapshot.basis.baseline_id, history: decodeProfileHistory(source, read), profile: snapshot.profile, events, artifacts })
+      return { source_hash: hash(entries), basis: snapshot.basis, entries }
+    }).deferred()
+  }
   assertBasis(account: string, expected: SyncProfileBasis): void {
     SyncProfileBasisSchema.parse(expected)
     const snapshot = this.snapshot(account)

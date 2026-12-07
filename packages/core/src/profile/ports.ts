@@ -33,6 +33,7 @@ export interface ProfileSourceRepository {
   preserveArtifact(userId: string, artifactId: string, expected: SyncProfileBasis, body: SyncProfileArtifactBody, meta: Pick<SyncProfileArtifactPayload, 'input_manifest_hash' | 'accepted_at' | 'model_identity'>): ProfileSourceArtifact
   appendEvent(userId: string, eventId: string, expected: SyncProfileBasis, body: SyncProfileEventBody, occurredAt: string): void
   viewed(userId: string, marker: ProfileViewMarker): void
+  memorySource(userId: string): ProfileMemorySourceSnapshot
 }
 
 export type ProfileMemoryEntry = {
@@ -46,6 +47,18 @@ export type ProfileMemoryEntry = {
 }
 
 export type ProfileMemorySearchResult = Omit<ProfileMemoryEntry, 'embedding' | 'metadata'> & { score: number }
+export type ProfileMemorySourceEntry = Omit<ProfileMemoryEntry, 'embedding'> & { source_id: string }
+export type ProfileMemorySourceSnapshot = { source_hash: string; basis: SyncProfileBasis; entries: ProfileMemorySourceEntry[] }
+export type ProfileIndexFence = { generation: string; operation_id: string; source_hash: string; configuration_hash: string }
+export type ProfileMemoryIndexStatus = { status: 'missing' | 'building' | 'ready' | 'stale' | 'error'; source_hash: string | null; configuration_hash: string | null; index_version: number; dimension: number | null; entry_count: number; error: string | null }
+export interface ProfileMemoryIndexStore {
+  begin(userId: string, sourceHash: string, configurationHash: string): ProfileIndexFence
+  finish(userId: string, fence: ProfileIndexFence, entries: readonly (ProfileMemorySourceEntry & { embedding: Float32Array })[]): void
+  fail(userId: string, fence: ProfileIndexFence, error: string): boolean
+  invalidate(userId: string): void
+  status(userId: string, sourceHash: string, configurationHash: string): ProfileMemoryIndexStatus
+  read(userId: string, sourceHash: string, configurationHash: string): Array<ProfileMemorySourceEntry & { embedding: Float32Array }>
+}
 
 export interface ProfileVectorMemoryPort {
   appendProfileMemories(input: { userId: string; entries: readonly ProfileMemoryEntry[] }): Promise<void>
@@ -65,6 +78,7 @@ export interface ProfileUseCases {
 }
 
 export type ProfileDependencies = {
+  context(userId: string, operation: string): RequestContext
   repository: CandidateProfileRepository
   sessions: InterviewSessionRepository
   tasks: PersistentTaskDispatcher

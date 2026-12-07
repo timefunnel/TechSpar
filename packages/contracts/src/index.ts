@@ -246,3 +246,4 @@ export type CopilotClientMessage = z.infer<typeof CopilotClientMessageSchema>
 export type SettingsViewContract = z.infer<typeof SettingsViewSchema>
 
 export * from './sync-profile.ts'
+export * from './profile-index.ts'

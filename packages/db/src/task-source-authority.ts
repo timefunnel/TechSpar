@@ -46,7 +46,7 @@ export class BunTaskSourceAuthority implements TaskSourceHooks {
     execution.addGuard(assertAuthority)
     const guard = () => { execution.assertActive(); return true }
     return this.scope.run({ accountId: task.user_id, authVersion: authority.auth_version, expiresAt: authority.expires_at,
-      ...(authority.web_session_id ? { webSessionId: authority.web_session_id } : {}), guard, task: { token, fences: authority.fences } }, async () => {
+      ...(authority.web_session_id ? { webSessionId: authority.web_session_id } : {}), signal: execution.signal, guard, task: { token, fences: authority.fences } }, async () => {
       if (!this.scope.permits(task.user_id)) throw new AppError('任务执行前的源授权已失效', 401, 'source_writer_revoked')
       for (const fence of authority.fences) this.sessions.verify(task.user_id, fence.key.id)
       return action()

@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import {
   ProfileFactIdSchema, ProfileStoredViewMarkerSchema, SyncAccountIdSchema, SyncProfileBaselinePayloadSchema,
-  SyncProfileHistoryCapsuleSchema, type SyncProfileHistoryCapsule,
+  SyncProfileHistoryCapsuleSchema, type SyncProfileHistoryCapsule, type SyncProfileLegacyMemoryText,
 } from '@techspar/contracts'
-import { AppError, canonicalSyncJson, defaultProfile, type CandidateProfile } from '@techspar/core'
+import { AppError, assertJsonStructure, canonicalSyncJson, defaultProfile, type CandidateProfile } from '@techspar/core'
 import { sourceLegacyUuid } from './resume-source-migration.ts'
 
 type File = { relativePath: string; hash: string; size: number; kind: 'profile' | 'recovery' | 'os_metadata' }
@@ -19,13 +19,14 @@ const canonical = (value: unknown) => canonicalSyncJson(value as Parameters<type
 function fail(message: string, code = 'source_migration_invalid_file'): never { throw new AppError(message, 409, code) }
 
 /** Classifies one legacy file. Unsupported fields stop activation; the original bytes remain in the backup. */
-export function decodeLegacyProfile(bytes: Uint8Array | undefined, accountId: string, historicalSessionIds: readonly string[]): Omit<PreparedProfileAccount, 'accountId' | 'files' | 'historicalSessionIds'> {
+export function decodeLegacyProfile(bytes: Uint8Array | undefined, accountId: string, historicalSessionIds: readonly string[], legacyMemoryText: readonly SyncProfileLegacyMemoryText[] = []): Omit<PreparedProfileAccount, 'accountId' | 'files' | 'historicalSessionIds'> {
   let value: unknown = defaultProfile()
   if (bytes) {
     try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
     catch { fail('旧画像 UTF-8 或 JSON 无效，原文件保留') }
   }
   if (!object(value)) fail('旧画像不是 JSON 对象，原文件保留')
+  assertJsonStructure(value)
   const allowed = new Set([...Object.keys(defaultProfile()), 'view_marker', 'due_reviews', 'session_extractions', '_pending_memory', '_drill_applied_attempts'])
   if (Object.keys(value).some(key => !allowed.has(key))) fail('旧画像含未分类的未知字段，原文件保留，请先核对材料')
   const profile = { ...defaultProfile(), ...value }
@@ -51,12 +52,11 @@ export function decodeLegacyProfile(bytes: Uint8Array | undefined, accountId: st
   if (Object.values(attempts).some(applied => applied !== true)) fail('旧画像练习去重边界无法识别，原材料保留')
   if (dueReviews !== undefined && (!Array.isArray(dueReviews) || dueReviews.some(item => !object(item) || Object.keys(item).some(key => !['point', 'topic', 'next_review'].includes(key)) || typeof item.point !== 'string'))) fail('旧画像到期摘要含未识别材料，原文件保留')
   const capsule = SyncProfileHistoryCapsuleSchema.safeParse({
-    profile: historicalSource, covered_sessions: [...covered].sort(), unproven_sessions: bytes ? [...new Set(historicalSessionIds)].filter(id => !covered.has(id)).sort() : [],
+    profile: historicalSource, covered_sessions: [...covered].sort(), unproven_sessions: bytes || legacyMemoryText.length ? [...new Set([...historicalSessionIds, ...legacyMemoryText.flatMap(item => item.session_id ? [item.session_id] : [])])].filter(id => !covered.has(id)).sort() : [],
     covered_drill_attempts: Object.keys(attempts).sort(), accepted_extractions: extractions, accepted_memory_text: pending,
+    ...(legacyMemoryText.length ? { legacy_memory_text: legacyMemoryText } : {}),
   })
   if (!capsule.success) fail('旧画像含未支持字段、无效事实或不完整的已接受成果，原文件保留')
-  const factIds = [...capsule.data.profile.weak_points, ...capsule.data.profile.strong_points].map(point => point.fact_id)
-  if (new Set(factIds).size !== factIds.length) fail('旧画像有重复事实身份，原材料保留')
   if (new TextEncoder().encode(canonical(capsule.data)).byteLength > 50 * 1024 * 1024) fail('旧画像历史材料超过 50 MiB，原文件保留', 'source_migration_capacity')
   return { capsule: capsule.data, identity: { name: identity.name, target_role: identity.target_role }, ...(viewMarker !== undefined ? { viewMarker: ProfileStoredViewMarkerSchema.strict().parse(viewMarker) } : {}) }
 }
@@ -67,8 +67,9 @@ async function entries(path: string) {
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error }
 }
 /** Full stopped-writer preflight; fact mappings and historical boundaries are stable across resumed runs. */
-export async function prepareLegacyProfileSources(dataDir: string, accounts: readonly string[], sessions: ReadonlyMap<string, readonly string[]>): Promise<PreparedProfileAccount[]> {
+export async function prepareLegacyProfileSources(dataDir: string, accounts: readonly string[], sessions: ReadonlyMap<string, readonly string[]>, legacyMemory: ReadonlyMap<string, readonly SyncProfileLegacyMemoryText[]> = new Map()): Promise<PreparedProfileAccount[]> {
   const known = new Set(accounts), result = new Map<string, PreparedProfileAccount>()
+  if ([...legacyMemory.keys()].some(account => !known.has(account))) fail('旧画像记忆文本缺少账户归属，原数据库保留', 'source_migration_account_mapping_required')
   for (const entry of await entries(join(dataDir, 'users'))) {
     if (entry.isFile()) continue
     if (!entry.isDirectory() || !SyncAccountIdSchema.safeParse(entry.name).success) fail('旧画像账户目录无效，原材料保留', 'source_migration_invalid_path')
@@ -84,8 +85,8 @@ export async function prepareLegacyProfileSources(dataDir: string, accounts: rea
       if (kind === 'profile') profileBytes = bytes
       files.push({ relativePath: `users/${account}/profile/${file.name}`, hash: createHash('sha256').update(bytes).digest('hex'), size: bytes.byteLength, kind })
     }
-    if (known.has(account)) result.set(account, { accountId: account, files: files.sort((a, b) => a.relativePath < b.relativePath ? -1 : 1), historicalSessionIds: [...sessions.get(account) ?? []].sort(), ...decodeLegacyProfile(profileBytes, account, sessions.get(account) ?? []) })
+    if (known.has(account)) result.set(account, { accountId: account, files: files.sort((a, b) => a.relativePath < b.relativePath ? -1 : 1), historicalSessionIds: [...sessions.get(account) ?? []].sort(), ...decodeLegacyProfile(profileBytes, account, sessions.get(account) ?? [], legacyMemory.get(account) ?? []) })
   }
-  for (const account of accounts) if (!result.has(account)) result.set(account, { accountId: account, files: [], historicalSessionIds: [...sessions.get(account) ?? []].sort(), ...decodeLegacyProfile(undefined, account, sessions.get(account) ?? []) })
+  for (const account of accounts) if (!result.has(account)) result.set(account, { accountId: account, files: [], historicalSessionIds: [...sessions.get(account) ?? []].sort(), ...decodeLegacyProfile(undefined, account, sessions.get(account) ?? [], legacyMemory.get(account) ?? []) })
   return [...result.values()].sort((a, b) => a.accountId < b.accountId ? -1 : 1)
 }
