@@ -23,7 +23,10 @@ type Topics = Record<string, TopicInfo>;
 interface CoreFile {
   filename: string;
   content: string;
+  document_id?: string;
 }
+// Older file-backed servers have unique filenames; migrated sources provide stable document IDs.
+const fileKey = (file: CoreFile) => file.document_id ?? file.filename;
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -39,6 +42,7 @@ export default function Knowledge() {
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
   const [editContent, setEditContent] = useState<Record<string, string>>({});
   const [coreSaving, setCoreSaving] = useState<string | null>(null);
+  const [coreSavePending, setCoreSavePending] = useState<string | null>(null);
   const [coreEditing, setCoreEditing] = useState<string | null>(null);
 
   const [highFreq, setHighFreq] = useState("");
@@ -80,9 +84,10 @@ export default function Knowledge() {
     try {
       const files = (await getCoreKnowledge(topic)) as unknown as CoreFile[];
       setCoreFiles(files);
-      setExpandedFile(files[0]?.filename ?? null);
+      setExpandedFile(files[0] ? fileKey(files[0]) : null);
       setCoreEditing(null);
-      setEditContent(Object.fromEntries(files.map((file) => [file.filename, file.content])));
+      setEditContent(Object.fromEntries(files.map((file) => [fileKey(file), file.content])));
+      return files;
     } catch { setCoreFiles([]); }
   }, []);
 
@@ -95,9 +100,9 @@ export default function Knowledge() {
         const files = filesData as unknown as CoreFile[];
         const highFreqContent = (highFreqData as unknown as { content?: string | null }).content || "";
         setCoreFiles(files);
-        setExpandedFile(files[0]?.filename ?? null);
+        setExpandedFile(files[0] ? fileKey(files[0]) : null);
         setCoreEditing(null);
-        setEditContent(Object.fromEntries(files.map((file) => [file.filename, file.content])));
+        setEditContent(Object.fromEntries(files.map((file) => [fileKey(file), file.content])));
         setHighFreq(highFreqContent);
         setHighFreqDraft(highFreqContent);
         setHfEditing(false);
@@ -112,14 +117,18 @@ export default function Knowledge() {
     return () => { active = false; };
   }, [selected]);
 
-  const handleSaveCore = async (filename: string) => {
+  const handleSaveCore = async (file: CoreFile) => {
     if (!selected) return;
-    setCoreSaving(filename);
+    const key = fileKey(file), draft = editContent[key] ?? file.content;
+    setCoreSaving(null);
+    setCoreSavePending(key);
     try {
-      await updateCoreKnowledge(selected, filename, editContent[filename] || "");
-      setCoreFiles((prev) => prev.map((f) => f.filename === filename ? { ...f, content: editContent[filename] } : f));
+      await updateCoreKnowledge(selected, file.filename, draft, file.document_id);
+      setCoreFiles((prev) => prev.map((f) => fileKey(f) === key ? { ...f, content: draft } : f));
       setCoreEditing(null);
+      setCoreSaving(key);
     } catch (e) { alert("保存失败: " + errorMessage(e)); }
+    setCoreSavePending(null);
     setTimeout(() => setCoreSaving(null), 1500);
   };
 
@@ -147,13 +156,14 @@ export default function Knowledge() {
     } catch (e) { alert("创建失败: " + errorMessage(e)); }
   };
 
-  const handleDeleteFile = async (filename: string) => {
+  const handleDeleteFile = async (file: CoreFile) => {
     if (!selected) return;
-    if (!confirm(`确定删除「${filename}」？此操作不可撤销。`)) return;
+    const key = fileKey(file);
+    if (!confirm(`确定删除「${file.filename}」？此操作不可撤销。`)) return;
     try {
-      await deleteCoreKnowledge(selected, filename);
-      setCoreFiles((prev) => prev.filter((f) => f.filename !== filename));
-      if (expandedFile === filename) setExpandedFile(null);
+      await deleteCoreKnowledge(selected, file.filename, file.document_id);
+      setCoreFiles((prev) => prev.filter((f) => fileKey(f) !== key));
+      if (expandedFile === key) setExpandedFile(null);
     } catch (e) { alert("删除失败: " + errorMessage(e)); }
   };
 
@@ -170,8 +180,9 @@ export default function Knowledge() {
         failed.push(`${file.name}: ${errorMessage(e)}`);
       }
     }
-    await loadCore(selected);
-    if (lastUploaded) setExpandedFile(lastUploaded);
+    const loaded = await loadCore(selected);
+    const uploaded = loaded?.find(file => file.filename === lastUploaded);
+    if (uploaded) setExpandedFile(fileKey(uploaded));
     if (failed.length) alert("以下文件导入失败:\n" + failed.join("\n"));
     setUploading(false);
   };
@@ -181,8 +192,9 @@ export default function Knowledge() {
     setGenerating(true);
     try {
       await generateKnowledge(selected);
-      await loadCore(selected);
-      setExpandedFile("README.md");
+      const loaded = await loadCore(selected);
+      const readme = loaded?.find(file => file.filename === "README.md");
+      if (readme) setExpandedFile(fileKey(readme));
     } catch (e) { alert("生成失败: " + errorMessage(e)); }
     setGenerating(false);
   };
@@ -322,48 +334,48 @@ export default function Knowledge() {
               ) : (
                 <div className="flex flex-col gap-3 stagger-children">
                   {coreFiles.map((f) => (
-                    <Card key={f.filename} className="overflow-hidden">
+                    <Card key={fileKey(f)} className="overflow-hidden">
                       <div
                         className="flex justify-between items-center px-4 py-3 cursor-pointer text-sm font-medium hover:bg-hover/50 transition-colors"
-                        onClick={() => { setExpandedFile(expandedFile === f.filename ? null : f.filename); setCoreEditing(null); }}
+                        onClick={() => { setExpandedFile(expandedFile === fileKey(f) ? null : fileKey(f)); setCoreEditing(null); }}
                       >
                         <span>{f.filename}</span>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs text-dim flex items-center gap-1">{expandedFile === f.filename ? <ChevronDown size={14} /> : <ChevronRight size={14} />} {(f.content?.length || 0)} 字</span>
+                          <span className="text-xs text-dim flex items-center gap-1">{expandedFile === fileKey(f) ? <ChevronDown size={14} /> : <ChevronRight size={14} />} {(f.content?.length || 0)} 字</span>
                           <button
                             className="text-dim cursor-pointer p-1 rounded opacity-50 hover:text-red hover:opacity-100 transition-all"
                             title="删除文件"
-                            onClick={(e) => { e.stopPropagation(); handleDeleteFile(f.filename); }}
+                            onClick={(e) => { e.stopPropagation(); handleDeleteFile(f); }}
                           ><X size={14} /></button>
                         </div>
                       </div>
-                      {expandedFile === f.filename && (
+                      {expandedFile === fileKey(f) && (
                         <div className="border-t border-border p-4 animate-fade-in">
-                          {coreEditing === f.filename ? (
+                          {coreEditing === fileKey(f) ? (
                             <>
                               <textarea
                                 className="w-full min-h-[300px] p-3 rounded-lg border border-border bg-bg text-text text-[13px] font-mono leading-relaxed resize-y focus:outline-none focus:border-primary"
-                                value={editContent[f.filename] ?? f.content}
-                                onChange={(e) => setEditContent((prev) => ({ ...prev, [f.filename]: e.target.value }))}
+                                value={editContent[fileKey(f)] ?? f.content}
+                                onChange={(e) => setEditContent((prev) => ({ ...prev, [fileKey(f)]: e.target.value }))}
                                 autoFocus
                               />
                               <div className="flex gap-2 mt-3 justify-end">
-                                <Button variant="outline" size="sm" onClick={() => { setEditContent((prev) => ({ ...prev, [f.filename]: f.content })); setCoreEditing(null); }}>取消</Button>
-                                <Button variant="gradient" size="sm" onClick={() => handleSaveCore(f.filename)}>保存</Button>
+                                <Button variant="outline" size="sm" onClick={() => { setEditContent((prev) => ({ ...prev, [fileKey(f)]: f.content })); setCoreEditing(null); }}>取消</Button>
+                                <Button variant="gradient" size="sm" disabled={coreSavePending === fileKey(f)} onClick={() => handleSaveCore(f)}>{coreSavePending === fileKey(f) ? "保存中…" : "保存"}</Button>
                               </div>
                             </>
                           ) : (
                             <>
-                              {(editContent[f.filename] ?? f.content)?.trim() ? (
+                              {(editContent[fileKey(f)] ?? f.content)?.trim() ? (
                                 <div className="md-content text-sm leading-6 text-text">
-                                  <ReactMarkdown>{editContent[f.filename] ?? f.content}</ReactMarkdown>
+                                  <ReactMarkdown>{editContent[fileKey(f)] ?? f.content}</ReactMarkdown>
                                 </div>
                               ) : (
                                 <div className="text-dim text-sm py-6 text-center">空文件，点「编辑」添加内容</div>
                               )}
                               <div className="flex gap-2 mt-3 justify-end items-center">
-                                {coreSaving === f.filename && <span className="text-xs text-green mr-1">已保存</span>}
-                                <Button variant="outline" size="sm" onClick={() => setCoreEditing(f.filename)}>编辑</Button>
+                                {coreSaving === fileKey(f) && <span className="text-xs text-green mr-1">已保存</span>}
+                                <Button variant="outline" size="sm" onClick={() => setCoreEditing(fileKey(f))}>编辑</Button>
                               </div>
                             </>
                           )}

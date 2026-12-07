@@ -11,6 +11,7 @@ export * from './drill-learning.ts'
 export * from './drill-teaching.ts'
 export * from './sync.ts'
 export * from './sync-resume.ts'
+export * from './sync-knowledge.ts'
 export * from './sync-auth.ts'
 
 const UploadedFileSchema = z.instanceof(File).meta({ type: 'string', format: 'binary' })
@@ -129,7 +130,8 @@ export const QuotaStatusSchema = z.object({
 export const TopicSchema = z.object({ name: z.string(), icon: z.string(), dir: z.string() })
 export const TopicMapSchema = z.record(z.string(), TopicSchema)
 export const CreateTopicSchema = z.object({ name: z.string(), icon: z.string().optional(), key: z.string().optional() })
-export const KnowledgeFileSchema = z.object({ filename: z.string(), content: z.string() })
+export const UpdateTopicSchema = z.strictObject({ name: z.string().trim().min(1).max(500).optional(), icon: z.string().max(200).optional() }).refine(value => Object.keys(value).length > 0, 'Provide a topic name or icon')
+export const KnowledgeFileSchema = z.object({ filename: z.string(), content: z.string(), document_id: z.string().uuid().optional() })
 export const KnowledgeFilesSchema = z.array(KnowledgeFileSchema)
 export const KnowledgeContentSchema = z.object({ content: z.string().default('') })
 export const CreateKnowledgeSchema = z.object({ filename: z.string(), content: z.string().default('') })

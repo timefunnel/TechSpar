@@ -49,23 +49,23 @@ export class KnowledgeService implements KnowledgeUseCases {
     const userId = this.userId(context)
     const name = input.name.trim()
     if (!name) throw new AppError('name is required', 400)
-    let key = (input.key || '').trim().replace(/[^a-zA-Z0-9_-]/g, '')
+    let key = (input.key || '').trim()
+    if (key && !/^[A-Za-z0-9_-]{1,200}$/.test(key)) throw new AppError('主题标识只允许字母、数字、下划线和连字符，最多 200 个字符', 400)
     if (!key) key = this.deps.ids.next()
-    const topics = await this.deps.store.loadTopics(userId)
-    if (topics[key]) throw new AppError(`Topic '${key}' already exists`, 409)
-    topics[key] = { name, icon: (input.icon || '📝').trim(), dir: key }
-    await this.deps.store.saveTopics(userId, topics)
-    await this.deps.store.ensureTopic(userId, key, name)
+    await this.deps.store.loadTopics(userId)
+    await this.deps.store.createTopic(userId, key, { name, icon: (input.icon || '📝').trim() })
     return { ok: true as const, key }
   }
 
   async deleteTopic(context: RequestContext, key: string) {
     const userId = this.userId(context)
-    const topics = await this.deps.store.loadTopics(userId)
-    if (!topics[key]) throw new AppError(`Topic '${key}' not found`, 404)
-    delete topics[key]
-    await this.deps.store.saveTopics(userId, topics)
+    if (!await this.deps.store.removeTopic(userId, key)) throw new AppError(`Topic '${key}' not found`, 404)
     await this.deps.index.invalidateTopic(userId, key)
+    return { ok: true as const }
+  }
+  async updateTopic(context: RequestContext, key: string, patch: { name?: string; icon?: string }) {
+    if (Object.keys(patch).length === 0 || Object.keys(patch).some(field => field !== 'name' && field !== 'icon') || patch.name !== undefined && !patch.name.trim()) throw new AppError('请提供有效的主题名称或图标', 400)
+    await this.deps.store.updateTopic(this.userId(context), key, { ...(patch.name === undefined ? {} : { name: patch.name.trim() }), ...(patch.icon === undefined ? {} : { icon: patch.icon }) })
     return { ok: true as const }
   }
 
@@ -88,10 +88,10 @@ export class KnowledgeService implements KnowledgeUseCases {
     return { ok: true as const, filename }
   }
 
-  async updateCore(context: RequestContext, topic: string, filename: string, content: string) {
+  async updateCore(context: RequestContext, topic: string, filename: string, content: string, documentId?: string) {
     const [userId, meta] = await this.topic(context, topic)
     try {
-      await this.deps.store.writeCore(userId, meta.dir, filename, content, 'replace')
+      await this.deps.store.writeCore(userId, meta.dir, filename, content, 'replace', documentId)
     } catch (error) {
       if (errorCode(error) === 'ENOENT') throw new AppError(`File not found: ${filename}`, 404)
       throw error
@@ -100,9 +100,9 @@ export class KnowledgeService implements KnowledgeUseCases {
     return { ok: true as const }
   }
 
-  async deleteCore(context: RequestContext, topic: string, filename: string) {
+  async deleteCore(context: RequestContext, topic: string, filename: string, documentId?: string) {
     const [userId, meta] = await this.topic(context, topic)
-    if (!(await this.deps.store.deleteCore(userId, meta.dir, filename))) throw new AppError(`File not found: ${filename}`, 404)
+    if (!(await this.deps.store.deleteCore(userId, meta.dir, filename, documentId))) throw new AppError(`File not found: ${filename}`, 404)
     await this.deps.index.invalidateTopic(userId, topic)
     return { ok: true as const }
   }

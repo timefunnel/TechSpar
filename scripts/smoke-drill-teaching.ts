@@ -82,7 +82,7 @@ const forbidden = new Proxy({}, { get() { return () => { throw new Error('验收
 const profile = new ProfileService({ repository, sessions, ai, embeddings: forbidden, vectors: forbidden, tasks: forbidden, resume: forbidden, knowledgeStore: forbidden } as unknown as ProfileDependencies)
 let reference: string = cases.sequence.reference
 const knowledgeStore: ProfileDependencies['knowledgeStore'] = {
-  async loadTopics() { return { java: { name: '合成知识验收', icon: '', dir: 'java' } } }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {},
+  async loadTopics() { return { java: { name: '合成知识验收', icon: '', dir: 'java' } } }, async sourceRevision() { return undefined }, async saveTopics() {}, async createTopic() {}, async updateTopic() {}, async removeTopic() { return false }, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {},
 }
 const service = new DrillLearningService({ sessions, profile, ai, ids: { next: () => crypto.randomUUID() }, knowledge: { async context() { return reference } }, knowledgeStore })
 const pass = (name: string) => { report.passed.push(name); console.log('PASS', name) }

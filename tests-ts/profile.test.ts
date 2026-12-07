@@ -53,7 +53,7 @@ async function fixture(replies: string[]) {
     async get() { return undefined },
   }
   const resume: ProfileDependencies['resume'] = { async status() { return { has_resume: false } }, async editorState() { return { schema_version: 1, revision: 0, resumes: {}, active_resume_id: null, updated_at: '' } }, async saveEditorState() { throw new Error() }, async file() { throw new Error() }, async upload() { throw new Error() }, async delete() { throw new Error() }, async text() { return '' }, async parse() { throw new Error() }, async evaluate() { throw new Error() }, async optimize() { throw new Error() }, async transcribe() { throw new Error() } }
-  const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return {} }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
+  const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return {} }, async sourceRevision() { return undefined }, async saveTopics() {}, async createTopic() {}, async updateTopic() {}, async removeTopic() { return false }, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
   const service = new ProfileService({ repository, sessions, tasks, ai, embeddings, vectors, resume, knowledgeStore })
   return { service, repository, sessions, vectors, embeddings, embeddingInputs }
 }

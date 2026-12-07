@@ -33,7 +33,7 @@ async function fixture(replies: string[] = []) {
   const forbidden = new Proxy({}, { get() { return () => { throw new Error('unexpected profile provider call') } } })
   const profile = new ProfileService({ repository, sessions, ai, embeddings: forbidden, vectors: forbidden, tasks: forbidden, resume: forbidden, knowledgeStore: forbidden } as unknown as ProfileDependencies)
   let date = new Date('2026-10-13T10:00:00Z'); let counter = 0; let knowledge = '合成测试资料：讨论消息幂等、并发与失败边界。'
-  const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return { java: { name: 'Java 后端', icon: '', dir: 'java' } } }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
+  const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return { java: { name: 'Java 后端', icon: '', dir: 'java' } } }, async sourceRevision() { return undefined }, async saveTopics() {}, async createTopic() {}, async updateTopic() {}, async removeTopic() { return false }, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
   const service = new DrillLearningService({ sessions, profile, ai, ids: { next() { return 'learning-' + ++counter } }, knowledge: { async context() { return knowledge } }, knowledgeStore, clock: () => date })
   return { service, sessions, repository, profile, ai, setDate(value: string) { date = new Date(value) }, setKnowledge(value: string) { knowledge = value } }
 }

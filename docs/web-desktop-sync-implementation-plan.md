@@ -57,7 +57,7 @@
 | 改密码只修改密码哈希，JWT 校验只返回用户 ID | 增加可撤销会话、授权版本和设备授权 | [auth-service.ts](../packages/core/src/account/auth-service.ts)、[http/context.ts](../apps/api/src/http/context.ts) |
 | 任务已有租约，续租失败未传播至 handler；源写在任务 complete 之前 | 源提交增加任务代际校验，防过期 worker 晚到写入 | [task-queue.ts](../packages/core/src/interview/task-queue.ts) |
 | 个人归档仅覆盖五张业务表 | 归档兼容需单独升级，不能作为实时同步实现 | [data-migration-repository.ts](../packages/db/src/data-migration-repository.ts) |
-| macOS 社区工作流明确关闭签名自动发现 | 增加并验证签名、公证及升级凭据访问路线 | [desktop-dmg.yml](../.github/workflows/desktop-dmg.yml) |
+| macOS 社区工作流明确关闭签名自动发现 | 用户已选择沿用社区包，验收同 SHA 安装、升级与 OS 凭据恢复 | [desktop-dmg.yml](../.github/workflows/desktop-dmg.yml) |
 
 以上为源码事实，不表示核查过当前生产数据、配置或实际安装包。
 
@@ -283,13 +283,13 @@ UI 分开显示：本地保存、待同步数量、云端确认时间、附件�
 
 | 阶段 | 交付与依赖 | 放行条件 / 测试组 |
 | --- | --- | --- |
-| R0：冻结范围和 PoC | 源写清单、实体/引用/schema、授权组件、Bun/Electron 能力、总容量、签名路线；不接真实账户 | 每个源入口能定位；授权与 OS 存储兼容可证明；所有剩余假设登记 |
+| R0：冻结范围和 PoC | 源写清单、实体/引用/schema、授权组件、Bun/Electron 能力、总容量、社区包分发路线；不接真实账户 | 每个源入口能定位；授权与 OS 存储兼容可证明；所有剩余假设登记 |
 | R1：事务和复制内核 | UoW、source commit、版本、draft/outbox、receipt、changes、shadow、snapshot、epoch；合成实体 | T01–T16、模型测试通过；故障前后状态可解释，不接真实数据 |
 | R2：授权和宿主隔离 | Web 会话、配对、设备令牌/撤销、主进程凭据、sidecar capability、IPC/loopback | S01–S13、桌面 D01–D04；未过门禁保持真实账户同步关闭 |
 | R3：迁移与首个闭环 | 简历、PDF、主题/知识文档、两项偏好；迁移、首次对齐、冲突页面、自动调度 | M01–M09、B01–B05、U01–U08；闭环只宣称上述业务已支持 |
 | R4：完整普通业务 | 历史/恢复状态、个人文档/消息、画像事实/基线、Copilot 成果、导入恢复兼容；任务源 fencing | B06–B13、T17–T20、M10–M12；所有普通业务矩阵覆盖后才称业务双向完成 |
 | R5：活动会话与优化 | 按模式 checkpoint/交接/分支；根据实测再加入续传/性能优化 | A01–A05、P01–P05；每模式单独列支持与限制 |
-| R6：候选验收 | 全量现有回归、合成三副本 E2E、同 SHA API/Web/macOS 产物、签名/升级验收 | 全套测试无未解释失败；真实账户分发门禁已满足 |
+| R6：候选验收 | 全量现有回归、合成三副本 E2E、同 SHA API/Web/macOS 产物、社区包安装/升级验收 | 全套测试无未解释失败；真实账户分发门禁已满足 |
 | 正式发布 | 用户另行明确要求后，按现有运维手册做隔离验证和一致备份、发布/回滚 | 精确 SHA、release tag、已隔离验证的同一 digest；不由本规划获得授权 |
 
 R1 和 R2 的设计依赖可分别分析，但实际提交与验证按本表排队，不因赶进度跳过门禁。R3 是有用的最小闭环，**不等于用户要求的全业务同步已完成**。不在没有运行证据时承诺人天、固定日期或性能达标。
@@ -307,8 +307,8 @@ R1 和 R2 的设计依赖可分别分析，但实际提交与验证按本表排�
 | Hono 集成 | 真实 createApp/Bun HTTP/SSE；测试专用受信本地 TLS/代理配置 | 接口/schema、Cookie/CSRF、设备授权、分页、大小、事件断开 |
 | 多副本与故障 | S + D1 + D2 独立进程/DB/目录；可控网络代理 | drop/duplicate/delay/reorder、SIGKILL、响应未知、事务边界与恢复 |
 | React 流程 | 复用 `frontend/tests/setup-dom.ts` 的 Bun + happy-dom | 保存/同步状态、冲突、首次对齐、账号切换和编辑草稿保全 |
-| Electron 原生 | 主进程单元 + macOS 实机/CI 集成 | IPC 来源、OS 凭据、授权回调、休眠/重启、签名包升级 |
-| 发布候选 | 现有 CI + macOS 工作流 +后续隔离业务探针 | 同完整 SHA、产物资源、签名、公证、安装启动；不在生产重复跑全量 CI |
+| Electron 原生 | 主进程单元 + macOS 实机/CI 集成 | IPC 来源、OS 凭据、授权回调、休眠/重启、社区包升级 |
+| 发布候选 | 现有 CI + macOS 工作流 +后续隔离业务探针 | 同完整 SHA、社区产物资源、校验和、安装启动与升级；不在生产重复跑全量 CI |
 
 测试中的本地 CA/目的地、私有目录与启动覆盖仅在明确的测试宿主注入；生产代码不增加 `ignore TLS`、HTTP 云端降级或任意 URL 代理开关。SIGKILL 证明进程中断恢复，不能单独证明所有断电/磁盘故障语义。
 
@@ -417,7 +417,7 @@ R1 和 R2 的设计依赖可分别分析，但实际提交与验证按本表排�
 | D01 | macOS safeStorage 加密、解密、文件损坏、访问被拒 | 正确保护或明确暂停；无明文 fallback |
 | D02 | 正常/恶意 loopback 回调，错误 state 后再合法回调 | 合法授权可继续；listener 超时/完成后释放，无残留秘密 |
 | D03 | 原生 IPC、sidecar 退出/重启、启动 capability 换代 | 非可信请求拒绝；过期启动能力失效；pending 保留 |
-| D04 | 正式签名包首次安装与同应用 ID 升级；核对公证和凭据访问 | 同 SHA 产物，启动可用，合法密文可恢复；旧数据不丢 |
+| D04 | 社区未签名包首次安装与同应用 ID 升级；核对校验和、凭据访问及同步 | 同 SHA 产物，启动可用，合法密文可恢复；旧数据不丢 |
 | A01 | 在线 writer 交接，原 writer 晚到保存/AI 返回 | 新 generation 唯一生效，旧成果保全为候选 |
 | A02 | 原 writer 离线继续，另一端显式建立分支，再重连 | 不伪造全球互斥，两分支可恢复 |
 | A03 | 检查每个模式 checkpoint 的输入、消息、游标和关联状态 | 能复现受支持模式继续点；不支持模式明确只读/分支 |
@@ -471,13 +471,13 @@ bun run build:desktop:main
 git diff --check
 ```
 
-候选 CI 在现有 backend/frontend jobs 加入同步覆盖和生成契约一致性检查；Electron 模拟测试不能代替 D04 原生验收。macOS 应用目录、DMG、ZIP 仍由 GitHub Actions 生成，本机不运行 `pack:desktop`、`dist:desktop:mac-arm64`、`check` 或 `check:desktop`。签名/公证路线需冻结并实测，不将目前 unsigned workflow 成功当成真实账户同步分发验收。
+候选 CI 在现有 backend/frontend jobs 加入同步覆盖和生成契约一致性检查；Electron 模拟测试不能代替 D04 原生验收。macOS 应用目录、DMG、ZIP 仍由 GitHub Actions 生成，本机不运行 `pack:desktop`、`dist:desktop:mac-arm64`、`check` 或 `check:desktop`。用户已选择沿用未签名社区包；工作流成功仍需补齐同 SHA 的实际安装、升级及同步验收，不据工作流结果宣称实机通过。
 
 ### 5.8 失败处理与验收记录
 
 每次记录完整 SHA、schema/protocol、宿主/OS、case/seed、预期/实际、故障注入点、源/队列/冲突摘要和清理结果。断言失败必须失败退出，不能 catch 后返回成功、跳过关键用例或自动换数据源。
 
-通过标准是各阶段矩阵和既有相关回归全部通过，迁移材料可恢复，未确认编辑无丢失，复制不导致额外业务执行，macOS 同 SHA 签名产物可安装升级。实机或配置条件不足的用例标为“未验证”，不能标通过。
+通过标准是各阶段矩阵和既有相关回归全部通过，迁移材料可恢复，未确认编辑无丢失，复制不导致额外业务执行，macOS 同 SHA 社区产物可安装升级并恢复 OS 加密凭据。实机或配置条件不足的用例标为“未验证”，不能标通过。
 
 本次只有文档改动，因此本轮只校验 UTF-8、Markdown 内部链接、路径、内容一致性和改动范围；不运行不存在的同步测试，也不把编译通过当成同步功能已实现。
 
@@ -488,7 +488,7 @@ git diff --check
 | 用户选择离线双向 | 已确认 | 按本方案实施，不再重复询问模式 |
 | 全普通业务同步，活动会话逐模式接力 | 本方案默认边界；跨端接力能力待逐项设计 | R0 冻结实体清单，R5 单独交付 |
 | OAuth/DPoP 组件兼容与锁定版本 | 未做 PoC，不宣称已有服务 | R0；不通过则先解决同一协议路线 |
-| 正式 macOS 签名、公证与升级凭据访问 | 现有社区 workflow 未签名；私密 CI/证书能力未核查 | R0/R2/R6；证书不入库 |
+| macOS 社区包安装、升级与凭据访问 | 用户已明确选择沿用未签名社区 workflow；同 SHA 实机验收待完成 | R2/R6；DMG/ZIP 由 GitHub Actions 生成 |
 | 实际存储/备份加密与恢复密钥 | 未核查生产，不宣称已具备 | 真实账户候选前按运维授权核验 |
 | 总容量、账号/设备规模、保留期限 | 本文给出测试规模与单业务现有限制；账户总额度待冻结 | R0/P02–P04；有界默认，超限显式 |
 | 当前生产配置、服务器和切换 | 本任务未核查/未修改 | 后续明确要求服务器操作时先读上级生产手册 |

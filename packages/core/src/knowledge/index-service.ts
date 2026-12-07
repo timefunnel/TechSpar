@@ -3,6 +3,7 @@ import type { VectorIndexControl } from '../provider/ports.ts'
 import type { EmbeddingUseCases } from '../provider/ports.ts'
 import type { KnowledgeIndex, KnowledgeQuery, KnowledgeStore, KnowledgeVectorRepository } from './ports.ts'
 import type { QuestionGraph } from './model.ts'
+import { AppError } from '../kernel/errors.ts'
 
 const TOPIC_CHUNK = 'topic_chunk'
 const CHUNK_SIZE = 1000
@@ -86,17 +87,20 @@ export class KnowledgeIndexService implements KnowledgeIndex, KnowledgeQuery, Ve
 
   private async ingest(context: RequestContext, topic: string): Promise<void> {
     const userId = context.userId!
+    const sourceRevision = await this.store.sourceRevision(userId, topic)
     const chunks = (await this.documents(userId, topic)).flatMap((file) => chunkText(file.content).map((content) => ({ content, source: file.source })))
     const embedded = await this.embeddings.embed(context, chunks.map((chunk) => chunk.content))
     await this.vectors.replaceChunks({
       userId,
       chunkType: TOPIC_CHUNK,
       topic,
+      ...(sourceRevision === undefined ? {} : { sourceRevision }),
       chunks: chunks.map((chunk, index) => ({ ...chunk, embedding: embedded[index]! })),
     })
   }
 
   private async retrieve(context: RequestContext, topic: string, queries: readonly string[], topK: number): Promise<string[]> {
+    const sourceRevision = await this.store.sourceRevision(context.userId!, topic)
     const intents = [...new Set(queries.map(query => query.trim()).filter(Boolean))]
     if (!intents.length || topK <= 0) return []
     let chunks = await this.vectors.listChunks(context.userId!, TOPIC_CHUNK, topic)
@@ -106,6 +110,7 @@ export class KnowledgeIndexService implements KnowledgeIndex, KnowledgeQuery, Ve
     }
     if (!chunks.length) return []
     const queryVectors = await this.embeddings.embed(context, intents)
+    if (sourceRevision !== await this.store.sourceRevision(context.userId!, topic)) throw new AppError('知识资料已更新，请重新检索', 409, 'knowledge_projection_stale')
     const fused = new Map<string, number>()
     for (const queryVector of queryVectors) {
       const ranked = chunks

@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import type { DrillSessionProjection, KnowledgeVectorRepository, ProfileMemoryEntry, ProfileVectorMemoryPort, VectorChunk } from '@techspar/core'
+import { AppError, type DrillSessionProjection, type KnowledgeVectorRepository, type ProfileMemoryEntry, type ProfileVectorMemoryPort, type VectorChunk } from '@techspar/core'
 
 function toBlob(vector: Float32Array): Uint8Array {
   const bytes = new Uint8Array(vector.length * 4)
@@ -70,8 +70,13 @@ export class BunKnowledgeVectorRepository implements KnowledgeVectorRepository, 
     }
   }
 
-  async replaceChunks(input: { userId: string; chunkType: string; topic?: string; chunks: Array<{ content: string; source: string; embedding: Float32Array }> }): Promise<void> {
+  async replaceChunks(input: { userId: string; chunkType: string; topic?: string; sourceRevision?: string; chunks: Array<{ content: string; source: string; embedding: Float32Array }> }): Promise<void> {
     const transaction = this.sqlite.transaction(() => {
+      if (input.chunkType === 'topic_chunk' && this.knowledgeSourceActive()) {
+        const revision = this.sqlite.query<{ revision: number }, [string, string]>('SELECT revision FROM knowledge_projection_generations WHERE user_id=? AND topic_id=?').get(input.userId, input.topic ?? '')?.revision ?? 0
+        if (!input.topic || input.sourceRevision !== String(revision) || !this.sqlite.query('SELECT 1 FROM knowledge_topics WHERE user_id=? AND entity_id=?').get(input.userId, input.topic))
+          throw new AppError('知识源或模型配置已变化，旧索引结果已拒绝，请重建索引', 409, 'knowledge_projection_stale')
+      }
       if (input.topic === undefined) {
         this.sqlite.query('DELETE FROM memory_vectors WHERE user_id = $userId AND chunk_type = $chunkType').run({ $userId: input.userId, $chunkType: input.chunkType })
       } else {
@@ -92,7 +97,10 @@ export class BunKnowledgeVectorRepository implements KnowledgeVectorRepository, 
         $createdAt: createdAt,
       })
     })
-    transaction()
+    transaction.immediate()
+  }
+  private knowledgeSourceActive(): boolean {
+    return Boolean(this.sqlite.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_migrations'").get() && this.sqlite.query("SELECT 1 FROM source_migrations WHERE module='knowledge' AND schema_version=1").get())
   }
 
   async listChunks(userId: string, chunkType: string, topic?: string): Promise<VectorChunk[]> {
@@ -153,13 +161,19 @@ export class BunKnowledgeVectorRepository implements KnowledgeVectorRepository, 
   }
 
   async deleteChunks(userId: string, chunkType?: string, topic?: string): Promise<void> {
-    if (!chunkType) {
-      this.sqlite.query('DELETE FROM memory_vectors WHERE user_id = $userId').run({ $userId: userId })
-    } else if (topic === undefined) {
-      this.sqlite.query('DELETE FROM memory_vectors WHERE user_id = $userId AND chunk_type = $chunkType').run({ $userId: userId, $chunkType: chunkType })
-    } else {
-      this.sqlite.query('DELETE FROM memory_vectors WHERE user_id = $userId AND chunk_type = $chunkType AND topic = $topic').run({ $userId: userId, $chunkType: chunkType, $topic: topic })
-    }
+    this.sqlite.transaction(() => {
+      if ((!chunkType || chunkType === 'topic_chunk') && this.knowledgeSourceActive()) {
+        if (topic === undefined) this.sqlite.query('UPDATE knowledge_projection_generations SET revision=revision+1 WHERE user_id=?').run(userId)
+        else this.sqlite.query('INSERT INTO knowledge_projection_generations VALUES (?,?,1) ON CONFLICT(user_id,topic_id) DO UPDATE SET revision=revision+1').run(userId, topic)
+      }
+      if (!chunkType) {
+        this.sqlite.query('DELETE FROM memory_vectors WHERE user_id = $userId').run({ $userId: userId })
+      } else if (topic === undefined) {
+        this.sqlite.query('DELETE FROM memory_vectors WHERE user_id = $userId AND chunk_type = $chunkType').run({ $userId: userId, $chunkType: chunkType })
+      } else {
+        this.sqlite.query('DELETE FROM memory_vectors WHERE user_id = $userId AND chunk_type = $chunkType AND topic = $topic').run({ $userId: userId, $chunkType: chunkType, $topic: topic })
+      }
+    }).immediate()
   }
 
   async drillSessions(userId: string, topic: string): Promise<DrillSessionProjection[]> {

@@ -1872,7 +1872,47 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    key: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        name?: string;
+                        icon?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Updated topic metadata without changing its identity */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
         post?: never;
         delete: {
             parameters: {
@@ -1940,6 +1980,8 @@ export interface paths {
                         "application/json": {
                             filename: string;
                             content: string;
+                            /** Format: uuid */
+                            document_id?: string;
                         }[];
                     };
                 };
@@ -2014,7 +2056,9 @@ export interface paths {
         get?: never;
         put: {
             parameters: {
-                query?: never;
+                query?: {
+                    document_id?: string;
+                };
                 header?: never;
                 path: {
                     topic: string;
@@ -2057,7 +2101,9 @@ export interface paths {
         post?: never;
         delete: {
             parameters: {
-                query?: never;
+                query?: {
+                    document_id?: string;
+                };
                 header?: never;
                 path: {
                     topic: string;

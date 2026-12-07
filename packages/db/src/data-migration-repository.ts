@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { AppError, MAX_EDITOR_STATE_BYTES, MAX_RESUME_BYTES, decodeSyncResume, type MigrationDatabase, type ResumeArchiveSnapshot, type TrainingSettings } from '@techspar/core'
-import { ResumeEditorStateSchema, SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncResumePdfPayloadSchema, TrainingSettingsSchema, type SyncBlobReference } from '@techspar/contracts'
+import { AppError, MAX_EDITOR_STATE_BYTES, MAX_KNOWLEDGE_UPLOAD_BYTES, MAX_RESUME_BYTES, decodeSyncResume, type KnowledgeArchiveSnapshot, type MigrationDatabase, type ResumeArchiveSnapshot, type TrainingSettings } from '@techspar/core'
+import { ResumeEditorStateSchema, SYNC_BLOB_CHUNK_BYTES, SyncAccountIdSchema, SyncBlobReferenceSchema, SyncContentSchema, SyncEntityKeySchema, SyncHighFrequencyPayloadSchema, SyncKnowledgeDocumentIdSchema, SyncKnowledgeDocumentPayloadSchema, SyncKnowledgeTopicPayloadSchema, SyncResumePdfPayloadSchema, TrainingSettingsSchema, type SyncBlobReference } from '@techspar/contracts'
 
 const TABLES = {
   sessions: { primary: 'session_id', ddl: `CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, mode TEXT NOT NULL, topic TEXT, meta TEXT DEFAULT '{}', questions TEXT DEFAULT '[]', transcript TEXT DEFAULT '[]', scores TEXT DEFAULT '[]', weak_points TEXT DEFAULT '[]', overall TEXT DEFAULT '{}', reference_answers TEXT DEFAULT '{}', review TEXT, status TEXT DEFAULT 'ongoing', review_error TEXT, user_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)` },
@@ -26,6 +26,34 @@ const RESUME_COLUMNS: Record<keyof typeof RESUME_TABLES, readonly string[]> = {
   resume_workspace_state: ['user_id', 'revision', 'active_resume_id', 'active_pdf_id', 'has_pdf_history', 'updated_at'],
   sync_blobs: ['account_id', 'handle', 'hash', 'size', 'media_type', 'complete', 'received_bytes'],
   sync_blob_chunks: ['account_id', 'handle', 'offset', 'bytes'],
+}
+const KNOWLEDGE_TABLES = ['knowledge_topics', 'knowledge_documents', 'knowledge_high_frequency'] as const
+function copyPersonalKnowledge(source: Database, target: Database, owner: string): void {
+  if (!exists(source, 'knowledge_topics')) return
+  if (!exists(source, 'source_migrations') || !source.query("SELECT 1 FROM source_migrations WHERE module='knowledge' AND schema_version=1").get()) throw new AppError('知识库源未激活，导出停止', 409, 'source_archive_incomplete')
+  const handles = new Set<string>()
+  for (const table of KNOWLEDGE_TABLES) {
+    if (!exists(source, table) || columns(source, table).length !== 3 || !['user_id', 'entity_id', 'content'].every(field => columns(source, table).includes(field))) throw new AppError('知识库源结构无法导出，请升级', 409, 'archive_upgrade_required')
+    target.exec(`CREATE TABLE ${table}(user_id TEXT NOT NULL,entity_id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(user_id,entity_id))`)
+    for (const row of source.query<{ entity_id: string; content: string }, [string]>(`SELECT entity_id,content FROM ${table} WHERE user_id=?`).all(owner)) {
+      const content = SyncContentSchema.parse(JSON.parse(row.content))
+      for (const reference of content.blobs) handles.add(reference.handle)
+      target.query(`INSERT INTO ${table} VALUES (?,?,?)`).run(owner, row.entity_id, row.content)
+    }
+  }
+  target.exec('CREATE TABLE knowledge_initialized(user_id TEXT PRIMARY KEY,schema_version INTEGER NOT NULL)')
+  const initialized = source.query<{ schema_version: number }, [string]>('SELECT schema_version FROM knowledge_initialized WHERE user_id=?').get(owner)
+  target.query('INSERT INTO knowledge_initialized VALUES (?,?)').run(owner, initialized?.schema_version ?? 0)
+  for (const table of ['sync_blobs', 'sync_blob_chunks'] as const) if (!exists(target, table)) target.exec(RESUME_TABLES[table])
+  for (const handle of handles) {
+    if (target.query('SELECT 1 FROM sync_blobs WHERE account_id=? AND handle=?').get(owner, handle)) continue
+    for (const table of ['sync_blobs', 'sync_blob_chunks'] as const) {
+      const fields = RESUME_COLUMNS[table], sourceFields = columns(source, table)
+      if (sourceFields.length !== fields.length || !fields.every(field => sourceFields.includes(field))) throw new AppError('知识附件结构无法导出，请升级', 409, 'archive_upgrade_required')
+      const insert = target.query(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`)
+      for (const row of source.query<Record<string, unknown>, [string, string]>(`SELECT ${fields.join(',')} FROM ${table} WHERE account_id=? AND handle=?`).all(owner, handle)) insert.run(...fields.map(field => row[field] as never))
+    }
+  }
 }
 
 function copyPersonalResumes(source: Database, target: Database, owner: string): void {
@@ -102,6 +130,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
           for (const row of rows) insert.run(...common.map((column) => row[column] as never))
         }
         copyPersonalResumes(source, target, userId)
+        copyPersonalKnowledge(source, target, userId)
       }).deferred()
       target.exec('VACUUM')
       target.close(); source.close()
@@ -153,7 +182,7 @@ export class BunDataMigrationRepository implements MigrationDatabase {
         for (const row of db.query<{ owner: string }, []>(`SELECT DISTINCT ${accountField} AS owner FROM ${table}`).all()) {
           if (!SyncAccountIdSchema.safeParse(row.owner).success || expectedOwner !== undefined && row.owner !== expectedOwner)
             throw new AppError('归档简历包含其他账户资料', 400, 'archive_account_mismatch')
-          if (!result.has(row.owner)) result.set(row.owner, { pdfs: [] })
+          if (!table.startsWith('sync_blob') && !result.has(row.owner)) result.set(row.owner, { pdfs: [] })
         }
       }
       for (const [owner, snapshot] of result) {
@@ -176,6 +205,54 @@ export class BunDataMigrationRepository implements MigrationDatabase {
           if (!Buffer.from(pdf.subarray(0, 1024)).toString('latin1').includes('%PDF-')) throw new AppError('归档 PDF 简历文件头无效', 400, 'invalid_archive_resume')
           snapshot.pdfs.push({ id: row.document_id, filename: payload.filename, bytes: pdf })
         }
+      }
+      return result
+    } finally { db?.close(); await rm(directory, { recursive: true }) }
+  }
+  async knowledgeSnapshot(bytes: Uint8Array, expectedOwner?: string): Promise<Map<string, KnowledgeArchiveSnapshot>> {
+    const directory = await mkdtemp(join(tmpdir(), 'techspar-knowledge-snapshot-')), path = join(directory, 'snapshot.sqlite')
+    let db: Database | undefined
+    try {
+      await Bun.write(path, bytes); db = new Database(path, { readonly: true })
+      const result = new Map<string, KnowledgeArchiveSnapshot>()
+      if (!exists(db, 'knowledge_topics')) return result
+      for (const table of [...KNOWLEDGE_TABLES, 'knowledge_initialized']) {
+        const expected = table === 'knowledge_initialized' ? ['user_id', 'schema_version'] : ['user_id', 'entity_id', 'content']
+        if (!exists(db, table) || columns(db, table).length !== expected.length || !expected.every(field => columns(db!, table).includes(field))) throw new AppError('归档知识源结构无法识别，请升级', 400, 'archive_upgrade_required')
+        for (const row of db.query<{ user_id: string }, []>(`SELECT DISTINCT user_id FROM ${table}`).all()) {
+          if (!SyncAccountIdSchema.safeParse(row.user_id).success || expectedOwner !== undefined && row.user_id !== expectedOwner) throw new AppError('归档知识源含其他账户资料', 400, 'archive_account_mismatch')
+          if (!result.has(row.user_id)) result.set(row.user_id, { initialized: false, topics: [], documents: [], highFrequencies: [] })
+        }
+      }
+      const text = (owner: string, content: ReturnType<typeof SyncContentSchema.parse>, handle: string) => {
+        const ref = content.blobs[0]
+        if (content.blobs.length !== 1 || !ref || ref.handle !== handle || ref.media_type !== 'text/markdown' || ref.size > MAX_KNOWLEDGE_UPLOAD_BYTES) throw new AppError('归档知识正文引用无效', 400, 'invalid_archive_knowledge')
+        const data = snapshotBlob(db!, owner, ref)
+        try { return new TextDecoder('utf-8', { fatal: true }).decode(data) } catch { throw new AppError('归档知识正文 UTF-8 无效', 400, 'invalid_archive_knowledge') }
+      }
+      for (const [owner, value] of result) {
+        const version = db.query<{ schema_version: number }, [string]>('SELECT schema_version FROM knowledge_initialized WHERE user_id=?').get(owner)?.schema_version ?? 0
+        if (![0, 1].includes(version)) throw new AppError('归档知识初始化版本无法识别', 400, 'archive_upgrade_required')
+        value.initialized = version === 1
+        for (const table of KNOWLEDGE_TABLES) for (const row of db.query<{ entity_id: string; content: string }, [string]>(`SELECT entity_id,content FROM ${table} WHERE user_id=? ORDER BY entity_id`).all(owner)) {
+          const content = SyncContentSchema.parse(JSON.parse(row.content)), type = table === 'knowledge_topics' ? 'knowledge_topic' : table === 'knowledge_documents' ? 'knowledge_document' : 'high_frequency'
+          SyncEntityKeySchema.parse({ type, id: row.entity_id })
+          if (content.deleted) throw new AppError('归档知识源包含墓碑行', 400, 'invalid_archive_knowledge')
+          if (type === 'knowledge_topic') {
+            if (content.blobs.length) throw new AppError('归档知识主题夹带附件', 400, 'invalid_archive_knowledge')
+            value.topics.push({ id: row.entity_id, ...SyncKnowledgeTopicPayloadSchema.parse(content.payload) })
+          } else if (type === 'knowledge_document') {
+            SyncKnowledgeDocumentIdSchema.parse(row.entity_id)
+            const payload = SyncKnowledgeDocumentPayloadSchema.parse(content.payload)
+            value.documents.push({ id: row.entity_id, directoryId: payload.directoryId, filename: payload.filename, text: text(owner, content, payload.body.$blob) })
+          } else {
+            const payload = SyncHighFrequencyPayloadSchema.parse(content.payload)
+            if (payload.topicId !== row.entity_id) throw new AppError('归档高频题身份不一致', 400, 'invalid_archive_knowledge')
+            value.highFrequencies.push({ topicId: payload.topicId, text: text(owner, content, payload.body.$blob) })
+          }
+        }
+        const topics = new Set(value.topics.map(topic => topic.id)), directories = new Set(value.topics.map(topic => topic.directoryId))
+        if (value.documents.some(doc => !directories.has(doc.directoryId)) || value.highFrequencies.some(item => !topics.has(item.topicId))) throw new AppError('归档知识源关联引用无效', 400, 'invalid_archive_knowledge')
       }
       return result
     } finally { db?.close(); await rm(directory, { recursive: true }) }

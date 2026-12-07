@@ -6608,6 +6608,79 @@
             "CSRF": []
           }
         ]
+      },
+      "put": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "name": "key",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "icon": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated topic metadata without changing its identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": [],
+            "CSRF": []
+          }
+        ]
       }
     },
     "/api/knowledge/{topic}/core": {
@@ -6637,6 +6710,10 @@
                       },
                       "content": {
                         "type": "string"
+                      },
+                      "document_id": {
+                        "type": "string",
+                        "format": "uuid"
                       }
                     },
                     "required": [
@@ -6761,6 +6838,15 @@
             "required": true,
             "name": "filename",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "document_id",
+            "in": "query"
           }
         ],
         "requestBody": {
@@ -6836,6 +6922,15 @@
             "required": true,
             "name": "filename",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "document_id",
+            "in": "query"
           }
         ],
         "responses": {

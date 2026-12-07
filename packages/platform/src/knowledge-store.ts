@@ -1,6 +1,6 @@
 import { access, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
-import type { DocumentTextExtractor, KnowledgeFile, KnowledgeStore, Topic, TopicMap } from '@techspar/core'
+import { AppError, type DocumentTextExtractor, type KnowledgeFile, type KnowledgeStore, type Topic, type TopicMap } from '@techspar/core'
 import presetTopicsJson from '../assets/preset-topics.json' with { type: 'json' }
 import { extractOfficeXmlEntries } from './office-archive.ts'
 import { atomicWriteJson } from './provider-settings-repository.ts'
@@ -49,6 +49,7 @@ async function atomicWriteText(path: string, content: string): Promise<void> {
 
 export class FileKnowledgeStore implements KnowledgeStore {
   constructor(private readonly dataDir: string) {}
+  async sourceRevision(_userId: string, _topic: string): Promise<undefined> { return undefined }
 
   private userDir(userId: string): string {
     return pathWithin(join(this.dataDir, 'users'), safeSegment(userId, 'user id'))
@@ -105,6 +106,22 @@ export class FileKnowledgeStore implements KnowledgeStore {
 
   saveTopics(userId: string, topics: TopicMap): Promise<void> {
     return atomicWriteJson(join(this.userDir(userId), 'topics.json'), topics)
+  }
+  async createTopic(userId: string, key: string, topic: { name: string; icon: string }): Promise<void> {
+    const topics = await this.loadTopics(userId)
+    if (topics[key]) throw new AppError(`Topic '${key}' already exists`, 409)
+    topics[key] = { ...topic, dir: key }
+    await this.saveTopics(userId, topics); await this.ensureTopic(userId, key, topic.name)
+  }
+  async removeTopic(userId: string, key: string): Promise<boolean> {
+    const topics = await this.loadTopics(userId)
+    if (!topics[key]) return false
+    delete topics[key]; await this.saveTopics(userId, topics); return true
+  }
+  async updateTopic(userId: string, key: string, patch: { name?: string; icon?: string }): Promise<void> {
+    const topics = await this.loadTopics(userId)
+    if (!topics[key]) throw new AppError(`Topic '${key}' not found`, 404)
+    topics[key] = { ...topics[key], ...patch }; await this.saveTopics(userId, topics)
   }
 
   async ensureTopic(userId: string, directory: string, title: string): Promise<void> {

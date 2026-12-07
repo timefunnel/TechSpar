@@ -393,10 +393,11 @@ export async function getCoreKnowledge(
 export async function updateCoreKnowledge(
   topic: string,
   filename: string,
-  content: string
+  content: string,
+  documentId?: string
 ): Promise<ApiResponse<"/api/knowledge/{topic}/core/{filename}", "put">> {
   const res = await authFetch(
-    `${API_BASE}/knowledge/${encodeURIComponent(topic)}/core/${encodeURIComponent(filename)}`,
+    `${API_BASE}/knowledge/${encodeURIComponent(topic)}/core/${encodeURIComponent(filename)}${documentId ? `?document_id=${encodeURIComponent(documentId)}` : ""}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -409,10 +410,11 @@ export async function updateCoreKnowledge(
 
 export async function deleteCoreKnowledge(
   topic: string,
-  filename: string
+  filename: string,
+  documentId?: string
 ): Promise<ApiResponse<"/api/knowledge/{topic}/core/{filename}", "delete">> {
   const res = await authFetch(
-    `${API_BASE}/knowledge/${encodeURIComponent(topic)}/core/${encodeURIComponent(filename)}`,
+    `${API_BASE}/knowledge/${encodeURIComponent(topic)}/core/${encodeURIComponent(filename)}${documentId ? `?document_id=${encodeURIComponent(documentId)}` : ""}`,
     {
       method: "DELETE",
     }

@@ -66,7 +66,7 @@ function taskDispatcher(dispatched: TaskRecord[] = []): PersistentTaskDispatcher
 
 function emptyKnowledgeStore(topics: Awaited<ReturnType<KnowledgeStore['loadTopics']>> = {}): KnowledgeStore {
   return {
-    async loadTopics() { return topics }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {},
+    async loadTopics() { return topics }, async sourceRevision() { return undefined }, async saveTopics() {}, async createTopic() {}, async updateTopic() {}, async removeTopic() { return false }, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {},
   }
 }
 
@@ -241,7 +241,7 @@ describe('interview application service', () => {
       async get() { return undefined },
     }
     const knowledgeStore: KnowledgeStore = {
-      async loadTopics() { return {} }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {},
+      async loadTopics() { return {} }, async sourceRevision() { return undefined }, async saveTopics() {}, async createTopic() {}, async updateTopic() {}, async removeTopic() { return false }, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {},
     }
     const deps: InterviewDependencies = {
       sessions, states, tasks, ids: { next: () => 'resume-2' }, ai,
