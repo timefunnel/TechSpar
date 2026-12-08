@@ -1,13 +1,14 @@
 import { z } from 'zod'
 import { SyncEntityKeySchema } from './sync.ts'
 import { SyncSessionWriterSchema } from './sync-session.ts'
+import { SyncProfileBasisSchema } from './sync-profile.ts'
 
 const id = SyncEntityKeySchema.shape.id, date = z.string().max(100), blob = z.strictObject({ $blob: z.string().uuid() }), digest = z.string().regex(/^[a-f0-9]{64}$/)
 const jsonObject = z.record(z.string(), z.json())
 /** This is an immutable copy of the accepted model input/output, never another writable profile. */
 export const SyncCopilotPrepResultSchema = z.strictObject({ jd_text: z.string(), resume_context: z.string(), profile: jsonObject,
   company_report: z.string(), jd_analysis: jsonObject, fit_report: jsonObject, question_strategy_tree: jsonObject,
-  risk_map: z.array(jsonObject), risk_summary: z.string(), prep_hints: z.array(jsonObject) })
+  risk_map: z.array(jsonObject), risk_summary: z.string(), prep_hints: z.array(jsonObject), profile_basis: SyncProfileBasisSchema.optional() })
 export const SyncCopilotPrepCheckpointSchema = z.strictObject({ jd_text: z.string(), result: SyncCopilotPrepResultSchema.nullable() })
 export const SyncCopilotPrepPayloadSchema = z.strictObject({ company: z.string().max(1000), position: z.string().max(1000), created_at: date,
   status: z.enum(['prepared', 'done']), writer: SyncSessionWriterSchema, checkpoint: blob })

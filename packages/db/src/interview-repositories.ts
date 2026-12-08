@@ -544,8 +544,18 @@ export class BunResumeInterviewStateRepository implements ResumeInterviewStateRe
   close(): void { if (this.ownsDatabase) this.sqlite.close() }
 }
 
-type TaskRow = { task_id: string; user_id: string; type: string; status: TaskStatus; payload: string; result: string | null; error: string | null; attempts: number; lease_owner: string | null; lease_expires_at: string | null; created_at: string; updated_at: string }
-function asTask(row: TaskRow): TaskRecord { return { ...row, payload: json(row.payload, {}), result: json<Record<string, unknown> | null>(row.result, null) } }
+type TaskRow = { task_id: string; user_id: string; type: string; status: TaskStatus; payload: string; result: string | null; error: string | null; attempts: number; lease_owner: string | null; lease_expires_at: string | null; created_at: string; updated_at: string; payload_bytes: Uint8Array; result_bytes: Uint8Array | null }
+const taskColumns = '*,CAST(payload AS BLOB) AS payload_bytes,CAST(result AS BLOB) AS result_bytes'
+function taskObject(bytes: Uint8Array, label: string): Record<string, unknown> {
+  let value: string
+  try { value = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { throw new AppError(`任务${label} UTF-8 损坏，原记录保留`, 409, 'invalid_task_record') }
+  let parsed: unknown
+  try { parsed = JSON.parse(value) } catch { throw new AppError(`任务${label} JSON 损坏，原记录保留`, 409, 'invalid_task_record') }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new AppError(`任务${label}必须是对象，原记录保留`, 409, 'invalid_task_record')
+  assertJsonStructure(parsed)
+  return parsed as Record<string, unknown>
+}
+function asTask(row: TaskRow): TaskRecord { const { payload_bytes, result_bytes, ...record } = row; return { ...record, payload: taskObject(payload_bytes, '输入'), result: result_bytes === null ? null : taskObject(result_bytes, '结果') } }
 
 export class BunTaskRepository implements TaskRepository {
   private readonly sqlite: Database
@@ -581,14 +591,16 @@ export class BunTaskRepository implements TaskRepository {
     return (await this.get(input.taskId, input.userId))!
   }
   async get(taskId: string, userId: string): Promise<TaskRecord | undefined> {
-    const row = this.sqlite.query<TaskRow, { $id: string; $userId: string }>('SELECT * FROM tasks WHERE task_id = $id AND user_id = $userId').get({ $id: taskId, $userId: userId })
+    const row = this.sqlite.query<TaskRow, { $id: string; $userId: string }>(`SELECT ${taskColumns} FROM tasks WHERE task_id = $id AND user_id = $userId`).get({ $id: taskId, $userId: userId })
     return row ? asTask(row) : undefined
   }
   async claim(taskId: string, userId: string, lease: TaskLease): Promise<TaskRecord | undefined> {
     if (!lease.owner.trim() || !Number.isFinite(lease.durationMs) || lease.durationMs <= 0) throw new Error('Invalid task lease')
     const now = this.clock()
-    const row = this.sqlite.query<TaskRow, { $id: string; $userId: string; $owner: string; $now: string; $expiresAt: string }>(`UPDATE tasks SET status = 'running', attempts = attempts + 1, error = NULL, lease_owner = $owner, lease_expires_at = $expiresAt, updated_at = CURRENT_TIMESTAMP WHERE task_id = $id AND user_id = $userId AND (status = 'pending' OR (status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= $now))) RETURNING *`).get({ $id: taskId, $userId: userId, $owner: lease.owner, $now: now.toISOString(), $expiresAt: new Date(now.getTime() + lease.durationMs).toISOString() })
-    return row ? asTask(row) : undefined
+    return this.sqlite.transaction(() => {
+      const row = this.sqlite.query<TaskRow, { $id: string; $userId: string; $owner: string; $now: string; $expiresAt: string }>(`UPDATE tasks SET status = 'running', attempts = attempts + 1, error = NULL, lease_owner = $owner, lease_expires_at = $expiresAt, updated_at = CURRENT_TIMESTAMP WHERE task_id = $id AND user_id = $userId AND (status = 'pending' OR (status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= $now))) RETURNING ${taskColumns}`).get({ $id: taskId, $userId: userId, $owner: lease.owner, $now: now.toISOString(), $expiresAt: new Date(now.getTime() + lease.durationMs).toISOString() })
+      return row ? asTask(row) : undefined
+    }).immediate()
   }
   async renew(taskId: string, userId: string, lease: TaskLease): Promise<boolean> {
     if (!lease.owner.trim() || !Number.isFinite(lease.durationMs) || lease.durationMs <= 0) throw new Error('Invalid task lease')
@@ -602,7 +614,7 @@ export class BunTaskRepository implements TaskRepository {
     return this.sqlite.query("UPDATE tasks SET status = 'error', error = $error, lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE task_id = $id AND user_id = $userId AND status = 'running' AND lease_owner = $owner AND lease_expires_at > $now").run({ $error: error, $now: this.clock().toISOString(), $id: taskId, $userId: userId, $owner: owner }).changes > 0
   }
   async recoverable(): Promise<TaskRecord[]> {
-    return this.sqlite.query<TaskRow, { $now: string }>("SELECT * FROM tasks WHERE status = 'pending' OR (status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= $now)) ORDER BY created_at ASC").all({ $now: this.clock().toISOString() }).map(asTask)
+    return this.sqlite.query<TaskRow, { $now: string }>(`SELECT ${taskColumns} FROM tasks WHERE status = 'pending' OR (status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= $now)) ORDER BY created_at ASC`).all({ $now: this.clock().toISOString() }).map(asTask)
   }
   ownsLease(taskId: string, userId: string, owner: string, attempt: number): boolean {
     return Boolean(this.sqlite.query("SELECT 1 FROM tasks WHERE task_id=? AND user_id=? AND status='running' AND lease_owner=? AND attempts=? AND lease_expires_at>?").get(taskId, userId, owner, attempt, this.clock().toISOString()))

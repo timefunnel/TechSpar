@@ -1,6 +1,7 @@
 import { AppError } from '../kernel/errors.ts'
 import type { TaskRecord } from './model.ts'
 import type { PersistentTaskDispatcher, TaskExecution, TaskRepository, TaskSubmission } from './ports.ts'
+import { assertJsonStructure } from '../kernel/json-structure.ts'
 
 export type TaskHandler = (task: TaskRecord, execution: TaskExecution) => Promise<Record<string, unknown> | undefined>
 export class TaskLeaseLostError extends AppError {
@@ -13,7 +14,10 @@ export async function commitTaskResult<T>(execution: TaskExecution | undefined, 
     if (result === false) throw new AppError('任务的目标源已变化或删除，结果未提交', 409, 'task_source_changed')
     return result
   } catch (error) {
-    if (execution) await execution.preserveCandidate(proposal, error instanceof AppError && error.code ? error.code : 'task_source_commit_failed')
+    if (execution) {
+      try { await execution.preserveCandidate(proposal, error instanceof AppError && error.code ? error.code : 'task_source_commit_failed') }
+      catch (recordError) { throw new AggregateError([error, recordError], '任务源提交失败，候选成果保全也失败') }
+    }
     throw error
   }
 }
@@ -88,6 +92,7 @@ export class PersistentTaskQueue implements PersistentTaskDispatcher {
   }
   private async run(taskId: string, userId: string, key: string): Promise<void> {
     let task: TaskRecord | undefined, result: Record<string, unknown> | undefined
+    let originalInput: Record<string, unknown> | undefined
     let heartbeat: ReturnType<typeof setInterval> | undefined, renewal: Promise<void> | undefined
     const controller = new AbortController()
     const stopHeartbeat = () => { if (heartbeat) clearInterval(heartbeat); heartbeat = undefined }
@@ -99,7 +104,13 @@ export class PersistentTaskQueue implements PersistentTaskDispatcher {
       this.active.set(key, controller)
       const attempt = task.attempts
       const guards = new Set<() => void>()
-      const execution: TaskExecution = { signal: controller.signal, owner: this.owner, attempt, addGuard: guard => { guards.add(guard); execution.assertActive() }, preserveCandidate: (candidate, reason) => this.repository.preserveCandidate(task!, candidate, reason), assertActive: () => {
+      const execution: TaskExecution = { signal: controller.signal, owner: this.owner, attempt, addGuard: guard => { guards.add(guard); execution.assertActive() }, retainInput: input => {
+        if (originalInput) throw new AppError('任务原输入已绑定，不能替换执行上下文', 409, 'task_input_already_bound')
+        assertJsonStructure(input); originalInput = structuredClone(input)
+      }, preserveCandidate: (candidate, reason) => {
+        if (Object.hasOwn(candidate, 'original_task_input')) throw new AppError('候选成果不能覆盖框架绑定的原任务输入', 422, 'invalid_task_candidate')
+        return this.repository.preserveCandidate(task!, originalInput ? { ...candidate, original_task_input: originalInput } : candidate, reason)
+      }, assertActive: () => {
         controller.signal.throwIfAborted()
         if (!this.repository.ownsLease(taskId, userId, this.owner, attempt)) { const error = new TaskLeaseLostError(); lose(error); throw error }
         try { for (const guard of guards) guard() } catch (error) { lose(error); throw error }
@@ -121,12 +132,16 @@ export class PersistentTaskQueue implements PersistentTaskDispatcher {
     } catch (error) {
       stopHeartbeat()
       if (task) {
-        if (result !== undefined) await this.repository.preserveCandidate(task, result, '任务提交执行权或源版本已变化')
-        const reason = error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500)
+        let failure = error, preservationFailed = false
+        if (result !== undefined) {
+          try { await this.repository.preserveCandidate(task, originalInput ? { ...result, original_task_input: originalInput } : result, '任务提交执行权或源版本已变化') }
+          catch (recordError) { preservationFailed = true; failure = new AggregateError([error, recordError], '任务完成失败，候选成果保全也失败') }
+        }
+        const reason = failure instanceof Error ? failure.message.slice(0, 500) : String(failure).slice(0, 500)
         if (!await this.repository.fail(taskId, userId, this.owner, reason)) {
           await this.repository.interrupt(task, `执行权失效或调用结果未知：${reason}`)
-          this.report(error, task)
-        } else if (controller.signal.aborted) this.report(error, task)
+          this.report(failure, task)
+        } else if (controller.signal.aborted || preservationFailed) this.report(failure, task)
       } else this.report(error)
     } finally {
       stopHeartbeat(); this.active.delete(key); this.scheduled.delete(key)

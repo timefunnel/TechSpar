@@ -57,6 +57,9 @@ export class BunTaskSourceAuthority implements TaskSourceHooks {
     if (this.profile && !authority.fences.some(fence => fence.key.type === 'profile_baseline' && fence.key.id === 'selection')) throw new AppError('旧任务缺少登记时的画像源版本，请重新确认操作', 409, 'task_source_authorization_required')
     if (this.profile && task.type === 'retrospective' && (!authority.profile_history || authority.profile_history.topic !== task.payload.topic || !this.topicName)) throw new AppError('旧回顾任务缺少持久原输入，请重新确认操作', 409, 'task_source_authorization_required')
     if (this.copilotInputs && task.type === 'copilot_prep' && (!authority.copilot_input || authority.copilot_input.prep_id !== task.payload.prep_id || !authority.fences.some(fence => fence.key.type === 'copilot_prep' && fence.key.id === task.payload.prep_id))) throw new AppError('旧 Copilot 任务缺少持久原准备或 PDF 输入，请重新确认操作', 409, 'task_source_authorization_required')
+    if (authority.copilot_input && !execution.retainInput) throw new AppError('Copilot 任务宿主不支持原输入保全，请升级宿主', 500, 'task_input_retention_required')
+    execution.retainInput?.({ version: 1, task_type: task.type, task_payload: task.payload, fences: authority.fences,
+      ...(authority.profile_history ? { profile_history: authority.profile_history } : {}), ...(authority.copilot_input ? { copilot_input: authority.copilot_input } : {}) })
     const token = `${authority.operation_id}/${execution.owner}/${execution.attempt}`
     const assertAuthority = () => {
       if (authority.expires_at <= Date.now() || !this.database.query('SELECT 1 FROM users WHERE id=? AND auth_version=? AND disabled=0').get(task.user_id, authority.auth_version) ||

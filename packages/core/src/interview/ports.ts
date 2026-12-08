@@ -62,7 +62,7 @@ export interface ResumeInterviewStateRepository {
 
 export type TaskLease = Readonly<{ owner: string; durationMs: number }>
 export type TaskSubmission = { taskId: string; userId: string; type: string; payload: Record<string, unknown>; prepareSource?: () => undefined }
-export type TaskExecution = Readonly<{ signal: AbortSignal; owner: string; attempt: number; assertActive(): void; addGuard(guard: () => void): void; preserveCandidate(result: Record<string, unknown>, reason: string): Promise<void> }>
+export type TaskExecution = Readonly<{ signal: AbortSignal; owner: string; attempt: number; assertActive(): void; addGuard(guard: () => void): void; retainInput?(input: Record<string, unknown>): void; preserveCandidate(result: Record<string, unknown>, reason: string): Promise<void> }>
 
 export interface TaskRepository {
   initialize(): void

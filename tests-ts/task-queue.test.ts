@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PersistentTaskQueue } from '@techspar/core'
+import { commitTaskResult, PersistentTaskQueue, type TaskExecution } from '@techspar/core'
 import { BunTaskRepository } from '@techspar/db'
 
 const directories: string[] = []
@@ -33,6 +33,64 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('persistent task queue leases', () => {
+  test('a late result keeps its bound original input even after the caller mutates the input object', async () => {
+    const path = await databasePath(), repository = new BunTaskRepository(path), db = new Database(path)
+    repository.initialize(); await repository.upsert({ taskId: 'retained-input', userId: 'user-a', type: 'review', payload: {} })
+    const input = { source: { version: 'original' } }
+    repository.complete = async () => false
+    const queue = new PersistentTaskQueue(repository, { owner: 'worker', onError() {} })
+    queue.register('review', async (_task, execution) => { execution.retainInput!(input); input.source.version = 'changed'; return { generated: '原模型结果' } })
+    try {
+      await queue.start(); await waitFor(async () => (await repository.get('retained-input', 'user-a'))?.status === 'error')
+      const row = db.query<{ result: string }, []>('SELECT result FROM task_result_candidates').get()!
+      expect(JSON.parse(row.result)).toEqual({ generated: '原模型结果', original_task_input: { source: { version: 'original' } } })
+    } finally { queue.stop(); db.close(); repository.close() }
+  })
+
+  test('completion and candidate storage failures are both reported while the task is explicitly marked failed', async () => {
+    const path = await databasePath(), repository = new BunTaskRepository(path)
+    repository.initialize(); await repository.upsert({ taskId: 'candidate-failure', userId: 'user-a', type: 'review', payload: {} })
+    const errors: unknown[] = []
+    repository.complete = async () => false
+    repository.preserveCandidate = async () => { throw new Error('synthetic candidate storage failure') }
+    const queue = new PersistentTaskQueue(repository, { owner: 'worker', onError: error => errors.push(error) })
+    queue.register('review', async () => ({ generated: '原结果' }))
+    try {
+      await queue.start(); await waitFor(async () => (await repository.get('candidate-failure', 'user-a'))?.status === 'error')
+      expect(await repository.get('candidate-failure', 'user-a')).toMatchObject({ status: 'error', result: null })
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toBeInstanceOf(AggregateError)
+      expect((errors[0] as AggregateError).errors.map((error: Error) => error.message)).toEqual(['任务完成时执行权已失效，未报告成功', 'synthetic candidate storage failure'])
+    } finally { queue.stop(); repository.close() }
+  })
+
+  test('source commit and preservation failures keep both original errors instead of losing the source rejection', async () => {
+    const source = new Error('source changed'), storage = new Error('candidate disk failed')
+    const execution: TaskExecution = { owner: 'worker', attempt: 1, signal: new AbortController().signal, assertActive() {}, addGuard() {}, async preserveCandidate() { throw storage } }
+    let caught: unknown
+    try { await commitTaskResult(execution, { raw: '原结果' }, async () => { throw source }) } catch (error) { caught = error }
+    expect(caught).toBeInstanceOf(AggregateError)
+    expect((caught as AggregateError).errors).toEqual([source, storage])
+  })
+
+  test('malformed task JSON, UTF-8 and non-object input remain explicit errors and cannot acquire a lease', async () => {
+    const path = await databasePath(), repository = new BunTaskRepository(path), db = new Database(path)
+    repository.initialize()
+    try {
+      for (const value of ['{bad', 'null', '[]', '"text"']) {
+        await repository.upsert({ taskId: 'corrupted', userId: 'user-a', type: 'review', payload: {} })
+        db.query('UPDATE tasks SET payload=? WHERE task_id=?').run(value, 'corrupted')
+        await expect(repository.get('corrupted', 'user-a')).rejects.toThrow('原记录保留')
+        await expect(repository.claim('corrupted', 'user-a', { owner: 'worker', durationMs: 1000 })).rejects.toThrow('原记录保留')
+        expect(db.query('SELECT status,attempts,lease_owner FROM tasks WHERE task_id=?').get('corrupted')).toEqual({ status: 'pending', attempts: 0, lease_owner: null })
+      }
+      await repository.upsert({ taskId: 'corrupted', userId: 'user-a', type: 'review', payload: {} })
+      db.exec("UPDATE tasks SET payload=CAST(x'ff' AS TEXT) WHERE task_id='corrupted'")
+      await expect(repository.claim('corrupted', 'user-a', { owner: 'worker', durationMs: 1000 })).rejects.toThrow('UTF-8 损坏')
+      expect(db.query('SELECT status,attempts FROM tasks WHERE task_id=?').get('corrupted')).toEqual({ status: 'pending', attempts: 0 })
+    } finally { db.close(); repository.close() }
+  })
+
   for (const failure of ['rejected', 'exception'] as const) test(`propagates ${failure} lease renewal to the handler and cannot report a late result as done`, async () => {
     const path = await databasePath(), repository = new BunTaskRepository(path), db = new Database(path)
     repository.initialize(); await repository.upsert({ taskId: 'lost-lease', userId: 'user-a', type: 'review', payload: {} })
