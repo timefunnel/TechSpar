@@ -120,6 +120,7 @@ await activateSessionSource({ dataDir: config.dataDir, repository: sessionStore,
 await activatePersonalSource({dataDir:config.dataDir,repository:personalStore,sync:syncHost,allowLegacyMigration:config.allowSourceMigration})
 await activateProfileSource({ dataDir: config.dataDir, repository: profileStore, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 await activateCopilotSource({ dataDir: config.dataDir, repository: copilotRepository, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
+copilotRepository.recoverAnswerRequests()
 const desktop = process.env.TECHSPAR_DESKTOP_MODE === '1'
 const workspace = desktop ? new SyncWorkspaceService(syncHost, (identity, assertActive) => new SidecarSyncTransport({
   origin: process.env.TECHSPAR_SYNC_HOST_ORIGIN ?? '', capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '',

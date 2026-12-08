@@ -6,6 +6,7 @@ import { AppError, canonicalSyncJson, decodeCopilotPrepSource, decodeCopilotSess
   identifiedCopilotTurns, portableCopilotPrepResult, type CopilotPrepRecord, type CopilotPrepListEntry, type CopilotRepository, type CopilotSessionState, type SourceUnitOfWork, type SourceWriterFence } from '@techspar/core'
 import { initializeCopilotBusinessSchema, readCopilotOutputs, writeCopilotOutputs } from './copilot-repository.ts'
 import { preserveResultCandidate } from './result-candidates.ts'
+import { claimCopilotAnswer, failCopilotAnswer, recoverCopilotAnswerRequests, copilotAnswerStatus } from './copilot-answer-requests.ts'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
 import type { LegacyCopilotRecord, PreparedCopilotAccount } from './copilot-source-migration.ts'
@@ -208,6 +209,20 @@ export class BunCopilotSourceRepository implements CopilotRepository {
       return { ...row, read_only: payload.writer.instance_id !== this.instanceId() }
     })
   }
+  prepareAnswer(input: Parameters<CopilotRepository['prepareAnswer']>[0]) {
+    return this.unitOfWork.run(input.userId, [], () => {
+      const prior = this.permit(input.userId, 'copilot_session', input.sessionId)
+      return claimCopilotAnswer(this.database, input, () => {
+        if (!prior || String(prior.revision) !== input.expectedRevision) fail('回答重试的原会话版本已变化', 'copilot_input_changed')
+        const content = this.read('copilot_session', input.userId, input.sessionId)!, checkpoint = decodeCopilotSessionSource(content, ref => this.blobs.read(input.userId, ref)).checkpoint
+        const turn = checkpoint.conversation.at(-1)
+        if (turn?.role !== 'hr' || turn.message_id !== input.inputMessageId) fail('请在当前问题上明确重试，原输入保留', 'copilot_input_changed')
+      })
+    })
+  }
+  failAnswer(input: Parameters<CopilotRepository['failAnswer']>[0]): void { failCopilotAnswer(this.database, input) }
+  answerStatus(userId: string, sessionId: string, requestId: string) { return copilotAnswerStatus(this.database, userId, sessionId, requestId) }
+  recoverAnswerRequests(): void { recoverCopilotAnswerRequests(this.database) }
   async saveSession(state: CopilotSessionState): Promise<void> {
     const saved = this.unitOfWork.run(state.user_id, [{ type: 'copilot_session', id: state.session_id }], () => this.rowsWrite(() => {
       const prior = this.permit(state.user_id, 'copilot_session', state.session_id, true)

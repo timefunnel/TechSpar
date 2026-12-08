@@ -403,3 +403,57 @@ test('synchronized Copilot histories expose exact accepted materials over the re
   expect(view).not.toHaveProperty('user_id');expect(live.calls).toEqual({embedding:0,asr:0})
   await expect(service.session({...context,userId:'foreign'},session.session_id)).rejects.toThrow('不存在')
 })
+
+
+test('explicit realtime answer retries preserve the original input and repeat one stable paid request only once', async () => {
+  const f = await fixture(), prepId = await f.ready(), live = realtime(f), sessionId = crypto.randomUUID(), events: Array<{type:string}> = []
+  let streams = 0
+  live.deps.ai.stream = async function* () { streams++; if(streams===1){yield '原部分答案';throw new Error('原模型中断')} yield '显式重试完整答案' }
+  const connection = new CopilotRealtimeService(live.deps).connect({userId:f.accountId,requestId:'stable-answer-retry',signal:new AbortController().signal},sessionId,async event=>{events.push(event)})
+  try {
+    await f.edit(()=>connection.handle({type:'start',prep_id:prepId}))
+    await expect(f.edit(()=>manual(connection,f,sessionId,'原提问'))).rejects.toThrow('原模型中断')
+    await waitFor(async()=>(await f.repository.loadSession(sessionId,f.accountId))!.outputs!.some(output=>output.kind==='monitor'))
+    const original=(await f.repository.loadSession(sessionId,f.accountId))!, retry={type:'retry_answer' as const,request_id:crypto.randomUUID(),input_message_id:original.conversation[0]!.message_id!,expected_revision:original.source_revision!}
+    await f.edit(()=>connection.handle(retry));expect(streams).toBe(2)
+    const accepted=(await f.repository.loadSession(sessionId,f.accountId))!
+    expect(accepted.conversation).toEqual(original.conversation);expect(accepted.turn_count).toBe(1)
+    expect(accepted.outputs!.find(output=>output.kind==='answer')).toMatchObject({output_id:retry.request_id,input_message_id:retry.input_message_id,text:'显式重试完整答案'})
+    const embeddings=live.calls.embedding;await f.edit(()=>connection.handle(retry));expect(streams).toBe(2);expect(live.calls.embedding).toBe(embeddings)
+    expect(events.filter(event=>event.type==='answer_restored')).toHaveLength(1)
+    await expect(f.edit(()=>connection.handle({...retry,expected_revision:accepted.source_revision!}))).rejects.toThrow('版本已变化')
+    expect(f.database.query<{status:string},[]>('SELECT status FROM copilot_answer_requests ORDER BY created_at').all().map(row=>row.status)).toEqual(['error','done'])
+  } finally { await connection.close() }
+})
+
+test('an in-flight explicit retry rejects repeated generation without cancelling its original stream', async () => {
+  const f=await fixture(),prepId=await f.ready(),live=realtime(f),sessionId=crypto.randomUUID(),entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
+  let streams=0
+  live.deps.ai.stream=async function*(){streams++;if(streams===1)throw new Error('原失败');entered.resolve();await release.promise;yield '原重试答案'}
+  const connection=new CopilotRealtimeService(live.deps).connect({userId:f.accountId,requestId:'inflight-retry',signal:new AbortController().signal},sessionId,async()=>{})
+  try{
+    await f.edit(()=>connection.handle({type:'start',prep_id:prepId}));await expect(f.edit(()=>manual(connection,f,sessionId,'原问题'))).rejects.toThrow('原失败')
+    await waitFor(async()=>(await f.repository.loadSession(sessionId,f.accountId))!.outputs!.length===1)
+    const state=(await f.repository.loadSession(sessionId,f.accountId))!,retry={type:'retry_answer' as const,request_id:crypto.randomUUID(),input_message_id:state.conversation[0]!.message_id!,expected_revision:state.source_revision!}
+    const pending=f.edit(()=>connection.handle(retry));await entered.promise
+    await expect(f.edit(()=>connection.handle(retry))).rejects.toThrow('仍在执行');release.resolve();await pending
+    expect(streams).toBe(2);expect((await f.repository.loadSession(sessionId,f.accountId))!.outputs!.find(output=>output.kind==='answer')).toMatchObject({text:'原重试答案'})
+  }finally{release.resolve();await connection.close()}
+})
+
+test('host restart keeps unknown answer executions explicit and cannot repeat their original request identity', async()=>{
+  const f=await fixture(),prepId=await f.ready(),session=state(f.accountId,prepId);await f.edit(()=>f.repository.saveSession(session))
+  const request={userId:f.accountId,sessionId:session.session_id,requestId:crypto.randomUUID(),inputMessageId:session.conversation[0]!.message_id!,expectedRevision:session.source_revision!,inputHash:'a'.repeat(64),owner:crypto.randomUUID()}
+  expect(f.edit(()=>f.repository.prepareAnswer(request))).toEqual({claimed:true,status:'running'})
+  f.repository.recoverAnswerRequests();expect(f.edit(()=>f.repository.prepareAnswer(request))).toEqual({claimed:false,status:'unknown'})
+  const live=realtime(f);let streams=0;live.deps.ai.stream=async function*(){streams++;yield '新显式请求答案'}
+  const connection=new CopilotRealtimeService(live.deps).connect({userId:f.accountId,requestId:'restart-answer',signal:new AbortController().signal},session.session_id,async()=>{})
+  try{
+    await f.edit(()=>connection.handle({type:'start',prep_id:prepId}));await expect(f.edit(()=>connection.handle({type:'retry_answer',request_id:request.requestId,input_message_id:request.inputMessageId,expected_revision:request.expectedRevision}))).rejects.toThrow('unknown');expect(streams).toBe(0)
+    f.database.query("UPDATE copilot_answer_requests SET status='done' WHERE request_id=?").run(request.requestId)
+    await expect(f.edit(()=>connection.handle({type:'retry_answer',request_id:request.requestId,input_message_id:request.inputMessageId,expected_revision:request.expectedRevision}))).rejects.toThrow('缺少已接受答案');expect(streams).toBe(0)
+    f.database.query("UPDATE copilot_answer_requests SET status='unknown' WHERE request_id=?").run(request.requestId)
+    const current=(await f.repository.loadSession(session.session_id,f.accountId))!
+    await f.edit(()=>connection.handle({type:'retry_answer',request_id:crypto.randomUUID(),input_message_id:request.inputMessageId,expected_revision:current.source_revision!}));expect(streams).toBe(1)
+  }finally{await connection.close()}
+})

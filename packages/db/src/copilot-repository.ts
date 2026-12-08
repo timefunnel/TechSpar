@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { AppError, assertJsonStructure, canonicalSyncJson, identifiedCopilotTurns, validatedCopilotSessionCheckpoint, type CopilotPrepRecord, type CopilotPrepListEntry, type CopilotRepository, type CopilotSessionState } from '@techspar/core'
 import { SyncCopilotOutputSchema, type SyncCopilotOutput } from '@techspar/contracts'
 import { initializeResultCandidates, preserveResultCandidate } from './result-candidates.ts'
+import { initializeCopilotAnswerRequests, claimCopilotAnswer, failCopilotAnswer, acceptCopilotAnswer, copilotAnswerStatus } from './copilot-answer-requests.ts'
 import { createHash } from 'node:crypto'
 
 type PrepRow = Omit<CopilotPrepRecord, 'result'> & { result: string | null }
@@ -34,7 +35,11 @@ export function readCopilotOutputs(database: Database, userId: string, sessionId
 export function writeCopilotOutputs(database: Database, userId: string, sessionId: string, outputs: readonly SyncCopilotOutput[]): void {
   const prior = readCopilotOutputs(database, userId, sessionId)
   if (outputs.length < prior.length || prior.some((value, index) => canonicalSyncJson(value) !== canonicalSyncJson(outputs[index]!))) throw new AppError('已接受的 Copilot 成果不可覆盖或移除', 409, 'copilot_immutable_result')
-  for (let position = prior.length; position < outputs.length; position++) database.query('INSERT INTO copilot_session_outputs VALUES (?,?,?,?)').run(userId, sessionId, position, canonicalSyncJson(validatedCopilotOutput(outputs[position]!)))
+  for (let position = prior.length; position < outputs.length; position++) {
+    const output = validatedCopilotOutput(outputs[position]!)
+    database.query('INSERT INTO copilot_session_outputs VALUES (?,?,?,?)').run(userId, sessionId, position, canonicalSyncJson(output))
+    if (output.kind === 'answer') acceptCopilotAnswer(database, userId, sessionId, output.output_id, output.input_message_id)
+  }
 }
 
 export function initializeCopilotBusinessSchema(database: Database): void {
@@ -53,6 +58,7 @@ export function initializeCopilotBusinessSchema(database: Database): void {
       CREATE TABLE IF NOT EXISTS copilot_session_outputs(user_id TEXT NOT NULL,session_id TEXT NOT NULL,position INTEGER NOT NULL,content TEXT NOT NULL,PRIMARY KEY(user_id,session_id,position));
     `)
     initializeResultCandidates(database)
+    initializeCopilotAnswerRequests(database)
 }
 
 export class BunCopilotRepository implements CopilotRepository {
@@ -78,6 +84,15 @@ export class BunCopilotRepository implements CopilotRepository {
     return this.sqlite.query<{ session_id: string; prep_id: string; created_at: string; updated_at: string; status: 'active' | 'stopped'; turn_count: number }, [string, string]>(
       'SELECT session_id,prep_id,created_at,updated_at,status,turn_count FROM copilot_realtime_sessions WHERE user_id=? AND prep_id=? ORDER BY updated_at DESC,session_id').all(userId, prepId).map(row => ({ ...row, read_only: false }))
   }
+  prepareAnswer(input: Parameters<CopilotRepository['prepareAnswer']>[0]) {
+    return claimCopilotAnswer(this.sqlite, input, () => {
+      const row = this.sqlite.query<SessionRow, [string, string]>('SELECT * FROM copilot_realtime_sessions WHERE user_id=? AND session_id=?').get(input.userId, input.sessionId)
+      const turn = row ? session(row).conversation.at(-1) : undefined
+      if (turn?.role !== 'hr' || turn.message_id !== input.inputMessageId) throw new AppError('原回答输入已变化', 409, 'copilot_input_changed')
+    })
+  }
+  failAnswer(input: Parameters<CopilotRepository['failAnswer']>[0]): void { failCopilotAnswer(this.sqlite, input) }
+  answerStatus(userId: string, sessionId: string, requestId: string) { return copilotAnswerStatus(this.sqlite, userId, sessionId, requestId) }
   async saveSession(state: CopilotSessionState): Promise<void> {
     if (this.sqlite.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_migrations'").get() && this.sqlite.query("SELECT 1 FROM source_migrations WHERE module='copilot'").get()) throw new AppError('copilot_source_write_required', 503, 'legacy_copilot_writer_disabled')
     const turns = identifiedCopilotTurns(state.conversation), checkpoint = validatedCopilotSessionCheckpoint({ conversation: turns, outputs: state.outputs ?? readCopilotOutputs(this.sqlite, state.user_id, state.session_id), turn_count: state.turn_count, last_node_id: state.last_node_id ?? null })

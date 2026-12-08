@@ -43,6 +43,8 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
   const [microphones, setMicrophones] = useState([]);
   const chatEndRef = useRef(null);
   const historyRequest = useRef(null), lastStart = useRef(null);
+  const retrySubmitting = useRef(false);
+  const [retryBusy, setRetryBusy] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const restoreHistory = useCallback(async (msg) => {
     historyRequest.current?.abort();
@@ -66,6 +68,7 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
   const handleUpdate = useCallback((msg, input) => {
     switch (msg.type) {
       case "input_saved":
+        if (msg.role === "hr") setAnswerLoading(true);
         setConversation((prev) => {
           const exists = prev.some(turn => turn.message_id === msg.message_id);
           return exists ? prev.map(turn => turn.message_id === msg.message_id ? { ...turn, confirmed: true } : turn)
@@ -135,6 +138,7 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
     audioError,
     pendingInput,
     confirmPendingInput,
+    pendingAnswer, pendingAnswerStatus, answerRetryReady, sendAnswerRetry, confirmPendingAnswer, acknowledgeFailedAnswer,
     levels,
     asrText,
     connect,
@@ -199,6 +203,20 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
 
   if (account !== originAccount) return <div className="p-6"><p role="alert" className="mb-4">账户已变化，原发言和会话保留在原账户。请重新进入。</p><Button onClick={onBack}>返回列表</Button></div>;
 
+  const handleAnswerRetry = async (replaceFailed = false) => {
+    if (retrySubmitting.current) return;
+    const target = pendingAnswer?.input_message_id ?? conversation.at(-1)?.message_id;
+    if (!target) return;
+    retrySubmitting.current = true; setRetryBusy(true);
+    try {
+      const saved = await getCopilotSession(sessionId);
+      if (readSession()?.user.id !== originAccount) throw new Error("账户已变化，原问题保留");
+      if (saved.read_only || !saved.source_revision || saved.conversation.at(-1)?.message_id !== target || saved.conversation.at(-1)?.role !== "hr") throw new Error("会话原问题或顺序已变化，请先查看历史");
+      if (replaceFailed) acknowledgeFailedAnswer();
+      sendAnswerRetry(target, saved.source_revision); setStreamingAnswer(""); setAnswerLoading(true); setAnswerStreaming(false); setProgressMsg("正在生成新的参考回答…");
+    } catch (error) { setProgressMsg(error.message); }
+    finally { retrySubmitting.current = false; setRetryBusy(false); }
+  };
   const handleEnd = () => {
     disconnect();
     onBack();
@@ -358,6 +376,17 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
             <div ref={chatEndRef} />
           </div>
 
+          {pendingAnswer && <div className="px-5 py-3 border-t border-border space-y-2">
+            <p className="text-sm">上次回答生成尚未确认，原问题和请求已保留。</p>
+            <p className="text-sm text-dim">{pendingAnswerStatus === "running" ? "原回答仍在执行，请稍后确认。" : pendingAnswerStatus === "unknown" ? "执行结果未知。重新生成可能再次产生模型费用，原材料保留。" : pendingAnswerStatus === "error" ? "原回答生成失败，已返回材料保留。" : pendingAnswerStatus === "not_registered" ? "原请求尚未登记。可以按当前原问题明确重试。" : "确认只读取原执行状态和已保存的回答。"}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" disabled={!connected || !started || retryBusy} onClick={async () => { try { await confirmPendingAnswer(); } catch (error) { setProgressMsg(error.message); } }}>确认上次回答结果</Button>
+              {["error", "unknown", "not_registered"].includes(pendingAnswerStatus) && <Button disabled={!connected || !started || !answerRetryReady || retryBusy} onClick={() => handleAnswerRetry(true)}>基于原问题重新生成（调用 AI）</Button>}
+            </div>
+          </div>}
+          {!pendingAnswer && !pendingInput && conversation.at(-1)?.role === "hr" && answerRetryReady && <div className="px-5 py-3 border-t border-border">
+            <Button variant="outline" disabled={!connected || !started || answerLoading || answerStreaming || retryBusy} onClick={() => handleAnswerRetry()}>重新生成参考回答（调用 AI）</Button>
+          </div>}
           {pendingInput && (
             <div className="px-5 py-3 border-t border-border space-y-2">
               <p className="text-sm">上次发言尚未确认，原输入已保留。</p>
@@ -370,7 +399,7 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
                 variant={inputRole === "hr" ? "outline" : "secondary"}
                 className="rounded-xl h-[46px] px-3 shrink-0 text-xs font-semibold min-w-[56px] shadow-sm transition-all"
                 onClick={() => setInputRole(inputRole === "hr" ? "candidate" : "hr")}
-                disabled={!connected || !started || !!pendingInput}
+                disabled={!connected || !started || !!pendingInput || !!pendingAnswer}
               >
                 {inputRole === "hr" ? "HR" : "You"}
               </Button>
@@ -380,14 +409,14 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
               value={pendingInput?.text ?? manualInput}
               onChange={(event) => setManualInput(event.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={!connected || !started || !!pendingInput}
+              disabled={!connected || !started || !!pendingInput || !!pendingAnswer}
             />
             <Button
               size="icon"
               className="rounded-xl h-[46px] w-[46px] shrink-0 shadow-sm"
               onClick={handleManualSend}
               aria-label="发送发言"
-              disabled={!manualInput.trim() || !started || !connected || !!pendingInput}
+              disabled={!manualInput.trim() || !started || !connected || !!pendingInput || !!pendingAnswer}
             >
               <Send size={16} />
             </Button>

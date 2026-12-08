@@ -52,3 +52,9 @@ export type CopilotSessionSummary = z.infer<typeof CopilotSessionSummarySchema>
 export type CopilotSessionView = z.infer<typeof CopilotSessionViewSchema>
 // Private SQL runtime only; this schema is never a replicated entity payload.
 export const CopilotLocalRuntimeSchema = z.strictObject({ status: z.enum(['running', 'error']), progress: z.string(), error: z.string() })
+
+// Private execution receipts; never replicated as Copilot source content.
+export const CopilotAnswerExecutionSchema = z.strictObject({ user_id: z.string(), session_id: z.string(), request_id: z.uuid(), input_message_id: z.uuid(), expected_revision: z.string().min(1),
+  input_hash: z.string().regex(/^[a-f0-9]{64}$/), owner: z.uuid(), status: z.enum(['running', 'unknown', 'error', 'done']), created_at: z.string(), updated_at: z.string() })
+export const CopilotAnswerStatusSchema = z.strictObject({ request_id: z.uuid(), input_message_id: z.uuid().optional(), status: z.enum(['not_registered', 'running', 'unknown', 'error', 'done']) })
+export type CopilotAnswerStatus = z.infer<typeof CopilotAnswerStatusSchema>

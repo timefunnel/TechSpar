@@ -8104,6 +8104,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/copilot/sessions/{session_id}/requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    session_id: string;
+                    request_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Local answer execution receipt; never starts model work */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            request_id: string;
+                            /** Format: uuid */
+                            input_message_id?: string;
+                            /** @enum {string} */
+                            status: "not_registered" | "running" | "unknown" | "error" | "done";
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/copilot/prep/{prep_id}/sessions": {
         parameters: {
             query?: never;
@@ -9382,6 +9436,7 @@ export interface components {
             /** @constant */
             protocol_version?: 1;
             head_message_id?: string | null;
+            retry_supported?: boolean;
         } | {
             /** @constant */
             type: "input_saved";
@@ -9398,6 +9453,8 @@ export interface components {
             /** Format: uuid */
             input_message_id: string;
             text: string;
+            /** Format: uuid */
+            request_id?: string;
         } | {
             /** @constant */
             type: "stopped";
@@ -9457,6 +9514,10 @@ export interface components {
             type: "answer_done";
             total_ms: number;
             chunk_count: number;
+            /** Format: uuid */
+            request_id?: string;
+            /** Format: uuid */
+            input_message_id?: string;
         } | ({
             /** @constant */
             type: "hr_profile_update";

@@ -81,6 +81,11 @@ export class CopilotPrepService implements CopilotPrepUseCases {
       turn_count: state.turn_count, conversation: state.conversation, outputs: state.outputs ?? [], last_node_id: state.last_node_id ?? null, read_only: state.read_only === true,
       ...(state.source_revision ? { source_revision: state.source_revision } : {}) })
   }
+  async answerStatus(context: RequestContext, sessionId: string, requestId: string) {
+    const state = await this.deps.repository.loadSession(sessionId, id(context))
+    if (!state || state.read_only) throw new AppError('原设备执行状态不可从此副本确认', 409, 'copilot_read_only')
+    return this.deps.repository.answerStatus(id(context), sessionId, requestId)
+  }
 
   async list(context: RequestContext): Promise<Array<Record<string, unknown>>> {
     return Promise.all((await this.deps.repository.listPreps(id(context))).map(async prep => ({ prep_id: prep.prep_id, company: prep.company, position: prep.position, jd_excerpt: prep.jd_excerpt, ...await this.taskState(prep), created_at: prep.created_at, ...(prep.read_only === undefined ? {} : { read_only: prep.read_only }) })))

@@ -32,6 +32,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
   private closing?: Promise<void>
   private chain = Promise.resolve()
   private answer?: AbortController
+  private answerRunning = false
   private answerInput?: CopilotClientMessage
   private prepRevision?: string
   private sessionController = new AbortController()
@@ -62,6 +63,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     return this.scoped(() => this.enqueue(message, fromAsr))
   }
   private enqueue(message: CopilotClientMessage, fromAsr: boolean): Promise<void> {
+    if (message.type === 'retry_answer' && this.answerRunning) return Promise.reject(new AppError('原回答仍在执行，请先确认其结果', 409, 'copilot_answer_busy'))
     if (this.deps.repository.isSourced && !fromAsr && (message.type === 'manual' || message.type === 'candidate_response') && (!message.message_id || message.parent_message_id === undefined)) return Promise.reject(new AppError('客户端缺少发言身份或父消息，请升级后再提交', 409, 'copilot_client_upgrade_required'))
     let answer: AbortController | undefined
     if (message.type === 'manual' && message.text?.trim()) {
@@ -90,6 +92,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     if (message.type === 'stop') { await this.stop(); return }
     if (!this.state || this.stopped) return
     if (message.type === 'manual' && message.text?.trim()) await this.utterance(message.text.trim(), 'hr', answer, message.message_id, fromAsr ? undefined : message.parent_message_id)
+    if (message.type === 'retry_answer') await this.retryAnswer(message)
     if (message.type === 'candidate_response' && message.text.trim()) await this.utterance(message.text.trim(), 'candidate', undefined, message.message_id, fromAsr ? undefined : message.parent_message_id)
   }
 
@@ -158,7 +161,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
       } catch { await this.stopAsr(); await this.emit({ type: 'progress', message: '语音识别不可用，请使用手动输入' }) }
     } else await this.emit({ type: 'progress', message: '未配置 DashScope API Key，请使用手动输入' })
     if (this.closed || this.context.signal.aborted) return
-    await this.emit({ type: 'started', session_id: this.sessionId, ...(dualAudio ? { audio_ready: this.asrs.size === 2 } : {}), ...(this.deps.repository.isSourced ? { protocol_version: 1 as const, head_message_id: this.state.conversation.at(-1)?.message_id ?? null } : {}) })
+    await this.emit({ type: 'started', session_id: this.sessionId, ...(dualAudio ? { audio_ready: this.asrs.size === 2 } : {}), ...(this.deps.repository.isSourced ? { protocol_version: 1 as const, retry_supported: true, head_message_id: this.state.conversation.at(-1)?.message_id ?? null } : {}) })
   }
 
   audio(bytes: Uint8Array, source: 'system' | 'microphone' = 'system'): void {
@@ -239,47 +242,76 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     this.state.turn_count += 1
     await this.persist()
     await acknowledge()
-    const signal = answer ? AbortSignal.any([this.context.signal, answer.signal]) : this.context.signal
-    signal.throwIfAborted()
-    const answerContext = { ...this.context, signal }
-    const matched = await this.navigator.match(answerContext, this.deps.embeddings, text, this.state.last_node_id)
-    signal.throwIfAborted()
-    await this.assertInput(this.state, this.prepRevision)
-    if (matched.nodeId) this.state.last_node_id = matched.nodeId
-    await this.persist()
-    const node = this.navigator.node(matched.nodeId)
-    const children = this.navigator.children(matched.nodeId).map((child) => ({ topic: String(child.topic || ''), question: String((Array.isArray(child.sample_questions) ? child.sample_questions[0] : '') || '') }))
-    const hint = items(this.prep.prep_hints).find((item) => item.node_id === matched.nodeId)
-    await this.emit({ type: 'copilot_update', intent: matched.intent, tree_position: matched.nodeId || null, topic: String(node?.topic || ''), confidence: matched.confidence, recommended_points: strings(node?.recommended_points), children, prep_hint: hint ? { safe_talking_points: strings(hint.safe_talking_points), redirect_suggestion: String(hint.redirect_suggestion || '') } : null })
-    const riskLevel = String(node?.risk_level || 'safe')
-    const riskAlert = riskLevel === 'danger' ? String(hint?.redirect_suggestion || `注意：'${node?.topic || ''}' 是你的薄弱领域，建议简述核心概念后引导到实际项目经验`) : riskLevel === 'caution' ? `提示：'${node?.topic || ''}' 需要注意，确保回答有条理` : ''
-    if (riskAlert) await this.emit({ type: 'risk_alert', message: riskAlert, node_id: matched.nodeId || null })
-    const turnCount = this.state.turn_count, input = this.input(), snapshot = input.state.conversation
-    if (turnCount >= 3 && turnCount % 3 === 0) this.track(this.analysis('hr_profile', input))
-    this.track(this.analysis('monitor', input))
-    const fit = object(this.prep.fit_report); const profile = object(this.prep.profile)
-    const prior = snapshot.slice(-13, -1).map((turn) => `  ${turn.role === 'hr' ? 'HR' : '候选人'}: ${turn.text}`).join('\n').slice(-8000)
-    const prompt = fill(COPILOT_ADVICE_PROMPT, { conversation_section: prior ? `对话历史:\n${prior}\n\n` : '', utterance: text, highlights: summaryPoints(fit.highlights, 3), weak_points: summaryPoints(profile.weak_points, 5), key_points: [...strings(node?.recommended_points), ...strings(hint?.safe_talking_points)].slice(0, 5).join('; ') || '无' })
-    const started = Date.now(); let first: number | undefined; let chunks = 0
-    const messages: ChatMessage[] = [{ role: 'system', content: '直接输出答案，不要 JSON 格式' }, { role: 'user', content: prompt }], options = { reasoningEffort: 'none' as const, maxTokens: 600 }, manifest = this.manifest(input, messages, options), operationId = crypto.randomUUID()
-    let raw = '', providerInvoked = false
-    try {
-      signal.throwIfAborted(); providerInvoked = true
-      for await (const token of this.deps.ai.stream(answerContext, messages, options)) {
-        raw += token
-        signal.throwIfAborted()
-        chunks += 1; if (first === undefined) { first = Date.now() - started; await this.emit({ type: 'answer_meta', first_token_ms: first }) }
-        await this.emit({ type: 'answer_chunk', text: token })
-      }
-      signal.throwIfAborted()
-      if (!raw.trim()) throw new AppError('Copilot 模型未返回答案，原输入保留', 502, 'copilot_empty_answer')
-      const output = SyncCopilotOutputSchema.parse({ kind: 'answer', output_id: operationId, input_message_id: snapshot.at(-1)!.message_id, input_manifest_hash: await operationDigest(manifest), input_manifest: manifest, raw_model_output: raw, accepted_at: new Date().toISOString(), text: raw })
-      await this.publish(input, output, signal)
-      await this.emit({ type: 'answer_done', total_ms: Date.now() - started, chunk_count: chunks })
-    } catch (error) {
-      if (providerInvoked) await this.preserve(input, operationId, { operation: 'answer', input_manifest: manifest, raw_model_output: raw }, error)
-      throw error
+    await this.generateAnswer(text, answer, this.state.conversation.at(-1)!.message_id!, this.state.source_revision ?? 'legacy')
+  }
+  private async retryAnswer(message: Extract<CopilotClientMessage, { type: 'retry_answer' }>): Promise<void> {
+    const state = await this.deps.repository.loadSession(this.sessionId, this.userId())
+    if (!state || state.read_only) throw new AppError('原会话只读或已删除', 409, 'copilot_read_only')
+    this.state = state
+    const turn = state.conversation.find(turn => turn.message_id === message.input_message_id)
+    if (!turn || turn.role !== 'hr') throw new AppError('原提问不存在', 409, 'copilot_input_changed')
+    const controller = new AbortController(); this.answer = controller; this.answerInput = undefined
+    try { await this.generateAnswer(turn.text, controller, message.request_id, message.expected_revision, true, message.input_message_id) }
+    finally { if (this.answer === controller) this.answer = undefined }
+  }
+  private async generateAnswer(text: string, answer: AbortController | undefined, requestId: string, expectedRevision: string, retry = false, inputId = this.state!.conversation.at(-1)!.message_id!): Promise<void> {
+    if (!this.state || !this.navigator) throw new AppError('原会话尚未就绪', 409, 'copilot_session_required')
+    const request = { userId: this.userId(), sessionId: this.sessionId, requestId, expectedRevision, inputMessageId: inputId, owner: this.owner,
+      inputHash: await operationDigest({ prep_revision: this.prepRevision ?? null, conversation: this.state.conversation, last_node_id: this.state.last_node_id ?? null }) }
+    const claim = this.deps.repository.prepareAnswer(request)
+    if (!claim.claimed) {
+      const current = await this.deps.repository.loadSession(this.sessionId, this.userId()), output = current?.outputs?.find(output => output.kind === 'answer' && output.output_id === requestId)
+      if (claim.status === 'done' && !output) throw new AppError('原请求标为完成但缺少已接受答案，请检查原材料', 409, 'copilot_source_incomplete')
+      if (claim.status === 'done' && output?.kind === 'answer') { await this.emit({type:'answer_restored',input_message_id:inputId,text:output.text,request_id:requestId}); return }
+      throw new AppError(`原回答请求已登记（${claim.status}），请先查看原材料后明确发起新的生成操作`, 409, 'copilot_result_unconfirmed')
     }
+    this.answerRunning = true
+    try {
+      const signal = answer ? AbortSignal.any([this.context.signal, answer.signal]) : this.context.signal
+      signal.throwIfAborted()
+      const answerContext = { ...this.context, signal }
+      const matched = await this.navigator.match(answerContext, this.deps.embeddings, text, this.state.last_node_id)
+      signal.throwIfAborted()
+      await this.assertInput(this.state, this.prepRevision)
+      if (matched.nodeId) this.state.last_node_id = matched.nodeId
+      await this.persist()
+      const node = this.navigator.node(matched.nodeId)
+      const children = this.navigator.children(matched.nodeId).map((child) => ({ topic: String(child.topic || ''), question: String((Array.isArray(child.sample_questions) ? child.sample_questions[0] : '') || '') }))
+      const hint = items(this.prep.prep_hints).find((item) => item.node_id === matched.nodeId)
+      await this.emit({ type: 'copilot_update', intent: matched.intent, tree_position: matched.nodeId || null, topic: String(node?.topic || ''), confidence: matched.confidence, recommended_points: strings(node?.recommended_points), children, prep_hint: hint ? { safe_talking_points: strings(hint.safe_talking_points), redirect_suggestion: String(hint.redirect_suggestion || '') } : null })
+      const riskLevel = String(node?.risk_level || 'safe')
+      const riskAlert = riskLevel === 'danger' ? String(hint?.redirect_suggestion || `注意：'${node?.topic || ''}' 是你的薄弱领域，建议简述核心概念后引导到实际项目经验`) : riskLevel === 'caution' ? `提示：'${node?.topic || ''}' 需要注意，确保回答有条理` : ''
+      if (riskAlert) await this.emit({ type: 'risk_alert', message: riskAlert, node_id: matched.nodeId || null })
+      const turnCount = this.state.turn_count, input = this.input(), snapshot = input.state.conversation
+      if (!retry && turnCount >= 3 && turnCount % 3 === 0) this.track(this.analysis('hr_profile', input))
+      if (!retry) this.track(this.analysis('monitor', input))
+      const fit = object(this.prep.fit_report); const profile = object(this.prep.profile)
+      const prior = snapshot.slice(-13, -1).map((turn) => `  ${turn.role === 'hr' ? 'HR' : '候选人'}: ${turn.text}`).join('\n').slice(-8000)
+      const prompt = fill(COPILOT_ADVICE_PROMPT, { conversation_section: prior ? `对话历史:\n${prior}\n\n` : '', utterance: text, highlights: summaryPoints(fit.highlights, 3), weak_points: summaryPoints(profile.weak_points, 5), key_points: [...strings(node?.recommended_points), ...strings(hint?.safe_talking_points)].slice(0, 5).join('; ') || '无' })
+      const started = Date.now(); let first: number | undefined; let chunks = 0
+      const messages: ChatMessage[] = [{ role: 'system', content: '直接输出答案，不要 JSON 格式' }, { role: 'user', content: prompt }], options = { reasoningEffort: 'none' as const, maxTokens: 600 }, manifest = this.manifest(input, messages, options), operationId = requestId
+      let raw = '', providerInvoked = false
+      try {
+        signal.throwIfAborted(); providerInvoked = true
+        for await (const token of this.deps.ai.stream(answerContext, messages, options)) {
+          raw += token
+          signal.throwIfAborted()
+          chunks += 1; if (first === undefined) { first = Date.now() - started; await this.emit({ type: 'answer_meta', first_token_ms: first }) }
+          await this.emit({ type: 'answer_chunk', text: token })
+        }
+        signal.throwIfAborted()
+        if (!raw.trim()) throw new AppError('Copilot 模型未返回答案，原输入保留', 502, 'copilot_empty_answer')
+        const output = SyncCopilotOutputSchema.parse({ kind: 'answer', output_id: operationId, input_message_id: snapshot.at(-1)!.message_id, input_manifest_hash: await operationDigest(manifest), input_manifest: manifest, raw_model_output: raw, accepted_at: new Date().toISOString(), text: raw })
+        await this.publish(input, output, signal)
+        await this.emit({ type: 'answer_done', total_ms: Date.now() - started, chunk_count: chunks, ...(this.deps.repository.isSourced ? { request_id: requestId, input_message_id: inputId } : {}) })
+      } catch (error) {
+        if (providerInvoked) await this.preserve(input, operationId, { operation: 'answer', input_manifest: manifest, raw_model_output: raw }, error)
+        throw error
+      }
+    } catch (error) {
+      try { this.deps.repository.failAnswer(request) } catch (recordError) { throw new AggregateError([error, recordError], '回答失败，执行状态登记也失败') }
+      throw error
+    } finally { this.answerRunning = false }
   }
 
   private async analysis(kind: 'hr_profile' | 'monitor', input: RealtimeInput): Promise<void> {

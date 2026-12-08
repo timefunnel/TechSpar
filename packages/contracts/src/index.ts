@@ -234,6 +234,7 @@ export const CopilotClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('start'), prep_id: z.string().optional(), audio_mode: z.literal('dual').optional() }),
   z.object({ type: z.literal('manual'), text: z.string().optional(), message_id: z.uuid().optional(), parent_message_id: z.uuid().nullable().optional() }),
   z.object({ type: z.literal('candidate_response'), text: z.string(), message_id: z.uuid().optional(), parent_message_id: z.uuid().nullable().optional() }),
+  z.strictObject({ type: z.literal('retry_answer'), request_id: z.uuid(), input_message_id: z.uuid(), expected_revision: z.string().regex(/^[1-9][0-9]*$/) }),
   z.object({ type: z.literal('stop') }),
 ])
 

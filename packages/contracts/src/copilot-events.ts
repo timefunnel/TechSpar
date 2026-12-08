@@ -4,9 +4,9 @@ import { z } from 'zod'
 // updates retain extensions and historical partial payloads; live producers
 // validate their required fields before creating these events.
 export const CopilotServerEventSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('started'), session_id: z.string(), audio_ready: z.boolean().optional(), protocol_version: z.literal(1).optional(), head_message_id: z.uuid().nullable().optional() }).strict(),
+  z.object({ type: z.literal('started'), session_id: z.string(), audio_ready: z.boolean().optional(), protocol_version: z.literal(1).optional(), head_message_id: z.uuid().nullable().optional(), retry_supported: z.boolean().optional() }).strict(),
   z.object({ type: z.literal('input_saved'), message_id: z.uuid(), parent_message_id: z.uuid().nullable(), head_message_id: z.uuid(), role: z.enum(['hr', 'candidate']) }).strict(),
-  z.object({ type: z.literal('answer_restored'), input_message_id: z.uuid(), text: z.string() }).strict(),
+  z.object({ type: z.literal('answer_restored'), input_message_id: z.uuid(), text: z.string(), request_id: z.uuid().optional() }).strict(),
   z.object({ type: z.literal('stopped') }).strict(),
   z.object({ type: z.literal('progress'), message: z.string() }).strict(),
   z.object({ type: z.literal('error'), message: z.string() }).strict(),
@@ -24,7 +24,7 @@ export const CopilotServerEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('risk_alert'), message: z.string(), node_id: z.string().nullable() }).strict(),
   z.object({ type: z.literal('answer_chunk'), text: z.string() }).strict(),
   z.object({ type: z.literal('answer_meta'), first_token_ms: z.number() }).strict(),
-  z.object({ type: z.literal('answer_done'), total_ms: z.number(), chunk_count: z.number().int().nonnegative() }).strict(),
+  z.object({ type: z.literal('answer_done'), total_ms: z.number(), chunk_count: z.number().int().nonnegative(), request_id: z.uuid().optional(), input_message_id: z.uuid().optional() }).strict(),
   z.object({
     type: z.literal('hr_profile_update'), style: z.string().optional(), focus: z.string().optional(),
     satisfaction_signals: z.string().optional(), advice: z.string().optional(),
