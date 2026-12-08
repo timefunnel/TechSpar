@@ -26634,19 +26634,27 @@
                 "properties": {
                   "jd_text": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 100000
                   },
                   "company": {
                     "type": "string",
+                    "maxLength": 1000,
                     "default": ""
                   },
                   "position": {
                     "type": "string",
+                    "maxLength": 1000,
                     "default": ""
+                  },
+                  "request_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
-                  "jd_text"
+                  "jd_text",
+                  "request_id"
                 ]
               }
             },
@@ -26656,19 +26664,27 @@
                 "properties": {
                   "jd_text": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 100000
                   },
                   "company": {
                     "type": "string",
+                    "maxLength": 1000,
                     "default": ""
                   },
                   "position": {
                     "type": "string",
+                    "maxLength": 1000,
                     "default": ""
+                  },
+                  "request_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
-                  "jd_text"
+                  "jd_text",
+                  "request_id"
                 ]
               }
             }
@@ -26736,6 +26752,81 @@
         "security": [
           {
             "WebSession": []
+          }
+        ]
+      }
+    },
+    "/api/copilot/prep/{prep_id}/retry": {
+      "post": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "name": "prep_id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expected_attempt": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "request_id",
+                  "expected_attempt"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Retry binding the saved Copilot result without new model calls",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "prep_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "prep_id"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": [],
+            "CSRF": []
           }
         ]
       }

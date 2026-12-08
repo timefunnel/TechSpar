@@ -578,8 +578,17 @@ export class BunTaskRepository implements TaskRepository {
   async upsert(input: TaskSubmission): Promise<TaskRecord> {
     if (!this.hooks && this.sqlite.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_migrations'").get() && this.sqlite.query("SELECT 1 FROM source_migrations WHERE module='interview_sessions'").get()) throw new AppError('会话源已迁移，旧任务登记 writer 已禁用', 503, 'legacy_task_writer_disabled')
     const now = this.clock().toISOString()
+    if (input.reuseExisting && input.retryAttempt !== undefined || input.retryAttempt !== undefined && (!Number.isSafeInteger(input.retryAttempt) || input.retryAttempt < 0)) throw new AppError('任务提交策略无效', 422, 'invalid_task_submission')
+    assertJsonStructure(input.payload)
     const write = () => {
-      const written = this.sqlite.query(`INSERT INTO tasks (task_id, user_id, type, status, payload, result, error, attempts, lease_owner, lease_expires_at, updated_at) VALUES ($id, $userId, $type, 'pending', $payload, NULL, NULL, 0, NULL, NULL, CURRENT_TIMESTAMP) ON CONFLICT(task_id, user_id) DO UPDATE SET type = excluded.type, status = 'pending', payload = excluded.payload, result = NULL, error = NULL, lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE tasks.status != 'running' OR tasks.lease_expires_at IS NULL OR tasks.lease_expires_at <= $now`).run({ $id: input.taskId, $userId: input.userId, $type: input.type, $payload: JSON.stringify(input.payload), $now: now }).changes > 0
+      if (input.reuseExisting || input.retryAttempt !== undefined) {
+        const row = this.sqlite.query<TaskRow, [string, string]>(`SELECT ${taskColumns} FROM tasks WHERE task_id=? AND user_id=?`).get(input.taskId, input.userId)
+        const existing = row ? asTask(row) : undefined
+        if (existing && existing.type === input.type && canonicalSyncJson(SyncValueSchema.parse(existing.payload)) === canonicalSyncJson(SyncValueSchema.parse(input.payload))) return false
+        if (input.reuseExisting && existing) throw new AppError('同一请求身份的输入已变化，原任务保留', 409, 'task_request_conflict')
+        if (input.retryAttempt !== undefined && (!existing || existing.type !== input.type || existing.status !== 'error' || existing.attempts !== input.retryAttempt)) throw new AppError('原任务状态已变化，请刷新后确认重试', 409, 'task_retry_conflict')
+      }
+      const written = this.sqlite.query(`INSERT INTO tasks (task_id, user_id, type, status, payload, result, error, attempts, lease_owner, lease_expires_at, updated_at) VALUES ($id, $userId, $type, 'pending', $payload, NULL, NULL, 0, NULL, NULL, CURRENT_TIMESTAMP) ON CONFLICT(task_id, user_id) DO UPDATE SET type = excluded.type, status = 'pending', payload = excluded.payload, result = NULL, error = NULL, attempts = CASE WHEN $retry THEN tasks.attempts ELSE 0 END, lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE tasks.status != 'running' OR tasks.lease_expires_at IS NULL OR tasks.lease_expires_at <= $now`).run({ $id: input.taskId, $userId: input.userId, $type: input.type, $payload: JSON.stringify(input.payload), $now: now, $retry: input.retryAttempt === undefined ? 0 : 1 }).changes > 0
       if (input.prepareSource) {
         if (!written) throw new AppError('任务仍在运行，新的源提交未应用，请刷新后确认', 409, 'task_already_running')
         const prepared: unknown = input.prepareSource()

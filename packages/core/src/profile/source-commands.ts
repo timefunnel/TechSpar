@@ -10,18 +10,12 @@ import type { ProfileReviewInputSnapshot, ProfileSourceRepository } from './port
 import type { ProfileSourceArtifact } from './source-projection.ts'
 import { profileMatchingVectors, profileReviewEmbeddingTexts, profileReviewEvent, profileReviewMemory } from './review-evidence.ts'
 import { masteryInput, object, profileConceptKey, statsInput } from './rules.ts'
+import { operationDigest as profileCommandDigest, operationId as profileCommandId } from '../kernel/operation-identity.ts'
+
+export { profileCommandDigest, profileCommandId }
 
 const canonical = (value: unknown) => canonicalSyncJson(value as Parameters<typeof canonicalSyncJson>[0])
 function account(context: RequestContext): string { if (!context.userId) throw new AuthenticationError(); context.signal.throwIfAborted(); return context.userId }
-export async function profileCommandDigest(value: unknown): Promise<string> {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical(value)))
-  return [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, '0')).join('')
-}
-/** Operation identities remain stable when an accepted command is retried, including old attempt IDs containing colons. */
-export async function profileCommandId(namespace: string, identity: string): Promise<string> {
-  const digest = await profileCommandDigest({ namespace, identity }), value = digest.slice(0, 32)
-  return `${value.slice(0, 8)}-${value.slice(8, 12)}-5${value.slice(13, 16)}-${((parseInt(value[16]!, 16) & 3) | 8).toString(16)}${value.slice(17, 20)}-${value.slice(20)}`
-}
 
 /** Explicit source commands used by the profile service; derived profile values are never written back. */
 export class ProfileSourceCommands {

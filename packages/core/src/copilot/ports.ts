@@ -8,6 +8,7 @@ import type { VoiceRoleDetector } from '../voiceprint/ports.ts'
 import type { CopilotClientMessage, CopilotPrepRecord, CopilotPrepListEntry, CopilotServerEvent, CopilotSessionState } from './model.ts'
 
 export interface CopilotRepository {
+  readonly isSourced?: boolean
   initialize(): void
   preparePrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): undefined
   createPrep(input: { prepId: string; userId: string; company: string; position: string; jdText: string }): Promise<void>
@@ -25,7 +26,8 @@ export type SearchResult = { title: string; content: string; url: string }
 export interface WebSearchDriver { search(input: { apiKey: string; query: string; maxResults: number; signal: AbortSignal }): Promise<SearchResult[]> }
 
 export interface CopilotPrepUseCases {
-  start(context: RequestContext, input: { jd_text: string; company?: string; position?: string }): Promise<{ prep_id: string }>
+  start(context: RequestContext, input: { jd_text: string; company?: string; position?: string; request_id?: string }): Promise<{ prep_id: string }>
+  retry(context: RequestContext, prepId: string, input: { request_id: string; expected_attempt: number }): Promise<{ prep_id: string }>
   get(context: RequestContext, prepId: string): Promise<Record<string, unknown>>
   list(context: RequestContext): Promise<Array<Record<string, unknown>>>
   tree(context: RequestContext, prepId: string): Promise<Record<string, unknown>>

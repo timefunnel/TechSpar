@@ -8128,6 +8128,8 @@ export interface paths {
                         company?: string;
                         /** @default  */
                         position?: string;
+                        /** Format: uuid */
+                        request_id: string;
                     };
                     "multipart/form-data": {
                         jd_text: string;
@@ -8135,6 +8137,8 @@ export interface paths {
                         company?: string;
                         /** @default  */
                         position?: string;
+                        /** Format: uuid */
+                        request_id: string;
                     };
                 };
             };
@@ -8198,6 +8202,62 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/copilot/prep/{prep_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    prep_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        request_id: string;
+                        expected_attempt: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Retry binding the saved Copilot result without new model calls */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            prep_id: string;
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;

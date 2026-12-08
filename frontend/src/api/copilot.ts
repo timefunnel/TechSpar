@@ -21,6 +21,7 @@ export async function deleteCopilotPrep(
 }
 
 interface StartCopilotPrepOptions {
+  requestId: string;
   jdText: string;
   company?: string;
   position?: string;
@@ -28,11 +29,13 @@ interface StartCopilotPrepOptions {
 
 /** 启动 Copilot Prep Phase */
 export async function startCopilotPrep({
+  requestId,
   jdText,
   company,
   position,
 }: StartCopilotPrepOptions): Promise<ApiResponse<"/api/copilot/prep", "post">> {
   const form = new FormData();
+  form.append("request_id", requestId);
   form.append("jd_text", jdText);
   if (company) form.append("company", company);
   if (position) form.append("position", position);
@@ -40,6 +43,15 @@ export async function startCopilotPrep({
   const res = await authFetch(`${API_BASE}/copilot/prep`, {
     method: "POST",
     body: form,
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function retryCopilotPrepBinding(prepId: string, requestId: string, expectedAttempt: number): Promise<ApiResponse<"/api/copilot/prep/{prep_id}/retry", "post">> {
+  const res = await authFetch(`${API_BASE}/copilot/prep/${prepId}/retry`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ request_id: requestId, expected_attempt: expectedAttempt }),
   });
   if (!res.ok) throw new Error(await res.text());
   return res.json();

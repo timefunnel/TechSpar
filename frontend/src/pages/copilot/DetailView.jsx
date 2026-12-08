@@ -10,7 +10,9 @@ import {
   User,
 } from "lucide-react";
 
-import { getCopilotPrepStatus, startCopilotPrep } from "../../api/copilot";
+import { getCopilotPrepStatus, startCopilotPrep, retryCopilotPrepBinding } from "../../api/copilot";
+import { readSession } from "@/lib/authSession";
+import { readPendingCopilotPrep, savePendingCopilotPrep, clearPendingCopilotPrep } from "@/lib/pendingCopilotPrep";
 import { getProfile, getResumeStatus } from "../../api/interview";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -67,9 +69,17 @@ function InfoRow({ label, value }) {
 }
 
 export default function DetailView({ prepId: initialPrepId, onBack, onStartInterview }) {
-  const [company, setCompany] = useState("");
-  const [position, setPosition] = useState("");
-  const [jdText, setJdText] = useState("");
+  const account = readSession()?.user.id;
+  const [stored] = useState(() => {
+    if (!account) return { account, pending: null, error: "请登录后提交面试准备" };
+    try { return { account, pending: readPendingCopilotPrep(account), error: "" }; }
+    catch (error) { return { account, pending: null, error: error.message }; }
+  });
+  const [pending, setPending] = useState(stored.pending);
+  const pendingStart = pending?.kind === "start" ? pending.body : null;
+  const [company, setCompany] = useState(pendingStart?.company || "");
+  const [position, setPosition] = useState(pendingStart?.position || "");
+  const [jdText, setJdText] = useState(pendingStart?.jd_text || "");
   const [resumeFile, setResumeFile] = useState(null);
   const [loadingResume, setLoadingResume] = useState(true);
   const [profile, setProfile] = useState(null);
@@ -77,15 +87,17 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
   const [prepId, setPrepId] = useState(initialPrepId);
   const [status, setStatus] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(stored.error);
   const pollRef = useRef(null);
+  const submitRef = useRef(false);
 
   const isNew = !initialPrepId;
   const charCount = jdText.trim().length;
   const resumeReady = !!resumeFile;
-  const canSubmit = charCount >= 50 && !submitting && !prepId;
+  const canSubmit = charCount >= 50 && !submitting && !prepId && !pending && !stored.error;
   const isRunning = status?.status === "running";
   const isDone = status?.status === "done";
+  const isError = status?.status === "error";
   const weakPointCount = profile?.weak_points?.length || 0;
   const topicCount = Object.keys(profile?.topic_mastery || {}).length;
 
@@ -96,12 +108,12 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
           setResumeFile({ filename: data.filename, size: data.size });
         }
       })
-      .catch(() => {})
+      .catch((error) => setError(`简历读取失败：${error.message}`))
       .finally(() => setLoadingResume(false));
 
     getProfile()
       .then(setProfile)
-      .catch(() => {})
+      .catch((error) => setError(`画像读取失败：${error.message}`))
       .finally(() => setLoadingProfile(false));
   }, []);
 
@@ -112,6 +124,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
       try {
         const data = await getCopilotPrepStatus(initialPrepId);
         setStatus(data);
+        if (data.status === "error") setError(data.error || "准备未完成，请查看已保留材料");
         if (data.company) setCompany(data.company);
         if (data.position) setPosition(data.position);
       } catch (error) {
@@ -141,21 +154,39 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
     return () => clearInterval(pollRef.current);
   }, [prepId, isRunning]);
 
-  const handleSubmit = async () => {
-    if (!canSubmit) return;
-
+  const submitRequest = async (request) => {
+    if (submitRef.current || !account || stored.error || account !== stored.account || readSession()?.user.id !== stored.account) return;
+    submitRef.current = true;
     setError("");
     setSubmitting(true);
     try {
-      const { prep_id } = await startCopilotPrep({ jdText, company, position });
+      savePendingCopilotPrep(account, request);
+      setPending(request);
+      const { prep_id } = request.kind === "start"
+        ? await startCopilotPrep({ requestId: request.body.request_id, jdText: request.body.jd_text, company: request.body.company, position: request.body.position })
+        : await retryCopilotPrepBinding(request.prep_id, request.body.request_id, request.body.expected_attempt);
       setPrepId(prep_id);
-      setStatus({ status: "running", progress: "初始化中..." });
+      const data = await getCopilotPrepStatus(prep_id);
+      setStatus(data);
+      if (data.status === "error") setError(data.error || "准备未完成，请查看已保留材料");
+      setCompany(data.company || "");
+      setPosition(data.position || "");
+      clearPendingCopilotPrep(account);
+      setPending(null);
     } catch (error) {
       setError(error.message);
     } finally {
+      submitRef.current = false;
       setSubmitting(false);
     }
   };
+  const handleSubmit = () => {
+    if (!canSubmit) return;
+    return submitRequest({ kind: "start", body: { request_id: crypto.randomUUID(), jd_text: jdText, company, position } });
+  };
+  const handleRetryBinding = () => submitRequest({ kind: "retry", prep_id: prepId, body: { request_id: crypto.randomUUID(), expected_attempt: status.task_attempt } });
+
+  if (account !== stored.account) return <div className={PAGE_CLASS}><p role="alert" className="mb-4">账户已变化，原请求保留在原账户。请返回列表后重新打开准备。</p><Button onClick={onBack}>返回列表</Button></div>;
 
   return (
     <div className={PAGE_CLASS}>
@@ -165,6 +196,24 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
       >
         <ChevronLeft size={16} /> 返回列表
       </button>
+
+      {error && <div role="alert" className="mb-5 rounded-2xl border border-red/20 bg-red/10 px-4 py-3 text-sm text-red break-words">{error}</div>}
+
+      {pending && (
+        <div className="mb-5 rounded-2xl border border-border bg-card px-4 py-3 space-y-3">
+          <p className="text-sm">结果尚未确认。原请求和输入已保留，确认后再创建新准备。</p>
+          <Button disabled={submitting} onClick={() => submitRequest(pending)}>{submitting ? "正在确认…" : "确认上次提交结果"}</Button>
+        </div>
+      )}
+
+      {status?.can_retry_binding && !pending && (
+        <div className="mb-5 rounded-2xl border border-border bg-card px-4 py-3 space-y-3">
+          <p className="text-sm text-dim">完整分析已保存，绑定尚未完成。重试将复用这份成果。</p>
+          <Button disabled={submitting || !!stored.error} onClick={handleRetryBinding}>重试绑定已保存成果</Button>
+        </div>
+      )}
+
+      {status?.read_only && <p className="mb-5 text-sm text-dim">来自其他设备 · 只读。可以查看已同步成果，实时面试需在原设备继续。</p>}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_380px] 2xl:grid-cols-[minmax(0,1.65fr)_400px]">
         <div className="space-y-5">
@@ -203,6 +252,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                         className="h-12 rounded-2xl border-border/60 bg-background/50 hover:bg-background focus-visible:bg-background transition-colors px-4"
                         placeholder="例：字节跳动"
                         value={company}
+                        disabled={submitting || !!pending || !!prepId || !!stored.error}
                         onChange={(event) => setCompany(event.target.value)}
                       />
                     </div>
@@ -212,6 +262,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                         className="h-12 rounded-2xl border-border/60 bg-background/50 hover:bg-background focus-visible:bg-background transition-colors px-4"
                         placeholder="例：AI 后台开发实习生"
                         value={position}
+                        disabled={submitting || !!pending || !!prepId || !!stored.error}
                         onChange={(event) => setPosition(event.target.value)}
                       />
                     </div>
@@ -234,7 +285,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                       placeholder="粘贴完整 JD。优先保留职责、任职要求、加分项、业务背景和技术栈。"
                       value={jdText}
                       onChange={(event) => setJdText(event.target.value)}
-                      disabled={!!prepId}
+                      disabled={submitting || !!pending || !!prepId || !!stored.error}
                     />
                     <div className="mt-4 grid gap-3 md:grid-cols-3">
                       <HintChip title="至少 50 字" description="低于这个长度分析价值有限。" />
@@ -285,11 +336,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
             </CardContent>
           </Card>
 
-          {error && (
-            <div className="rounded-2xl border border-red/20 bg-red/10 px-4 py-3 text-sm text-red">{error}</div>
-          )}
-
-          {isDone && status ? (
+          {(isDone || status?.can_retry_binding) && status ? (
             <div className="space-y-5">
               <PrepResultCards status={status} />
             </div>
@@ -320,7 +367,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                   "rounded-full border px-3 py-1 text-sm",
                   isDone ? "border-green/20 bg-green/8 text-green" : isRunning ? "border-blue-500/20 bg-blue-500/8 text-blue-300" : "border-border/80 bg-card/82 text-text"
                 )}>
-                  {isDone ? "已就绪" : isRunning ? "分析中" : "待开始"}
+                  {isDone ? "已就绪" : isRunning ? "分析中" : isError ? status.can_retry_binding ? "绑定未完成" : "准备失败" : "待开始"}
                 </div>
               </div>
 
@@ -335,7 +382,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                   index="02"
                   title="多 Agent 预处理"
                   description={
-                    isDone ? "公司搜索、JD 分析、匹配度评估均已完成。" : isRunning ? status.progress : "并行分析公司信息、JD 要求和简历匹配度。"
+                    isDone ? "公司搜索、JD 分析、匹配度评估均已完成。" : isRunning ? status.progress : isError ? status.can_retry_binding ? "完整分析已保存，等待完成绑定。" : "准备未完成，已返回的原材料保留。" : "并行分析公司信息、JD 要求和简历匹配度。"
                   }
                   done={isDone}
                   active={isRunning}
@@ -367,7 +414,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                   </Button>
                 )}
 
-                {isDone && (
+                {isDone && !status?.read_only && (
                   <Button variant="gradient" size="lg" className="w-full" onClick={() => onStartInterview(prepId, status)}>
                     <Radio size={18} /> 开始面试辅助
                   </Button>

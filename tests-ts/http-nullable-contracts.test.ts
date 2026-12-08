@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { ProviderResponseError, type CopilotPrepUseCases, type InterviewUseCases, type JobPrepInput, type PersonalAgentUseCases, type StartInterviewInput } from '@techspar/core'
-import { boundaryApp, jsonHeaders as headers } from './contracts/test-app.ts'
+import { boundaryApp, jsonHeaders as headers, unavailable } from './contracts/test-app.ts'
 import { loadResponseFixture } from './contracts/fixture.ts'
 
 describe('legacy nullable HTTP request contracts', () => {
@@ -115,10 +115,10 @@ describe('FastAPI-compatible HTTP validation', () => {
 })
 
 describe('Copilot preparation form compatibility', () => {
-  test('accepts both legacy urlencoded and multipart form requests', async () => {
-    const received: Array<{ jd_text: string; company?: string; position?: string }> = []
+  test('accepts urlencoded and multipart form requests with a stable request identity', async () => {
+    const received: Array<Parameters<CopilotPrepUseCases['start']>[1]> = []
     const prep = {
-      async start(_context: unknown, input: { jd_text: string; company?: string; position?: string }) {
+      async start(_context: unknown, input: Parameters<CopilotPrepUseCases['start']>[1]) {
         received.push(input)
         return { prep_id: `prep-${received.length}` }
       },
@@ -128,12 +128,13 @@ describe('Copilot preparation form compatibility', () => {
     const legacy = await app.request('/api/copilot/prep', {
       method: 'POST',
       headers: { authorization: 'Bearer test-token', 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ jd_text: '负责支付系统稳定性', company: '示例科技', position: '后端工程师' }),
+      body: new URLSearchParams({ jd_text: '负责支付系统稳定性', company: '示例科技', position: '后端工程师', request_id: 'c992bd9c-1d2a-4350-a2b7-582fae30e133' }),
     })
     const multipartBody = new FormData()
     multipartBody.set('jd_text', '负责实时语音模型接入')
     multipartBody.set('company', '样例智能')
     multipartBody.set('position', 'AI 工程师')
+    multipartBody.set('request_id', 'c992bd9c-1d2a-4350-a2b7-582fae30e134')
     const multipart = await app.request('/api/copilot/prep', {
       method: 'POST', headers: { authorization: 'Bearer test-token' }, body: multipartBody,
     })
@@ -143,8 +144,13 @@ describe('Copilot preparation form compatibility', () => {
     expect(multipart.status).toBe(200)
     expect(await multipart.json()).toEqual({ prep_id: 'prep-2' })
     expect(received).toEqual([
-      { jd_text: '负责支付系统稳定性', company: '示例科技', position: '后端工程师' },
-      { jd_text: '负责实时语音模型接入', company: '样例智能', position: 'AI 工程师' },
+      { jd_text: '负责支付系统稳定性', company: '示例科技', position: '后端工程师', request_id: 'c992bd9c-1d2a-4350-a2b7-582fae30e133' },
+      { jd_text: '负责实时语音模型接入', company: '样例智能', position: 'AI 工程师', request_id: 'c992bd9c-1d2a-4350-a2b7-582fae30e134' },
     ])
+  })
+  test('rejects missing request identity before creating a paid preparation', async () => {
+    const app = boundaryApp({ copilotPrep: unavailable as CopilotPrepUseCases })
+    const response = await app.request('/api/copilot/prep', { method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ jd_text: '必须拒绝缺少身份的旧提交' }) })
+    expect(response.status).toBe(422)
   })
 })

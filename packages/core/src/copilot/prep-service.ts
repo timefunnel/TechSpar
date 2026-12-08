@@ -13,6 +13,9 @@ import { profileCommandDigest } from '../profile/source-commands.ts'
 import { portableCopilotPrepResult, validateCompanyReport, validateJdAnalysis, validateFitReport, validateStrategyTree, validateRiskReport } from './prep-output.ts'
 import type { CopilotPrepListEntry, CopilotPrepRecord } from './model.ts'
 import type { SyncProfileBasis } from '@techspar/contracts'
+import { CopilotPrepCreateSchema, CopilotPrepRetrySchema } from '@techspar/contracts'
+import { operationDigest, operationId } from '../kernel/operation-identity.ts'
+import { canonicalSyncJson } from '../sync/model.ts'
 
 function id(context: RequestContext): string { if (!context.userId) throw new AuthenticationError(); return context.userId }
 function object(value: unknown): Record<string, unknown> { return isRecord(value) ? value : {} }
@@ -24,12 +27,37 @@ function settledValue<T>(result: PromiseSettledResult<T>): T { if (result.status
 export class CopilotPrepService implements CopilotPrepUseCases {
   constructor(private readonly deps: CopilotDependencies) {}
 
-  async start(context: RequestContext, input: { jd_text: string; company?: string; position?: string }): Promise<{ prep_id: string }> {
+  async start(context: RequestContext, input: { jd_text: string; company?: string; position?: string; request_id?: string }): Promise<{ prep_id: string }> {
     const userId = id(context)
     if (!input.jd_text.trim()) throw new AppError('JD must not be blank.', 400)
-    const prepId = this.deps.ids.next()
-    await this.deps.tasks.enqueue({ taskId: `copilot_prep:${prepId}`, userId, type: 'copilot_prep', payload: { prep_id: prepId },
+    if (this.deps.repository.isSourced && !input.request_id) throw new AppError('客户端缺少准备请求身份，请升级后再提交', 409, 'copilot_client_upgrade_required')
+    if (input.request_id) CopilotPrepCreateSchema.shape.request_id.parse(input.request_id)
+    const company = (input.company || '').trim(), position = (input.position || '').trim()
+    const prepId = input.request_id ? await operationId('copilot-prep', canonicalSyncJson({ user_id: userId, request_id: input.request_id })) : this.deps.ids.next()
+    const request = input.request_id ? { request_id: input.request_id, input_hash: await operationDigest({ jd_text: input.jd_text, company, position }) } : {}
+    if (input.request_id) {
+      const existing = await this.deps.tasks.get(`copilot_prep:${prepId}`, userId)
+      if (existing) {
+        if (existing.type !== 'copilot_prep' || existing.payload.request_id !== request.request_id || existing.payload.input_hash !== request.input_hash) throw new AppError('同一请求身份的输入已变化，原准备保留', 409, 'task_request_conflict')
+        if (!await this.deps.repository.getPrep(prepId, userId)) throw new AppError('原准备已删除，请创建新请求', 409, 'copilot_source_deleted')
+        return { prep_id: prepId }
+      }
+    }
+    await this.deps.tasks.enqueue({ taskId: `copilot_prep:${prepId}`, userId, type: 'copilot_prep', payload: { prep_id: prepId, ...request }, reuseExisting: !!input.request_id,
       prepareSource: () => this.deps.repository.preparePrep({ prepId, userId, company: (input.company || '').trim(), position: (input.position || '').trim(), jdText: input.jd_text }) })
+    if (input.request_id && !await this.deps.repository.getPrep(prepId, userId)) throw new AppError('原准备已删除，请创建新请求', 409, 'copilot_source_deleted')
+    return { prep_id: prepId }
+  }
+
+  async retry(context: RequestContext, prepId: string, input: { request_id: string; expected_attempt: number }): Promise<{ prep_id: string }> {
+    CopilotPrepRetrySchema.parse(input)
+    const userId = id(context), prep = await this.deps.repository.getPrep(prepId, userId)
+    if (!prep) throw new AppError('原准备已删除', 404, 'copilot_source_deleted')
+    if (prep.read_only) throw new AppError('来自其他设备的准备只读，请在原设备完成绑定', 409, 'copilot_read_only')
+    if (!prep.result) throw new AppError('准备尚无完整成果，请查看已保留材料；需要重新生成时显式创建新准备', 409, 'copilot_result_required')
+    const taskId = `copilot_prep:${prepId}`, task = await this.deps.tasks.get(taskId, userId)
+    if (!task) throw new AppError('原准备没有本机任务记录，请查看原设备状态', 409, 'copilot_task_required')
+    await this.deps.tasks.enqueue({ taskId, userId, type: 'copilot_prep', payload: { ...task.payload, prep_id: prepId, retry_request_id: input.request_id, reuse_result: true }, retryAttempt: input.expected_attempt })
     return { prep_id: prepId }
   }
 
@@ -38,6 +66,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     if (!prep) throw new AppError('Prep session not found', 404)
     const state = await this.taskState(prep)
     const response: Record<string, unknown> = { ...state, company: prep.company, position: prep.position, ...(prep.read_only === undefined ? {} : { read_only: prep.read_only }) }
+    response.can_retry_binding = state.status === 'error' && !!prep.result && !prep.read_only
     if (prep.result) { const result = portableCopilotPrepResult(prep.result, prep.user_id); for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints'] as const) response[key] = result[key] }
     return response
   }
@@ -52,11 +81,11 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     return object(prep.result.question_strategy_tree)
   }
 
-  private async taskState(prep: CopilotPrepRecord | CopilotPrepListEntry): Promise<{ status: CopilotPrepRecord['status']; progress: string; error: string }> {
+  private async taskState(prep: CopilotPrepRecord | CopilotPrepListEntry): Promise<{ status: CopilotPrepRecord['status']; progress: string; error: string; task_attempt?: number }> {
     if (prep.read_only) return { status: prep.status, progress: prep.progress, error: prep.error }
     const task = await this.deps.tasks.get(`copilot_prep:${prep.prep_id}`, prep.user_id)
     if (task?.status === 'pending' || task?.status === 'running') return { status: 'running', progress: prep.status === 'done' ? '正在完成准备…' : prep.progress, error: '' }
-    if (task?.status === 'error') return { status: 'error', progress: '', error: task.error ?? '任务处理失败，请查看恢复材料' }
+    if (task?.status === 'error') return { status: 'error', progress: '', error: task.error ?? '任务处理失败，请查看恢复材料', task_attempt: task.attempts }
     if (task?.status === 'done' && prep.status !== 'done') throw new AppError('任务已完成但原准备成果状态不一致，请检查恢复材料', 409, 'copilot_source_incomplete')
     return { status: prep.status, progress: prep.progress, error: prep.error }
   }
@@ -88,6 +117,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
       return raw
     }
     try {
+      if (task.payload.reuse_result && !prep.result) throw new AppError('原完整成果不存在，绑定重试不能重新调用模型', 409, 'copilot_result_required')
       if (prep.result) {
         await this.finishPreparation(task, execution, prep, prep.result)
         return { prep_id: prepId, status: 'done' }

@@ -219,7 +219,8 @@ export const DataImportSchema = z.object({
   overwrite_files: z.union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')]).default(false),
 })
 
-export const CopilotPrepCreateSchema = z.object({ jd_text: z.string().min(1), company: z.string().default(''), position: z.string().default('') })
+export const CopilotPrepCreateSchema = z.object({ jd_text: z.string().min(1).max(100_000), company: z.string().max(1000).default(''), position: z.string().max(1000).default(''), request_id: z.uuid() })
+export const CopilotPrepRetrySchema = z.strictObject({ request_id: z.uuid(), expected_attempt: z.number().int().min(0) })
 export const CopilotPrepCreatedSchema = z.object({ prep_id: z.string() })
 export const CopilotPrepObjectSchema = z.record(z.string(), z.unknown())
 export const CopilotPrepListSchema = z.array(CopilotPrepObjectSchema)

@@ -40,14 +40,14 @@ export default function PrepResultCards({ status }) {
             <span className="text-xl font-bold tracking-tight">
               {companyReport.company_name
                 ? `${companyReport.company_name} · ${jdAnalysis.role_title || "技术岗位"}`
-                : jdAnalysis.role_title || "面试准备完成"}
+                : jdAnalysis.role_title || "已保存的分析成果"}
             </span>
-            <Badge
+            {typeof fitReport.overall_fit === "number" && <Badge
               variant={fitReport.overall_fit >= 0.7 ? "green" : fitReport.overall_fit >= 0.5 ? "blue" : "destructive"}
               className="text-xs px-3 py-1"
             >
-              匹配度 {Math.round((fitReport.overall_fit || 0) * 100)}%
-            </Badge>
+              匹配度 {Math.round(fitReport.overall_fit * 100)}%
+            </Badge>}
             {dangerNodes.length > 0 && (
               <Badge variant="destructive" className="text-xs px-3 py-1">
                 {dangerNodes.length} 个高危区域

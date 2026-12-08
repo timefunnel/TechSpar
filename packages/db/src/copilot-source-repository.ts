@@ -18,6 +18,7 @@ function json(value: string): unknown { try { return JSON.parse(value) } catch {
 
 /** Copilot SQL is authoritative. Checkpoint blobs are immutable transport versions; runtime never becomes another business writer. */
 export class BunCopilotSourceRepository implements CopilotRepository {
+  readonly isSourced = true
   readonly sources: readonly SyncSourceAdapter[]
   constructor(readonly database: Database, private readonly blobs: BunSyncBlobRepository, private readonly unitOfWork: SourceUnitOfWork,
     private readonly instanceId: () => string, private readonly authorize: (account: string) => boolean, private readonly paused: (account: string) => boolean,

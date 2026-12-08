@@ -39,6 +39,12 @@ export class BunTaskSourceAuthority implements TaskSourceHooks {
         if (typeof input.payload.prep_id !== 'string') throw new AppError('Copilot 任务缺少原准备身份', 422, 'task_source_input_required')
         copilotFence = this.copilotInputs.copilot.captureFence(input.userId, 'copilot_prep', input.payload.prep_id)
         copilot = { prep_id: input.payload.prep_id, pdf: this.copilotInputs.resumes.capturePdfInput(input.userId) }
+        if (input.retryAttempt !== undefined && input.payload.reuse_result === true) {
+          const previous = this.database.query<{ content: string }, [string, string]>('SELECT content FROM task_source_authorizations WHERE user_id=? AND task_id=?').get(input.userId, input.taskId)
+          const original = previous ? TaskSourceAuthoritySchema.parse(JSON.parse(previous.content)).copilot_input : undefined
+          if (!original || original.prep_id !== copilot.prep_id || !sameSyncEntityContent({ type: 'resume_pdf', id: 'pdf' }, original.pdf?.content ?? null, copilot.pdf?.content ?? null)) throw new AppError('原准备的 PDF 输入已变化，完整成果保留，请先查看恢复材料', 409, 'copilot_input_changed')
+          copilot = original
+        }
       }
       const authority = TaskSourceAuthoritySchema.parse({ version: 1, operation_id: crypto.randomUUID(), task_hash: fingerprint(input.type, input.payload),
         auth_version: writer.authVersion, expires_at: writer.expiresAt, ...(writer.webSessionId ? { web_session_id: writer.webSessionId } : {}),

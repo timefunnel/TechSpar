@@ -1,7 +1,7 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import type { UpgradeWebSocket, WSContext, WSMessageReceive } from 'hono/ws'
 import { z } from 'zod'
-import { decodeCopilotAudio, CopilotClientMessageSchema, CopilotPrepCreateSchema, CopilotPrepCreatedSchema, CopilotPrepListSchema, CopilotPrepObjectSchema, OkSchema } from '@techspar/contracts'
+import { decodeCopilotAudio, CopilotClientMessageSchema, CopilotPrepCreateSchema, CopilotPrepRetrySchema, CopilotPrepCreatedSchema, CopilotPrepListSchema, CopilotPrepObjectSchema, OkSchema } from '@techspar/contracts'
 import { AuthenticationError, type CopilotPrepUseCases, type CopilotRealtimeConnection, type CopilotRealtimeUseCases, type RequestContext, type TokenService } from '@techspar/core'
 import { copilotSender } from '../http/events.ts'
 import { authenticatedContext } from '../http/context.ts'
@@ -14,6 +14,8 @@ export function registerCopilotRoutes(app: OpenAPIHono, deps: { prep: CopilotPre
     async (c) => c.json(await deps.prep.start(await authenticatedContext(c, deps.tokens), c.req.valid('form'))))
   app.openapi(createRoute({ method: 'get', path: '/api/copilot/preps', responses: { 200: { content: { 'application/json': { schema: CopilotPrepListSchema } }, description: 'Copilot preparations' } } }),
     async (c) => c.json(await deps.prep.list(await authenticatedContext(c, deps.tokens))))
+  app.openapi(createRoute({ method: 'post', path: '/api/copilot/prep/{prep_id}/retry', request: { params: PrepPath, body: { content: { 'application/json': { schema: CopilotPrepRetrySchema } } } }, responses: { 200: { content: { 'application/json': { schema: CopilotPrepCreatedSchema } }, description: 'Retry binding the saved Copilot result without new model calls' } } }),
+    async (c) => c.json(await deps.prep.retry(await authenticatedContext(c, deps.tokens), c.req.valid('param').prep_id, c.req.valid('json'))))
   app.openapi(createRoute({ method: 'get', path: '/api/copilot/prep/{prep_id}', request: { params: PrepPath }, responses: { 200: { content: { 'application/json': { schema: CopilotPrepObjectSchema } }, description: 'Copilot preparation status' } } }),
     async (c) => c.json(await deps.prep.get(await authenticatedContext(c, deps.tokens), c.req.valid('param').prep_id)))
   app.openapi(createRoute({ method: 'get', path: '/api/copilot/prep/{prep_id}/tree', request: { params: PrepPath }, responses: { 200: { content: { 'application/json': { schema: CopilotPrepObjectSchema } }, description: 'Copilot strategy tree' } } }),

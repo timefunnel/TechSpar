@@ -129,13 +129,14 @@ describe('interview persistence', () => {
     reopened.initialize()
     const queue = new PersistentTaskQueue(reopened)
     queue.register('review', async () => ({ restored: true }))
-    await queue.start()
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      if ((await reopened.get('review-1', 'user-a'))?.status === 'done') break
-      await new Promise((resolve) => setTimeout(resolve, 5))
-    }
-    expect(await reopened.get('review-1', 'user-a')).toMatchObject({ status: 'done', attempts: 1, result: { restored: true } })
-    reopened.close()
+    try {
+      await queue.start()
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        if ((await reopened.get('review-1', 'user-a'))?.status === 'done') break
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      expect(await reopened.get('review-1', 'user-a')).toMatchObject({ status: 'done', attempts: 1, result: { restored: true } })
+    } finally { queue.stop(); reopened.close() }
   })
 })
 
