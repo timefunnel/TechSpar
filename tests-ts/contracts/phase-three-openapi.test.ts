@@ -24,7 +24,7 @@ describe('stream event documentation and generated contracts', () => {
     const ws = current.components.schemas.CopilotServerEvent!
     expect(ws).toEqual(generated.components.schemas.CopilotServerEvent!)
     const branches = ws.oneOf ?? ws.anyOf ?? []
-    expect(branches).toHaveLength(13)
+    expect(branches).toHaveLength(15)
     for (const branch of branches) {
       const type = branch.properties!.type!.const ?? branch.properties!.type!.enum?.[0]
       expect(branch.required).toContain('type')

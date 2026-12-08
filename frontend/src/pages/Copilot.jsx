@@ -17,6 +17,7 @@ export default function Copilot() {
     return {
       view: sp.get("view") || "list",
       prep: sp.get("prep") || null,
+      session: sp.get("session") || null,
     };
   }, []);
 
@@ -28,20 +29,21 @@ export default function Copilot() {
     return () => window.removeEventListener("popstate", onPop);
   }, [readParams]);
 
-  const go = useCallback((view, prepId) => {
+  const go = useCallback((view, prepId, sessionId) => {
     const params = new URLSearchParams();
     if (view && view !== "list") params.set("view", view);
     if (prepId) params.set("prep", prepId);
+    if (sessionId) params.set("session", sessionId);
     const qs = params.toString();
     const url = `/copilot${qs ? `?${qs}` : ""}`;
     navigate(url, { replace: true });
-    setState({ view: view || "list", prep: prepId || null });
+    setState({ view: view || "list", prep: prepId || null, session: sessionId || null });
   }, [navigate]);
 
   const goList = useCallback(() => go("list", null), [go]);
   const goNew = useCallback(() => go("new", null), [go]);
   const goDetail = useCallback((prepId) => go("detail", prepId), [go]);
-  const goRealtime = useCallback((prepId) => go("realtime", prepId), [go]);
+  const goRealtime = useCallback((prepId) => go("realtime", prepId, crypto.randomUUID()), [go]);
 
   if (!isDesktopApp()) return <DesktopRequired />;
 
@@ -53,7 +55,7 @@ export default function Copilot() {
     case "detail":
       return <DetailView prepId={state.prep} onBack={goList} onStartInterview={(id) => goRealtime(id)} />;
     case "realtime":
-      return <RealtimePhase prepId={state.prep} onBack={goList} />;
+      return <RealtimePhase key={state.session || state.prep} sessionId={state.session} prepId={state.prep} onBack={goList} />;
     default:
       return <ListView onNew={goNew} onSelect={goDetail} />;
   }

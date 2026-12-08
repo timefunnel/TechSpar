@@ -295,6 +295,9 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     await asr!.onFinal('我负责订单服务', 'candidate')
     await asr!.onFinal('再解释原理', 'hr')
     await asr!.onFinal('还有其他实例吗', 'hr')
+    const first = (await repository.loadSession('live-1', 'user-a'))!.conversation[0]!
+    h.send({ type: 'manual', text: first.text, message_id: first.message_id, parent_message_id: first.parent_message_id })
+    await h.until(() => has('answer_restored'))
     await asr!.onError('合成识别错误')
     h.send({ type: 'stop' })
     await h.until(() => has('stopped') && has('hr_profile_update'))
@@ -303,6 +306,8 @@ describe('Copilot contracts over real Bun WebSockets', () => {
       const actual = CopilotServerEventSchema.parse(h.events.find((event) => (event as { type: string }).type === expected.type && (expected.type !== 'error' || (event as { message?: string }).message === expected.message)))
       if (actual.type === 'answer_meta') { expect<unknown>(actual.first_token_ms).toBeNumber(); actual.first_token_ms = 0 }
       if (actual.type === 'answer_done') { expect<unknown>(actual.total_ms).toBeNumber(); actual.total_ms = 0 }
+      if (actual.type === 'input_saved' && expected.type === 'input_saved') { expect(actual.head_message_id).toBe(actual.message_id); actual.message_id = expected.message_id; actual.head_message_id = expected.head_message_id }
+      if (actual.type === 'answer_restored' && expected.type === 'answer_restored') { expect(actual.input_message_id).toBe(first.message_id!); actual.input_message_id = expected.input_message_id }
       expect<unknown>(actual).toEqual(expected)
     }
     expect<unknown>(h.events).toContainEqual({ type: 'asr_final', text: '我负责订单服务', role: 'candidate' })

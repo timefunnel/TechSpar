@@ -175,7 +175,10 @@ describe('Copilot realtime', () => {
     const connection = new CopilotRealtimeService(deps).connect(context, 'live', async event => { events.push(event) })
     try {
       await connection.handle({ type: 'start', prep_id: 'ready' })
-      for (const text of ['问题一', '问题二', '问题三']) await connection.handle({ type: 'manual', text })
+      for (const [index, text] of ['问题一', '问题二', '问题三'].entries()) {
+        await connection.handle({ type: 'manual', text })
+        await within((async () => { while (events.filter(event => event.type === (mode === 'valid' ? 'monitor_update' : 'error')).length < index + 1) await new Promise(resolve => setTimeout(resolve, 1)) })())
+      }
       expect(calls.filter(call => call === 'hr')).toHaveLength(1)
       expect(calls.filter(call => call === 'monitor')).toHaveLength(3)
       expect(events.filter(event => event.type === 'hr_profile_update')).toHaveLength(mode === 'valid' ? 1 : 0)

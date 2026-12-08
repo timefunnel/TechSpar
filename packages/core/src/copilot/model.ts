@@ -37,17 +37,19 @@ export type CopilotSessionState = {
 
 export type CopilotClientMessage =
   | { type: 'start'; prep_id?: string; audio_mode?: 'dual' }
-  | { type: 'manual'; text?: string }
-  | { type: 'candidate_response'; text: string }
+  | { type: 'manual'; text?: string; message_id?: string; parent_message_id?: string | null }
+  | { type: 'candidate_response'; text: string; message_id?: string; parent_message_id?: string | null }
   | { type: 'stop' }
 
 export type CopilotServerEvent =
-  | { type: 'started'; session_id: string; audio_ready?: boolean }
+  | { type: 'started'; session_id: string; audio_ready?: boolean; protocol_version?: 1; head_message_id?: string | null }
+  | { type: 'input_saved'; message_id: string; parent_message_id: string | null; head_message_id: string; role: 'hr' | 'candidate' }
+  | { type: 'answer_restored'; input_message_id: string; text: string }
   | { type: 'stopped' }
   | { type: 'progress'; message: string }
   | { type: 'error'; message: string }
   | { type: 'asr_interim'; text: string; role?: 'hr' | 'candidate' }
-  | { type: 'asr_final'; text: string; role?: 'hr' | 'candidate' }
+  | { type: 'asr_final'; text: string; role?: 'hr' | 'candidate'; message_id?: string }
   | { type: 'copilot_update'; intent: string; tree_position: string | null; topic: string; confidence: number; recommended_points: string[]; children: Array<{ topic: string; question: string }>; prep_hint: { safe_talking_points: string[]; redirect_suggestion: string } | null }
   | { type: 'risk_alert'; message: string; node_id: string | null }
   | { type: 'answer_chunk'; text: string }

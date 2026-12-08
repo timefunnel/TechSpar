@@ -9160,6 +9160,25 @@ export interface components {
             type: "started";
             session_id: string;
             audio_ready?: boolean;
+            /** @constant */
+            protocol_version?: 1;
+            head_message_id?: string | null;
+        } | {
+            /** @constant */
+            type: "input_saved";
+            /** Format: uuid */
+            message_id: string;
+            parent_message_id: string | null;
+            /** Format: uuid */
+            head_message_id: string;
+            /** @enum {string} */
+            role: "hr" | "candidate";
+        } | {
+            /** @constant */
+            type: "answer_restored";
+            /** Format: uuid */
+            input_message_id: string;
+            text: string;
         } | {
             /** @constant */
             type: "stopped";
@@ -9183,6 +9202,8 @@ export interface components {
             text: string;
             /** @enum {string} */
             role?: "hr" | "candidate";
+            /** Format: uuid */
+            message_id?: string;
         } | {
             /** @constant */
             type: "copilot_update";

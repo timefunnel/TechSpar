@@ -3,10 +3,11 @@ import { encodeCopilotAudio } from '@techspar/contracts';
 import { decodeCopilotEvent, type CopilotServerEvent } from '../api/events';
 import { CopilotAudioCapture, emptyAudioLevel } from '../lib/copilot-audio';
 import { isDesktopApp } from '../lib/desktop';
-import { getAuthToken } from '../lib/authSession';
+import { getAuthToken, readSession } from '../lib/authSession';
+import { clearPendingCopilotMessage, readPendingCopilotMessage, savePendingCopilotMessage, type PendingCopilotMessage } from '../lib/pendingCopilotMessage';
 
 export type CopilotMessage = CopilotServerEvent;
-interface CopilotStreamOptions { prepId?: string; onUpdate?: (msg: CopilotMessage) => void }
+interface CopilotStreamOptions { prepId?: string; onUpdate?: (msg: CopilotMessage, input?: PendingCopilotMessage) => void }
 
 export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOptions = {}) {
   const [connected, setConnected] = useState(false);
@@ -14,6 +15,7 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
   const [starting, setStarting] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
   const [audioError, setAudioError] = useState('');
+  const [pendingInput, setPendingInput] = useState<PendingCopilotMessage | null>(null);
   const [asrText, setAsrText] = useState({ hr: '', candidate: '' });
   const [levels, setLevels] = useState({ system: emptyAudioLevel(), microphone: emptyAudioLevel() });
   const wsRef = useRef<WebSocket | null>(null);
@@ -24,6 +26,10 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
   const sessionIdRef = useRef<string | null>(null);
   const manualClose = useRef(false);
   const connectRef = useRef<((sessionId: string) => void) | null>(null);
+  const accountRef = useRef<string | null>(null);
+  const pendingRef = useRef<PendingCopilotMessage | null>(null);
+  const headRef = useRef<string | null>(null);
+  const headReady = useRef(false);
   useEffect(() => { onUpdateRef.current = onUpdate; }, [onUpdate]);
 
   const stopListening = useCallback(() => {
@@ -38,6 +44,13 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
   const connect = useCallback((sessionId: string) => {
     if (!isDesktopApp() || (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN)) return;
     sessionIdRef.current = sessionId;
+    const account = readSession()?.user.id;
+    if (!account) { setAudioError('请登录后再发送发言'); return; }
+    if (accountRef.current && accountRef.current !== account) { setAudioError('账户已变化，请重新进入会话'); return; }
+    accountRef.current = account;
+    try { pendingRef.current = readPendingCopilotMessage(account, sessionId); setPendingInput(pendingRef.current); }
+    catch (error) { setAudioError(error instanceof Error ? error.message : String(error)); return; }
+    headReady.current = false;
     manualClose.current = false;
     readyRef.current = false;
     setAudioReady(false);
@@ -52,13 +65,29 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
     };
     ws.onmessage = (event) => {
       if (wsRef.current !== ws || manualClose.current) return;
+      if (readSession()?.user.id !== accountRef.current) { stopListening(); setAudioError('账户已变化，原发言保留在原账户'); manualClose.current = true; ws.close(); return; }
       let msg: CopilotServerEvent;
       try { msg = decodeCopilotEvent(event.data); }
       catch { stopListening(); setAudioError('服务端返回了无法识别的消息，请更新桌面端或重新进入'); return; }
       if (msg.type === 'started') {
-        readyRef.current = msg.audio_ready === true;
+        headReady.current = msg.protocol_version === 1 && msg.head_message_id !== undefined;
+        if (headReady.current) headRef.current = msg.head_message_id ?? null;
+        readyRef.current = msg.audio_ready === true && headReady.current;
         setAudioReady(readyRef.current);
-        if (!readyRef.current) setAudioError('双路语音识别未就绪，请检查 DashScope 配置及服务端版本后重新进入');
+        if (!headReady.current) setAudioError('服务端发言确认协议未就绪，请更新服务端后重新进入');
+        else if (!readyRef.current) setAudioError('双路语音识别未就绪，请检查 DashScope 配置及服务端版本后重新进入');
+      }
+      let input: PendingCopilotMessage | undefined;
+      if (msg.type === 'input_saved') {
+        const pending = pendingRef.current;
+        if (pending?.message_id === msg.message_id) {
+          if (pending.parent_message_id !== msg.parent_message_id || (pending.type === 'manual' ? 'hr' : 'candidate') !== msg.role) { stopListening(); setAudioError('发言确认与原请求不一致，原输入保留'); ws.close(); return; }
+          input = pending;
+          try { clearPendingCopilotMessage(accountRef.current!, sessionId); }
+          catch (error) { setAudioError(error instanceof Error ? error.message : String(error)); return; }
+          pendingRef.current = null; setPendingInput(null);
+        }
+        headRef.current = msg.head_message_id; headReady.current = true;
       }
       if (msg.type === 'asr_interim') { setAsrText((prev) => ({ ...prev, [msg.role || 'hr']: msg.text })); return; }
       if (msg.type === 'asr_final') setAsrText((prev) => ({ ...prev, [msg.role || 'hr']: '' }));
@@ -68,7 +97,7 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
         stopListening();
         setAudioError(msg.message);
       }
-      onUpdateRef.current?.(msg);
+      onUpdateRef.current?.(msg, input);
     };
     ws.onclose = () => {
       if (wsRef.current !== ws) return;
@@ -77,6 +106,7 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
       readyRef.current = false;
       setAudioReady(false);
       setConnected(false);
+      headReady.current = false;
       wsRef.current = null;
       if (wasCapturing) setAudioError('连接已断开，音频采集已停止。重连后请手动重新开始');
       if (!manualClose.current) {
@@ -121,8 +151,19 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
     }
   }, [stopListening]);
 
-  const sendManualText = useCallback((text: string) => { if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type: 'manual', text })); }, []);
-  const sendCandidateResponse = useCallback((text: string) => { if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type: 'candidate_response', text })); }, []);
+  const sendInput = useCallback((type: PendingCopilotMessage['type'], text: string, existing?: PendingCopilotMessage) => {
+    const account = accountRef.current, session = sessionIdRef.current, ws = wsRef.current;
+    if (!account || readSession()?.user.id !== account || !session) throw new Error('账户或会话已变化，原输入保留');
+    if (ws?.readyState !== WebSocket.OPEN) throw new Error('连接未就绪，原输入保留');
+    if (!headReady.current) throw new Error('服务端尚未提供发言身份协议，请更新服务端后确认');
+    if (!existing && pendingRef.current) throw new Error('上次发言尚未确认，请先确认原请求');
+    const input = existing ?? { type, text, message_id: crypto.randomUUID(), parent_message_id: headRef.current };
+    savePendingCopilotMessage(account, session, input); pendingRef.current = input; setPendingInput(input);
+    ws.send(JSON.stringify(input));
+  }, []);
+  const sendManualText = useCallback((text: string) => sendInput('manual', text), [sendInput]);
+  const sendCandidateResponse = useCallback((text: string) => sendInput('candidate_response', text), [sendInput]);
+  const confirmPendingInput = useCallback(() => { const input = pendingRef.current; if (input) sendInput(input.type, input.text, input); }, [sendInput]);
   const disconnect = useCallback(() => {
     manualClose.current = true;
     clearTimeout(reconnectTimer.current);
@@ -136,5 +177,5 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
     setConnected(false);
   }, [stopListening]);
   useEffect(() => () => disconnect(), [disconnect]);
-  return { connected, listening, starting, audioReady, audioError, levels, asrText, connect, startListening, stopListening, sendManualText, sendCandidateResponse, disconnect };
+  return { connected, listening, starting, audioReady, audioError, pendingInput, confirmPendingInput, levels, asrText, connect, startListening, stopListening, sendManualText, sendCandidateResponse, disconnect };
 }

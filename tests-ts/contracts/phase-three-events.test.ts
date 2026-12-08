@@ -8,7 +8,7 @@ async function copilotFixtures(name = 'events'): Promise<unknown[]> {
 }
 
 describe('phase three event contracts', () => {
-  test('covers all 13 WS events and preserves complete fixture payloads', async () => {
+  test('covers all 15 WS events and preserves complete fixture payloads', async () => {
     const events = await copilotFixtures()
     const parsed = events.map((event) => CopilotServerEventSchema.parse(event))
     expect<unknown>(parsed).toEqual(events)

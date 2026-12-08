@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { CopilotRealtimeService, SyncWorkspaceService, type CopilotDependencies, type CopilotSessionState, type SourceWriterFence } from '@techspar/core'
+import { CopilotRealtimeService, SyncWorkspaceService, type CopilotDependencies, type CopilotRealtimeConnection, type CopilotSessionState, type SourceWriterFence } from '@techspar/core'
 import { BunCopilotRepository, BunCopilotSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunUserRepository } from '@techspar/db'
 import { AsyncSourceMutationScope } from '@techspar/platform'
 import { blobTransport } from './helpers/blob-transport.ts'
@@ -34,6 +34,10 @@ function realtime(f: Awaited<ReturnType<typeof fixture>>) {
   return { calls, deps }
 }
 async function waitFor(action: () => Promise<boolean>) { const deadline = Date.now() + 2000; while (!await action()) { if (Date.now() > deadline) throw new Error('Realtime result did not settle'); await new Promise(resolve => setTimeout(resolve, 2)) } }
+async function manual(connection: CopilotRealtimeConnection, f: Awaited<ReturnType<typeof fixture>>, sessionId: string, text: string) {
+  const current = await f.repository.loadSession(sessionId, f.accountId)
+  return connection.handle({ type: 'manual', text, message_id: crypto.randomUUID(), parent_message_id: current?.conversation.at(-1)?.message_id ?? null })
+}
 function connect(server: Awaited<ReturnType<typeof fixture>>, desktop: Awaited<ReturnType<typeof fixture>>) {
   const info = server.sync.info(), identity = { localAccountId: desktop.accountId, cloudAccountId: server.accountId, origin: 'https://sync.example.test', serverInstanceId: info.instanceId, epoch: info.epoch, generation: '1', deviceId: '1509325e-b438-4f0f-8ab5-7b67dc7166f4' }
   const service = new SyncWorkspaceService(desktop.sync, (_id, guard) => blobTransport(server, desktop, guard), async () => {})
@@ -134,7 +138,7 @@ test('a concurrent real session change during strategy embedding prevents ASR st
     await f.edit(() => connection.handle({ type: 'start', prep_id: id }))
     expect(events.some(event => event.type === 'error' && event.message?.includes('版本已变化'))).toBe(true)
     expect(events.some(event => event.type === 'started')).toBe(false); expect(live.calls).toEqual({ embedding: 1, asr: 0 })
-    await f.edit(() => connection.handle({ type: 'manual', text: '初始化失败后的输入' }))
+    await f.edit(() => manual(connection, f, sessionId, '初始化失败后的输入'))
     expect(live.calls).toEqual({ embedding: 1, asr: 0 })
     expect((await f.repository.loadSession(sessionId, f.accountId))?.conversation.map(turn => turn.text)).toEqual(['另一个操作保存的输入'])
   } finally { await connection.close() }
@@ -149,7 +153,7 @@ test('complete realtime answers and analyses persist their original input manife
     events.push(event)
   })
   try {
-    await a.edit(() => connection.handle({ type: 'start', prep_id: prepId })); await a.edit(() => connection.handle({ type: 'manual', text: '原输入提问' }))
+    await a.edit(() => connection.handle({ type: 'start', prep_id: prepId })); await a.edit(() => manual(connection, a, sessionId, '原输入提问'))
     await waitFor(async () => (await a.repository.loadSession(sessionId, a.accountId))!.outputs!.length === 2)
     const accepted = (await a.repository.loadSession(sessionId, a.accountId))!, outputs = accepted.outputs!
     expect(outputs.map(output => output.kind).sort()).toEqual(['answer', 'monitor'])
@@ -167,7 +171,7 @@ test('a partial provider failure preserves original realtime materials and never
   const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'partial-source-result', signal: new AbortController().signal }, sessionId, async event => { events.push(event) })
   try {
     await f.edit(() => connection.handle({ type: 'start', prep_id: prepId }))
-    await expect(f.edit(() => connection.handle({ type: 'manual', text: '原部分失败输入' }))).rejects.toThrow('synthetic stream failure')
+    await expect(f.edit(() => manual(connection, f, sessionId, '原部分失败输入'))).rejects.toThrow('synthetic stream failure')
     expect(events.some(event => event.type === 'answer_done')).toBe(false)
     const original = (await f.repository.loadSession(sessionId, f.accountId))!
     expect(original.outputs?.some(output => output.kind === 'answer')).toBe(false)
@@ -182,7 +186,7 @@ test('an empty model answer retains the actual request and empty raw response wi
   const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'empty-source-result', signal: new AbortController().signal }, sessionId, async event => { events.push(event) })
   try {
     await f.edit(() => connection.handle({ type: 'start', prep_id: prepId }))
-    await expect(f.edit(() => connection.handle({ type: 'manual', text: '原空结果输入' }))).rejects.toMatchObject({ code: 'copilot_empty_answer' })
+    await expect(f.edit(() => manual(connection, f, sessionId, '原空结果输入'))).rejects.toMatchObject({ code: 'copilot_empty_answer' })
     expect(events.some(event => event.type === 'answer_done')).toBe(false)
     const materials = f.database.query<{ result: string }, []>('SELECT result FROM task_result_candidates').all().map(row => JSON.parse(row.result)).find(row => row.operation === 'answer')
     expect(materials).toMatchObject({ raw_model_output: '', input_manifest: { messages: [{ role: 'system' }, { role: 'user', content: expect.stringContaining('原空结果输入') }] } })
@@ -194,7 +198,7 @@ test('a changed real session retains a late complete answer under the original i
   live.deps.ai.stream = async function* () { yield '原答案第一段'; entered.resolve(); await provider.promise; yield '原答案最后一段' }
   const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'late-source-result', signal: new AbortController().signal }, sessionId, async event => { events.push(event) })
   try {
-    await f.edit(() => connection.handle({ type: 'start', prep_id: prepId })); const running = f.edit(() => connection.handle({ type: 'manual', text: '原先提问' })); await entered.promise
+    await f.edit(() => connection.handle({ type: 'start', prep_id: prepId })); const running = f.edit(() => manual(connection, f, sessionId, '原先提问')); await entered.promise
     const original = (await f.repository.loadSession(sessionId, f.accountId))!, changed = structuredClone(original)
     changed.conversation.push({ role: 'candidate', text: '其他操作的新输入', at }); await f.edit(() => f.repository.saveSession(changed))
     provider.resolve(); await expect(running).rejects.toMatchObject({ code: 'copilot_input_changed' })
@@ -210,7 +214,7 @@ test('malformed background model output is explicit and preserves its complete r
   live.deps.ai.complete = async () => raw
   const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'bad-background-result', signal: new AbortController().signal }, sessionId, async event => { events.push(event) })
   try {
-    await f.edit(() => connection.handle({ type: 'start', prep_id: prepId })); await f.edit(() => connection.handle({ type: 'manual', text: '原监控输入' }))
+    await f.edit(() => connection.handle({ type: 'start', prep_id: prepId })); await f.edit(() => manual(connection, f, sessionId, '原监控输入'))
     await waitFor(async () => !!f.database.query('SELECT 1 FROM task_result_candidates').get())
     expect(events.some(event => event.type === 'error')).toBe(true); expect(events.some(event => event.type === 'monitor_update')).toBe(false)
     const materials = JSON.parse(f.database.query<{ result: string }, []>('SELECT result FROM task_result_candidates').get()!.result)
@@ -226,10 +230,46 @@ test('realtime publication and material storage failures report both original er
   try {
     await f.edit(() => connection.handle({ type: 'start', prep_id: prepId }))
     let error: unknown
-    try { await f.edit(() => connection.handle({ type: 'manual', text: '原失败保存输入' })) } catch (failure) { error = failure }
+    try { await f.edit(() => manual(connection, f, sessionId, '原失败保存输入')) } catch (failure) { error = failure }
     expect(error).toBeInstanceOf(AggregateError); expect((error as AggregateError).errors).toEqual([sourceError, storageError])
     expect(events.some(event => event.type === 'answer_done')).toBe(false)
     expect((await f.repository.loadSession(sessionId, f.accountId))!.outputs!.some(output => output.kind === 'answer')).toBe(false)
+  } finally { await connection.close() }
+})
+
+test('a duplicate realtime request neither cancels the original stream nor repeats any provider call', async () => {
+  const f = await fixture(), prepId = await f.ready(), live = realtime(f), sessionId = crypto.randomUUID(), entered = Promise.withResolvers<void>(), provider = Promise.withResolvers<void>(), events: Array<{ type: string }> = []
+  let streams = 0, analyses = 0, aborted = false
+  live.deps.ai.stream = async function* (context) { streams++; context.signal.addEventListener('abort', () => { aborted = true }, { once: true }); entered.resolve(); await provider.promise; yield '原请求完整答案' }
+  const complete = live.deps.ai.complete.bind(live.deps.ai); live.deps.ai.complete = async (...args) => { analyses++; return complete(...args) }
+  const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'deduplicated-source-input', signal: new AbortController().signal }, sessionId, async event => { events.push(event) })
+  const message = { type: 'manual' as const, text: '原请求', message_id: crypto.randomUUID(), parent_message_id: null }
+  try {
+    await f.edit(() => connection.handle({ type: 'start', prep_id: prepId }))
+    const first = f.edit(() => connection.handle(message)); await entered.promise
+    const duplicate = f.edit(() => connection.handle(message)); expect(aborted).toBe(false)
+    provider.resolve(); await Promise.all([first, duplicate])
+    expect(streams).toBe(1); expect(analyses).toBe(1); expect(live.calls.embedding).toBe(2)
+    expect(events.filter(event => event.type === 'answer_done')).toHaveLength(1); expect(events.filter(event => event.type === 'answer_restored')).toHaveLength(1)
+    expect((await f.repository.loadSession(sessionId, f.accountId))!.conversation).toHaveLength(1)
+    await expect(f.edit(() => connection.handle({ ...message, text: '改变原请求' }))).rejects.toMatchObject({ code: 'copilot_request_conflict' })
+    expect(streams).toBe(1)
+  } finally { provider.resolve(); await connection.close() }
+})
+
+test('confirmation of an already saved failed realtime input remains explicit and does not call the model again', async () => {
+  const f = await fixture(), prepId = await f.ready(), live = realtime(f), sessionId = crypto.randomUUID(); let streams = 0
+  live.deps.ai.stream = async function* () { streams++; throw new Error('synthetic failed model') }
+  const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'failed-input-confirmation', signal: new AbortController().signal }, sessionId, async () => {})
+  const message = { type: 'manual' as const, text: '原失败请求', message_id: crypto.randomUUID(), parent_message_id: null }
+  try {
+    await f.edit(() => connection.handle({ type: 'start', prep_id: prepId }))
+    await expect(f.edit(() => connection.handle(message))).rejects.toThrow('synthetic failed model')
+    await expect(f.edit(() => connection.handle(message))).rejects.toMatchObject({ code: 'copilot_result_unconfirmed' })
+    expect(streams).toBe(1); expect((await f.repository.loadSession(sessionId, f.accountId))!.conversation).toHaveLength(1)
+    await expect(f.edit(() => connection.handle({ type: 'manual', text: '缺少身份' }))).rejects.toMatchObject({ code: 'copilot_client_upgrade_required' })
+    await expect(f.edit(() => connection.handle({ ...message, message_id: crypto.randomUUID(), parent_message_id: null }))).rejects.toMatchObject({ code: 'copilot_input_changed' })
+    expect(streams).toBe(1)
   } finally { await connection.close() }
 })
 

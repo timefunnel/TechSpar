@@ -101,7 +101,7 @@ export const responseInventory: readonly ResponseInventoryEntry[] = [
   { operation: 'PUT /api/voiceprint/credentials', routeFile: 'apps/api/src/routes/voiceprint.ts', status: 200, contentType: 'application/json', transport: 'json', fixture: 'ok.json', dynamic: false },
   { operation: 'POST /api/voiceprint/enroll', routeFile: 'apps/api/src/routes/voiceprint.ts', status: 200, contentType: 'application/json', transport: 'json', fixture: 'voiceprint-enrolled.json', dynamic: false },
   { operation: 'DELETE /api/voiceprint/enroll', routeFile: 'apps/api/src/routes/voiceprint.ts', status: 200, contentType: 'application/json', transport: 'json', fixture: 'ok.json', dynamic: false },
-  { operation: 'WS /ws/copilot/{session_id}', routeFile: 'apps/api/src/routes/copilot.ts', status: 101, contentType: 'application/json', transport: 'websocket', fixture: 'copilot/events.json', dynamic: false, responseSchema: 'CopilotServerEventSchema', notes: '13 validated event branches; live model producers validate required fields, while the transport preserves historical partial events and extensions. WebSocket is documented as a component, not an HTTP operation.' },
+  { operation: 'WS /ws/copilot/{session_id}', routeFile: 'apps/api/src/routes/copilot.ts', status: 101, contentType: 'application/json', transport: 'websocket', fixture: 'copilot/events.json', dynamic: false, responseSchema: 'CopilotServerEventSchema', notes: '15 validated event branches; live model producers validate required fields, while the transport preserves historical partial events and extensions. WebSocket is documented as a component, not an HTTP operation.' },
 ]
 
 export const inventoryOperations = responseInventory

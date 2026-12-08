@@ -31,6 +31,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
   private closing?: Promise<void>
   private chain = Promise.resolve()
   private answer?: AbortController
+  private answerInput?: CopilotClientMessage
   private prepRevision?: string
   private sessionController = new AbortController()
   private readonly background = new Set<Promise<void>>()
@@ -45,14 +46,21 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     return this.sink(event)
   }
 
-  handle(message: CopilotClientMessage): Promise<void> {
+  handle(message: CopilotClientMessage, fromAsr = false): Promise<void> {
+    if (this.deps.repository.isSourced && !fromAsr && (message.type === 'manual' || message.type === 'candidate_response') && (!message.message_id || message.parent_message_id === undefined)) return Promise.reject(new AppError('客户端缺少发言身份或父消息，请升级后再提交', 409, 'copilot_client_upgrade_required'))
     let answer: AbortController | undefined
     if (message.type === 'manual' && message.text?.trim()) {
-      this.answer?.abort()
-      answer = new AbortController()
-      this.answer = answer
+      const previous = this.answerInput
+      if (message.message_id && this.state?.conversation.some(turn => turn.message_id === message.message_id)) {
+        answer = undefined // Confirming an existing input must not cancel another active answer.
+      } else if (message.message_id && previous?.type === 'manual' && previous.message_id === message.message_id) {
+        if (message.text.trim() !== previous.text?.trim() || message.parent_message_id !== previous.parent_message_id) return Promise.reject(new AppError('同一发言身份的输入已变化，原请求保留', 409, 'copilot_request_conflict'))
+        answer = this.answer
+      } else {
+        this.answer?.abort(); answer = new AbortController(); this.answer = answer; this.answerInput = structuredClone(message)
+      }
     } else if (message.type === 'stop' || message.type === 'start') this.answer?.abort()
-    const next = this.chain.then(() => this.route(message, answer)).catch((error) => {
+    const next = this.chain.then(() => this.route(message, answer, fromAsr)).catch((error) => {
       if (!answer?.signal.aborted) throw error
       return this.emit({ type: 'error', message: '上一回答已取消，已返回的原材料保留' })
     })
@@ -60,13 +68,13 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     return next
   }
 
-  private async route(message: CopilotClientMessage, answer?: AbortController): Promise<void> {
+  private async route(message: CopilotClientMessage, answer?: AbortController, fromAsr = false): Promise<void> {
     if (this.closed || this.context.signal.aborted) return
     if (message.type === 'start') { try { await this.start(message.prep_id || '', message.audio_mode === 'dual') } catch (error) { this.stopped = true; await this.emit({ type: 'error', message: `初始化失败: ${error instanceof Error ? error.message : String(error)}` }) }; return }
     if (message.type === 'stop') { await this.stop(); return }
     if (!this.state || this.stopped) return
-    if (message.type === 'manual' && message.text?.trim()) await this.utterance(message.text.trim(), 'hr', answer)
-    if (message.type === 'candidate_response' && message.text.trim()) await this.utterance(message.text.trim(), 'candidate')
+    if (message.type === 'manual' && message.text?.trim()) await this.utterance(message.text.trim(), 'hr', answer, message.message_id, fromAsr ? undefined : message.parent_message_id)
+    if (message.type === 'candidate_response' && message.text.trim()) await this.utterance(message.text.trim(), 'candidate', undefined, message.message_id, fromAsr ? undefined : message.parent_message_id)
   }
 
   private userId(): string { if (!this.context.userId) throw new AuthenticationError(); return this.context.userId }
@@ -114,9 +122,10 @@ class RealtimeConnection implements CopilotRealtimeConnection {
             onFinal: async (text, legacyRole) => {
               if (!active()) return
               const role = dualAudio ? sourceRole : legacyRole || 'hr'
-              await this.emit({ type: 'asr_final', text, role })
+              const messageId = crypto.randomUUID()
+              await this.emit({ type: 'asr_final', text, role, ...(this.deps.repository.isSourced ? { message_id: messageId } : {}) })
               if (!active()) return
-              try { await this.handle(role === 'candidate' ? { type: 'candidate_response', text } : { type: 'manual', text }) }
+              try { await this.handle(role === 'candidate' ? { type: 'candidate_response', text, message_id: messageId } : { type: 'manual', text, message_id: messageId }, true) }
               catch (error) { await this.emit({ type: 'error', message: error instanceof Error ? error.message : String(error) }) }
             },
             onError: async (message) => {
@@ -133,7 +142,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
       } catch { await this.stopAsr(); await this.emit({ type: 'progress', message: '语音识别不可用，请使用手动输入' }) }
     } else await this.emit({ type: 'progress', message: '未配置 DashScope API Key，请使用手动输入' })
     if (this.closed || this.context.signal.aborted) return
-    await this.emit({ type: 'started', session_id: this.sessionId, ...(dualAudio ? { audio_ready: this.asrs.size === 2 } : {}) })
+    await this.emit({ type: 'started', session_id: this.sessionId, ...(dualAudio ? { audio_ready: this.asrs.size === 2 } : {}), ...(this.deps.repository.isSourced ? { protocol_version: 1 as const, head_message_id: this.state.conversation.at(-1)?.message_id ?? null } : {}) })
   }
 
   audio(bytes: Uint8Array, source: 'system' | 'microphone' = 'system'): void {
@@ -189,13 +198,30 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     if (!prep || !session || prep.read_only || session.read_only || prep.status !== 'done' || prep.source_revision !== prepRevision || session.source_revision !== state.source_revision) throw new AppError('Copilot 原准备或会话版本已变化，后续外部调用已停止', 409, 'copilot_input_changed')
   }
 
-  private async utterance(text: string, role: 'hr' | 'candidate', answer?: AbortController): Promise<void> {
+  private async utterance(text: string, role: 'hr' | 'candidate', answer?: AbortController, messageId?: string, parentId?: string | null): Promise<void> {
     if (!this.state || !this.navigator) return
+    if (messageId) {
+      const current = await this.deps.repository.loadSession(this.sessionId, this.userId()), existing = current?.conversation.find(turn => turn.message_id === messageId)
+      if (existing && current) {
+        if (existing.role !== role || existing.text !== text || parentId !== undefined && existing.parent_message_id !== parentId) throw new AppError('同一发言身份的内容或父消息已变化，原输入保留', 409, 'copilot_request_conflict')
+        await this.emit({ type: 'input_saved', message_id: messageId, parent_message_id: existing.parent_message_id ?? null, head_message_id: current.conversation.at(-1)!.message_id!, role })
+        const outputs = current.outputs?.filter(output => output.input_message_id === messageId) ?? [], answers = outputs.filter(output => output.kind === 'answer')
+        if (answers.length > 1) throw new AppError('原发言有多份已保存答案，请明确选择恢复材料', 409, 'copilot_result_selection_required')
+        if (answers[0]) await this.emit({ type: 'answer_restored', input_message_id: messageId, text: answers[0].text })
+        for (const output of outputs) if (output.kind !== 'answer') await this.emit({ ...output.data, type: output.kind === 'monitor' ? 'monitor_update' : 'hr_profile_update' })
+        if (role === 'hr' && !answers.length) throw new AppError('原发言已保存，回答结果尚未完成或已失败；请查看原材料后明确选择恢复操作', 409, 'copilot_result_unconfirmed')
+        return
+      }
+    }
     await this.assertInput(this.state, this.prepRevision)
-    this.state.conversation.push({ role, text, at: new Date().toISOString() })
-    if (role === 'candidate') { await this.persist(); this.track(this.analysis('monitor', this.input())); return }
+    const parent = this.state.conversation.at(-1)?.message_id ?? null
+    if (parentId !== undefined && parentId !== parent) throw new AppError('发言前的会话已变化，请刷新后确认原输入顺序', 409, 'copilot_input_changed')
+    this.state.conversation.push({ role, text, at: new Date().toISOString(), message_id: messageId ?? crypto.randomUUID(), parent_message_id: parent })
+    const acknowledge = () => { const turn = this.state!.conversation.at(-1)!; return this.emit({ type: 'input_saved', message_id: turn.message_id!, parent_message_id: turn.parent_message_id ?? null, head_message_id: turn.message_id!, role }) }
+    if (role === 'candidate') { await this.persist(); await acknowledge(); this.track(this.analysis('monitor', this.input())); return }
     this.state.turn_count += 1
     await this.persist()
+    await acknowledge()
     const signal = answer ? AbortSignal.any([this.context.signal, answer.signal]) : this.context.signal
     signal.throwIfAborted()
     const answerContext = { ...this.context, signal }

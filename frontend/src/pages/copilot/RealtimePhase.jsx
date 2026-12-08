@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   Brain,
   Loader2,
@@ -17,9 +17,13 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 
 import CopilotPanel from "./CopilotPanel";
+import AuthContext from "@/contexts/AuthContextBase";
+import { readSession } from "@/lib/authSession";
 
-export default function RealtimePhase({ prepId, onBack }) {
-  const [sessionId] = useState(() => crypto.randomUUID().slice(0, 12));
+export default function RealtimePhase({ prepId, sessionId: providedSessionId, onBack }) {
+  const auth = useContext(AuthContext), account = typeof auth?.user?.id === "string" ? auth.user.id : readSession()?.user.id;
+  const [originAccount] = useState(account);
+  const [sessionId] = useState(() => providedSessionId || crypto.randomUUID());
   const [conversation, setConversation] = useState([]);
   const [manualInput, setManualInput] = useState("");
   const [currentUpdate, setCurrentUpdate] = useState(null);
@@ -38,8 +42,19 @@ export default function RealtimePhase({ prepId, onBack }) {
   const [microphones, setMicrophones] = useState([]);
   const chatEndRef = useRef(null);
 
-  const handleUpdate = useCallback((msg) => {
+  const handleUpdate = useCallback((msg, input) => {
     switch (msg.type) {
+      case "input_saved":
+        setConversation((prev) => {
+          const exists = prev.some(turn => turn.message_id === msg.message_id);
+          return exists ? prev.map(turn => turn.message_id === msg.message_id ? { ...turn, confirmed: true } : turn)
+            : input ? [...prev, { role: msg.role, text: input.text, message_id: msg.message_id, confirmed: true }] : prev;
+        });
+        if (input) setManualInput("");
+        break;
+      case "answer_restored":
+        setStreamingAnswer(msg.text); setAnswerLoading(false); setAnswerStreaming(false); setPerfMetrics(null); setProgressMsg("已恢复保存的回答");
+        break;
       case "copilot_update":
         setCurrentUpdate(msg);
         setStreamingAnswer("");
@@ -73,14 +88,14 @@ export default function RealtimePhase({ prepId, onBack }) {
         setProgressMsg(msg.message);
         break;
       case "started":
-        setStarted(true);
-        setProgressMsg("");
+        setStarted(msg.protocol_version === 1);
+        setProgressMsg(msg.protocol_version === 1 ? "" : "服务端尚未支持发言确认，请更新后重新进入");
         setPerfMetrics(null);
         break;
       case "asr_final":
         if (msg.text) {
           const role = msg.role === "candidate" ? "candidate" : "hr";
-          setConversation((prev) => [...prev, { role, text: msg.text }]);
+          setConversation((prev) => [...prev, { role, text: msg.text, message_id: msg.message_id, confirmed: msg.message_id ? false : undefined }]);
         }
         break;
       case "error":
@@ -97,6 +112,8 @@ export default function RealtimePhase({ prepId, onBack }) {
     starting,
     audioReady,
     audioError,
+    pendingInput,
+    confirmPendingInput,
     levels,
     asrText,
     connect,
@@ -106,6 +123,8 @@ export default function RealtimePhase({ prepId, onBack }) {
     sendCandidateResponse,
     disconnect,
   } = useCopilotStream({ prepId, onUpdate: handleUpdate });
+
+  useEffect(() => { if (account !== originAccount) queueMicrotask(disconnect); }, [account, originAccount, disconnect]);
 
   useEffect(() => {
     let cancelled = false;
@@ -146,15 +165,8 @@ export default function RealtimePhase({ prepId, onBack }) {
     const text = manualInput.trim();
     if (!text) return;
 
-    if (inputRole === "hr") {
-      setConversation((prev) => [...prev, { role: "hr", text }]);
-      sendManualText(text);
-    } else {
-      setConversation((prev) => [...prev, { role: "candidate", text }]);
-      sendCandidateResponse(text);
-    }
-
-    setManualInput("");
+    try { if (inputRole === "hr") sendManualText(text); else sendCandidateResponse(text); }
+    catch (error) { setProgressMsg(error.message); }
   };
 
   const handleKeyDown = (event) => {
@@ -163,6 +175,8 @@ export default function RealtimePhase({ prepId, onBack }) {
       handleManualSend();
     }
   };
+
+  if (account !== originAccount) return <div className="p-6"><p role="alert" className="mb-4">账户已变化，原发言和会话保留在原账户。请重新进入。</p><Button onClick={onBack}>返回列表</Button></div>;
 
   const handleEnd = () => {
     disconnect();
@@ -315,34 +329,42 @@ export default function RealtimePhase({ prepId, onBack }) {
                   {msg.role === "hr" ? "HR" : "You"}
                 </span>
                 <span className="leading-relaxed">{msg.text}</span>
+                {msg.confirmed === false && <span className="block mt-1 text-xs text-dim">输入尚未确认保存</span>}
               </div>
             ))}
             <div ref={chatEndRef} />
           </div>
 
+          {pendingInput && (
+            <div className="px-5 py-3 border-t border-border space-y-2">
+              <p className="text-sm">上次发言尚未确认，原输入已保留。</p>
+              <Button disabled={!connected || !started} onClick={() => { try { confirmPendingInput(); } catch (error) { setProgressMsg(error.message); } }}>确认上次发送</Button>
+            </div>
+          )}
           <div className="px-5 py-4 border-t border-border shrink-0 flex gap-3 bg-card/20 md:px-6">
               <Button
                 size="sm"
                 variant={inputRole === "hr" ? "outline" : "secondary"}
                 className="rounded-xl h-[46px] px-3 shrink-0 text-xs font-semibold min-w-[56px] shadow-sm transition-all"
                 onClick={() => setInputRole(inputRole === "hr" ? "candidate" : "hr")}
-                disabled={!connected || !started}
+                disabled={!connected || !started || !!pendingInput}
               >
                 {inputRole === "hr" ? "HR" : "You"}
               </Button>
             <Input
               className="h-[46px] rounded-xl border-border/80 bg-background shadow-sm px-4 focus-visible:bg-card/50"
               placeholder={inputRole === "hr" ? "手动输入 HR 的问题..." : "记录你的回答..."}
-              value={manualInput}
+              value={pendingInput?.text ?? manualInput}
               onChange={(event) => setManualInput(event.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={!connected || !started}
+              disabled={!connected || !started || !!pendingInput}
             />
             <Button
               size="icon"
               className="rounded-xl h-[46px] w-[46px] shrink-0 shadow-sm"
               onClick={handleManualSend}
-              disabled={!manualInput.trim() || !started}
+              aria-label="发送发言"
+              disabled={!manualInput.trim() || !started || !connected || !!pendingInput}
             >
               <Send size={16} />
             </Button>
