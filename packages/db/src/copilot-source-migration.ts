@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { CopilotLocalRuntimeSchema, SyncAccountIdSchema, SyncEntityKeySchema, SyncCopilotTurnSchema, type SyncContent } from '@techspar/contracts'
 import { AppError, canonicalSyncJson, encodeCopilotPrepSource, encodeCopilotSessionSource, portableCopilotPrepResult } from '@techspar/core'
+import { readCopilotOutputs } from './copilot-repository.ts'
 
 export type CopilotSourceKind = 'copilot_prep' | 'copilot_session'
 export type LegacyCopilotRecord = { id: string; accountId: string; kind: CopilotSourceKind; hash: string; content: SyncContent; bytes: Uint8Array; runtime?: ReturnType<typeof CopilotLocalRuntimeSchema.parse> }
@@ -37,7 +38,7 @@ function legacyMessageId(sessionId: string, index: number): string {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-5${value.slice(13, 16)}-${((parseInt(value[16]!, 16) & 3) | 8).toString(16)}${value.slice(17, 20)}-${value.slice(20)}`
 }
 export function readLegacyCopilotRecord(database: Database, kind: CopilotSourceKind, account: string, id: string, instanceId: string, parents: ReadonlyMap<string, CopilotLegacyParent> = new Map()): LegacyCopilotRecord {
-  const raw = rawRecord(database, kind, account, id), writer = { instance_id: instanceId, generation: '1' }, recordHash = hash(raw)
+  const raw = rawRecord(database, kind, account, id), writer = { instance_id: instanceId, generation: '1' }, outputs = kind === 'copilot_session' ? readCopilotOutputs(database, account, id, true) : undefined, recordHash = hash(outputs?.length ? { ...raw, outputs } : raw)
   let bytes: Uint8Array | undefined
   const put = (value: Uint8Array, media_type: string) => { bytes = value; return { handle: instanceId, hash: createHash('sha256').update(value).digest('hex'), size: value.byteLength, media_type } }
   if (kind === 'copilot_prep') {
@@ -64,7 +65,7 @@ export function readLegacyCopilotRecord(database: Database, kind: CopilotSourceK
   if (nodeId !== null && !parent.nodeIds.has(nodeId)) fail('旧 Copilot 会话游标不属于原准备策略树，原 SQL 保留', 'source_migration_orphan_reference')
   const status = text(raw.status)
   if (!['active', 'stopped'].includes(status)) fail('旧 Copilot 会话状态无法识别，原 SQL 保留')
-  const content = encodeCopilotSessionSource({ prep_id: prepId, prep_hash: parent.hash, status: status as 'active' | 'stopped', created_at: text(raw.created_at), updated_at: text(raw.updated_at), writer }, { conversation, outputs: [], last_node_id: nodeId, turn_count: raw.turn_count }, put)
+  const content = encodeCopilotSessionSource({ prep_id: prepId, prep_hash: parent.hash, status: status as 'active' | 'stopped', created_at: text(raw.created_at), updated_at: text(raw.updated_at), writer }, { conversation, outputs: outputs ?? [], last_node_id: nodeId, turn_count: raw.turn_count }, put)
   return { id, accountId: account, kind, hash: recordHash, content, bytes: bytes! }
 }
 function *identities(database: Database, kind: CopilotSourceKind) {
@@ -74,6 +75,11 @@ function *identities(database: Database, kind: CopilotSourceKind) {
 /** Preflight each original once; manifests contain identities/hashes, not copies of every model body. */
 export function prepareLegacyCopilotSources(database: Database, accounts: readonly string[], instanceId: string): PreparedCopilotAccount[] {
   for (const kind of ['copilot_prep', 'copilot_session'] as const) schema(database, kind)
+  if (database.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='copilot_session_outputs'").get()) {
+    const actual = database.query<{ name: string }, []>('PRAGMA table_info(copilot_session_outputs)').all().map(row => row.name), expected = ['user_id', 'session_id', 'position', 'content']
+    if (actual.length !== expected.length || expected.some(field => !actual.includes(field))) fail('旧 Copilot 成果表含未知或缺失字段，原 SQL 保留', 'source_migration_unknown_field')
+    if (database.query('SELECT 1 FROM copilot_session_outputs o LEFT JOIN copilot_realtime_sessions s ON s.user_id=o.user_id AND s.session_id=o.session_id WHERE s.session_id IS NULL LIMIT 1').get()) fail('旧 Copilot 成果缺少原会话，原 SQL 保留', 'source_migration_orphan_reference')
+  }
   const result = accounts.map(accountId => ({ accountId, files: [] as [], preps: [] as PreparedCopilotAccount['preps'], sessions: [] as PreparedCopilotAccount['sessions'] })), byAccount = new Map(result.map(source => [source.accountId, source])), parents = new Map(accounts.map(account => [account, new Map<string, CopilotLegacyParent>()]))
   for (const row of identities(database, 'copilot_prep')) {
     const source = byAccount.get(row.user_id); if (!source) fail('旧 Copilot 准备没有已确认账户归属，原 SQL 保留', 'source_migration_account_mapping_required')

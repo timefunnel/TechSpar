@@ -19,7 +19,7 @@ function *originalRecords(snapshot: Database, sources: readonly PreparedCopilotA
 export async function activateCopilotSource(input: { dataDir: string; repository: BunCopilotSourceRepository; sync: BunSyncRepository; allowLegacyMigration: boolean }): Promise<void> {
   const instanceId = input.sync.info().instanceId
   return runStoppedSourceMigration<PreparedCopilotAccount>({ database: input.repository.database, dataDir: input.dataDir, module: 'copilot', label: 'Copilot', allowLegacyMigration: input.allowLegacyMigration,
-    sourceTables: ['copilot_source_state', 'copilot_local_runtime', 'copilot_session_outputs', 'copilot_source_staging'],
+    sourceTables: ['copilot_source_state', 'copilot_local_runtime', 'copilot_source_staging'],
     prepare: async accounts => prepareLegacyCopilotSources(input.repository.database, accounts, instanceId),
     hasLegacySources: sources => sources.some(source => source.preps.length || source.sessions.length),
     verifyDatabaseBackup(database, sources) {

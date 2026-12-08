@@ -108,11 +108,11 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     if (!prep) throw new Error('Prep session not found')
     const context = newContext(task, execution)
     let profileBasis: SyncProfileBasis | undefined
-    const steps: Record<string, { messages: ChatMessage[]; raw: string }> = {}
+    const steps: Record<string, { messages: ChatMessage[]; raw: string; options: typeof STRUCTURED_CHAT_OPTIONS }> = {}
     const complete = async (step: string, messages: readonly ChatMessage[]) => {
       context.signal.throwIfAborted(); execution?.assertActive()
       const input = structuredClone([...messages]), raw = await this.deps.ai.complete(context, messages, STRUCTURED_CHAT_OPTIONS)
-      steps[step] = { messages: input, raw }
+      steps[step] = { messages: input, raw, options: { ...STRUCTURED_CHAT_OPTIONS } }
       context.signal.throwIfAborted(); execution?.assertActive()
       return raw
     }
@@ -156,7 +156,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
         : JSON.stringify({ risk_summary: '', risk_map: [], prep_hints: [] })
       const risk = parseValidated(riskText, (value) => validateRiskReport(value, new Set(Object.keys(nodes))))
       const companyReportText = json(companyReport)
-      const result = { jd_text: prep.jd_text, resume_context: resumeText.slice(0, 2000), profile, company_report: companyReportText, jd_analysis: jdAnalysis, fit_report: fitReport, question_strategy_tree: strategy, risk_map: risk.risk_map, risk_summary: risk.risk_summary, prep_hints: risk.prep_hints, ...(profileBasis ? { profile_basis: profileBasis } : {}) }
+      const result = { jd_text: prep.jd_text, resume_context: resumeText.slice(0, 2000), profile, company_report: companyReportText, jd_analysis: jdAnalysis, fit_report: fitReport, question_strategy_tree: strategy, risk_map: risk.risk_map, risk_summary: risk.risk_summary, prep_hints: risk.prep_hints, generation_materials: steps, ...(profileBasis ? { profile_basis: profileBasis } : {}) }
       await this.finishPreparation(task, execution, prep, result)
       return { prep_id: prepId, status: 'done' }
     } catch (error) {

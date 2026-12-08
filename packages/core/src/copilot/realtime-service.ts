@@ -2,7 +2,10 @@ import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import { fill } from '../interview/prompts.ts'
-import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
+import { STRUCTURED_CHAT_OPTIONS, type ChatMessage } from '../provider/ports.ts'
+import { SyncCopilotOutputSchema, type SyncCopilotOutput } from '@techspar/contracts'
+import { operationDigest } from '../kernel/operation-identity.ts'
+import { canonicalSyncJson } from '../sync/model.ts'
 import type { CopilotClientMessage, CopilotConversationTurn, CopilotServerEvent, CopilotSessionState } from './model.ts'
 import type { CopilotDependencies, CopilotRealtimeConnection, CopilotRealtimeUseCases, RealtimeAsrSession } from './ports.ts'
 import { COPILOT_ADVICE_PROMPT, COPILOT_HR_PROFILE_PROMPT, COPILOT_MONITOR_PROMPT } from './prompts.ts'
@@ -12,9 +15,7 @@ import { validateHrProfile, validateMonitor } from './realtime-output.ts'
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
 function items(value: unknown): Array<Record<string, unknown>> { return Array.isArray(value) ? value.map(object) : [] }
 function strings(value: unknown): string[] { return Array.isArray(value) ? value.map(String) : [] }
-function parseObject<T extends Record<string, unknown>>(text: string, validate: (value: unknown) => T): T | undefined {
-  try { return validate(parseJsonResponse(text)) } catch { return undefined }
-}
+type RealtimeInput = { state: CopilotSessionState; prep: Record<string, unknown>; prepRevision?: string }
 function conversationText(turns: CopilotConversationTurn[]): string { return turns.map((turn) => `${turn.role === 'hr' ? 'HR' : '候选人'}: ${turn.text}`).join('\n') }
 function summaryPoints(values: unknown, limit: number): string { return items(values).slice(0, limit).map((item) => String(item.point || JSON.stringify(item))).join('; ') || '无' }
 
@@ -31,6 +32,11 @@ class RealtimeConnection implements CopilotRealtimeConnection {
   private chain = Promise.resolve()
   private answer?: AbortController
   private prepRevision?: string
+  private sessionController = new AbortController()
+  private readonly background = new Set<Promise<void>>()
+  private readonly backgroundStorageErrors: unknown[] = []
+  private publications = Promise.resolve()
+  private readonly owner = crypto.randomUUID()
 
   constructor(private readonly deps: CopilotDependencies, private readonly context: RequestContext, private readonly sessionId: string, private readonly sink: (event: CopilotServerEvent) => Promise<void>) {}
 
@@ -48,6 +54,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     } else if (message.type === 'stop' || message.type === 'start') this.answer?.abort()
     const next = this.chain.then(() => this.route(message, answer)).catch((error) => {
       if (!answer?.signal.aborted) throw error
+      return this.emit({ type: 'error', message: '上一回答已取消，已返回的原材料保留' })
     })
     this.chain = next.catch(() => {})
     return next
@@ -67,6 +74,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
   private async start(prepId: string, dualAudio: boolean): Promise<void> {
     if (!prepId) throw new AppError('Prep session not ready', 400)
     this.context.signal.throwIfAborted(); this.stopped = true
+    this.sessionController.abort(); this.sessionController = new AbortController()
     await this.stopAsr()
     const record = await this.deps.repository.getPrep(prepId, this.userId())
     if (!record || record.status !== 'done' || !record.result) throw new AppError('Prep session not ready', 400)
@@ -138,7 +146,41 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     }
   }
 
-  private async persist(): Promise<void> { if (this.state) { this.state.updated_at = new Date().toISOString(); await this.deps.repository.saveSession(this.state) } }
+  private async persist(): Promise<void> { if (this.state) { this.state.updated_at = new Date().toISOString(); try { await this.deps.repository.saveSession(this.state) } catch (error) { this.stopped = true; throw error } } }
+
+  private input(): RealtimeInput {
+    if (!this.state) throw new AppError('Copilot 会话尚未开始', 409, 'copilot_session_required')
+    return { state: structuredClone(this.state), prep: structuredClone(this.prep), prepRevision: this.prepRevision }
+  }
+  private manifest(input: RealtimeInput, messages: readonly ChatMessage[], options: Record<string, unknown>): Record<string, unknown> {
+    return { version: 1, prep_id: input.state.prep_id, prep_revision: input.prepRevision ?? null, prep: input.prep, session_id: input.state.session_id,
+      session_revision: input.state.source_revision ?? null, conversation: input.state.conversation, last_node_id: input.state.last_node_id ?? null, messages: structuredClone([...messages]), options }
+  }
+  private async preserve(input: RealtimeInput, operationId: string, materials: Record<string, unknown>, error: unknown): Promise<void> {
+    try { await this.deps.repository.preserveRealtimeCandidate({ userId: this.userId(), sessionId: input.state.session_id, operationId, owner: this.owner,
+      materials: { kind: 'copilot_realtime_materials', ...materials } }, error instanceof AppError && error.code ? error.code : 'copilot_realtime_failed') }
+    catch (recordError) { throw new AggregateError([error, recordError], 'Copilot 实时处理失败，原成果保全也失败') }
+  }
+  private async publish(input: RealtimeInput, output: SyncCopilotOutput, signal: AbortSignal): Promise<void> {
+    const next = this.publications.then(async () => {
+      signal.throwIfAborted()
+      if (this.stopped || this.closed || !this.state || canonicalSyncJson(this.state.conversation) !== canonicalSyncJson(input.state.conversation) || this.state.last_node_id !== input.state.last_node_id) throw new AppError('Copilot 原发言或策略位置已变化，迟到成果未接受', 409, 'copilot_input_changed')
+      await this.assertInput(this.state, input.prepRevision)
+      const state = structuredClone(this.state)
+      state.outputs = [...(state.outputs ?? []), output]; state.updated_at = new Date().toISOString()
+      await this.deps.repository.saveSession(state)
+      this.state = state
+    })
+    this.publications = next.catch(() => {})
+    return next
+  }
+  private track(action: Promise<void>): void {
+    const pending = action.catch(async error => {
+      if (error instanceof AggregateError) this.backgroundStorageErrors.push(error)
+      await this.emit({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+    }).finally(() => { this.background.delete(pending) })
+    this.background.add(pending)
+  }
 
   private async assertInput(state: CopilotSessionState, prepRevision?: string): Promise<void> {
     this.context.signal.throwIfAborted()
@@ -151,7 +193,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     if (!this.state || !this.navigator) return
     await this.assertInput(this.state, this.prepRevision)
     this.state.conversation.push({ role, text, at: new Date().toISOString() })
-    if (role === 'candidate') { await this.persist(); void this.monitor([...this.state.conversation]); return }
+    if (role === 'candidate') { await this.persist(); this.track(this.analysis('monitor', this.input())); return }
     this.state.turn_count += 1
     await this.persist()
     const signal = answer ? AbortSignal.any([this.context.signal, answer.signal]) : this.context.signal
@@ -169,32 +211,51 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     const riskLevel = String(node?.risk_level || 'safe')
     const riskAlert = riskLevel === 'danger' ? String(hint?.redirect_suggestion || `注意：'${node?.topic || ''}' 是你的薄弱领域，建议简述核心概念后引导到实际项目经验`) : riskLevel === 'caution' ? `提示：'${node?.topic || ''}' 需要注意，确保回答有条理` : ''
     if (riskAlert) await this.emit({ type: 'risk_alert', message: riskAlert, node_id: matched.nodeId || null })
-    const turnCount = this.state.turn_count; const snapshot = [...this.state.conversation]
-    if (turnCount >= 3 && turnCount % 3 === 0) void this.hrProfile(snapshot)
-    void this.monitor(snapshot)
+    const turnCount = this.state.turn_count, input = this.input(), snapshot = input.state.conversation
+    if (turnCount >= 3 && turnCount % 3 === 0) this.track(this.analysis('hr_profile', input))
+    this.track(this.analysis('monitor', input))
     const fit = object(this.prep.fit_report); const profile = object(this.prep.profile)
     const prior = snapshot.slice(-13, -1).map((turn) => `  ${turn.role === 'hr' ? 'HR' : '候选人'}: ${turn.text}`).join('\n').slice(-8000)
     const prompt = fill(COPILOT_ADVICE_PROMPT, { conversation_section: prior ? `对话历史:\n${prior}\n\n` : '', utterance: text, highlights: summaryPoints(fit.highlights, 3), weak_points: summaryPoints(profile.weak_points, 5), key_points: [...strings(node?.recommended_points), ...strings(hint?.safe_talking_points)].slice(0, 5).join('; ') || '无' })
     const started = Date.now(); let first: number | undefined; let chunks = 0
+    const messages: ChatMessage[] = [{ role: 'system', content: '直接输出答案，不要 JSON 格式' }, { role: 'user', content: prompt }], options = { reasoningEffort: 'none' as const, maxTokens: 600 }, manifest = this.manifest(input, messages, options), operationId = crypto.randomUUID()
+    let raw = '', providerInvoked = false
     try {
-      for await (const token of this.deps.ai.stream(answerContext, [{ role: 'system', content: '直接输出答案，不要 JSON 格式' }, { role: 'user', content: prompt }], { reasoningEffort: 'none', maxTokens: 600 })) {
+      signal.throwIfAborted(); providerInvoked = true
+      for await (const token of this.deps.ai.stream(answerContext, messages, options)) {
+        raw += token
         signal.throwIfAborted()
         chunks += 1; if (first === undefined) { first = Date.now() - started; await this.emit({ type: 'answer_meta', first_token_ms: first }) }
         await this.emit({ type: 'answer_chunk', text: token })
       }
-    } finally { await this.emit({ type: 'answer_done', total_ms: Date.now() - started, chunk_count: chunks }) }
+      signal.throwIfAborted()
+      if (!raw.trim()) throw new AppError('Copilot 模型未返回答案，原输入保留', 502, 'copilot_empty_answer')
+      const output = SyncCopilotOutputSchema.parse({ kind: 'answer', output_id: operationId, input_message_id: snapshot.at(-1)!.message_id, input_manifest_hash: await operationDigest(manifest), input_manifest: manifest, raw_model_output: raw, accepted_at: new Date().toISOString(), text: raw })
+      await this.publish(input, output, signal)
+      await this.emit({ type: 'answer_done', total_ms: Date.now() - started, chunk_count: chunks })
+    } catch (error) {
+      if (providerInvoked) await this.preserve(input, operationId, { operation: 'answer', input_manifest: manifest, raw_model_output: raw }, error)
+      throw error
+    }
   }
 
-  private async hrProfile(turns: CopilotConversationTurn[]): Promise<void> {
-    if (turns.length < 3 || this.stopped) return
-    try { const result = parseObject(await this.deps.ai.complete(this.context, [{ role: 'system', content: '只输出 JSON' }, { role: 'user', content: fill(COPILOT_HR_PROFILE_PROMPT, { conversation: conversationText(turns) }) }], STRUCTURED_CHAT_OPTIONS), validateHrProfile); if (result && !this.stopped) await this.emit({ ...result, type: 'hr_profile_update' }) } catch { /* background analysis is best effort */ }
-  }
-
-  private async monitor(turns: CopilotConversationTurn[]): Promise<void> {
+  private async analysis(kind: 'hr_profile' | 'monitor', input: RealtimeInput): Promise<void> {
+    const turns = input.state.conversation
     if (!turns.length || this.stopped) return
-    const fit = object(this.prep.fit_report); const jd = object(this.prep.jd_analysis); const profile = object(this.prep.profile)
+    const fit = object(input.prep.fit_report); const jd = object(input.prep.jd_analysis); const profile = object(input.prep.profile)
     const skills = items(jd.required_skills).slice(0, 10).map((item) => String(item.skill || JSON.stringify(item))).join('; ') || '无'
-    try { const result = parseObject(await this.deps.ai.complete(this.context, [{ role: 'system', content: '只输出 JSON' }, { role: 'user', content: fill(COPILOT_MONITOR_PROMPT, { conversation: conversationText(turns), required_skills: skills, highlights: summaryPoints(fit.highlights, 5), weak_points: summaryPoints(profile.weak_points, 5) }) }], STRUCTURED_CHAT_OPTIONS), validateMonitor); if (result && !this.stopped) await this.emit({ ...result, type: 'monitor_update' }) } catch { /* background analysis is best effort */ }
+    const messages: ChatMessage[] = [{ role: 'system', content: '只输出 JSON' }, { role: 'user', content: kind === 'hr_profile' ? fill(COPILOT_HR_PROFILE_PROMPT, { conversation: conversationText(turns) }) : fill(COPILOT_MONITOR_PROMPT, { conversation: conversationText(turns), required_skills: skills, highlights: summaryPoints(fit.highlights, 5), weak_points: summaryPoints(profile.weak_points, 5) }) }]
+    const signal = AbortSignal.any([this.context.signal, this.sessionController.signal]), context = { ...this.context, signal }, operationId = crypto.randomUUID(), manifest = this.manifest(input, messages, { ...STRUCTURED_CHAT_OPTIONS })
+    let raw: string | undefined
+    try {
+      signal.throwIfAborted(); await this.assertInput(input.state, input.prepRevision)
+      raw = await this.deps.ai.complete(context, messages, STRUCTURED_CHAT_OPTIONS)
+      signal.throwIfAborted()
+      const result = (kind === 'hr_profile' ? validateHrProfile : validateMonitor)(parseJsonResponse(raw))
+      const output = SyncCopilotOutputSchema.parse({ kind, output_id: operationId, input_message_id: turns.at(-1)!.message_id, input_manifest_hash: await operationDigest(manifest), input_manifest: manifest, raw_model_output: raw, accepted_at: new Date().toISOString(), data: result })
+      await this.publish(input, output, signal)
+      await this.emit({ ...result, type: kind === 'hr_profile' ? 'hr_profile_update' : 'monitor_update' })
+    } catch (error) { if (raw !== undefined) await this.preserve(input, operationId, { operation: kind, input_manifest: manifest, raw_model_output: raw }, error); throw error }
   }
 
   private async stopAsr(): Promise<void> {
@@ -206,10 +267,11 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     if (failed?.status === 'rejected') throw failed.reason
   }
 
-  private async stop(): Promise<void> { this.stopped = true; await this.stopAsr(); if (this.state) { this.state.status = 'stopped'; await this.persist() }; await this.emit({ type: 'stopped' }) }
+  private async stop(): Promise<void> { this.stopped = true; this.sessionController.abort(); await this.stopAsr(); if (this.state) { this.state.status = 'stopped'; await this.persist() }; await this.emit({ type: 'stopped' }) }
   close(): Promise<void> {
     this.closed = true; this.stopped = true
     this.answer?.abort()
+    this.sessionController.abort()
     return this.closing ||= this.finishClose()
   }
 
@@ -221,6 +283,8 @@ class RealtimeConnection implements CopilotRealtimeConnection {
       // Also cover startup that was still acquiring dependencies when close began.
       await this.stopAsr()
       this.stopped = true
+      await Promise.allSettled([...this.background])
+      if (this.backgroundStorageErrors.length) throw new AggregateError(this.backgroundStorageErrors, 'Copilot 后台成果保全失败')
     }
   }
 }

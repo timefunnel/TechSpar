@@ -1,10 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
-import { CopilotLocalRuntimeSchema, SyncAccountIdSchema, SyncContentSchema, SyncEntityKeySchema, SyncCopilotOutputSchema, SyncCopilotPrepPayloadSchema, SyncCopilotSessionPayloadSchema, SyncSessionWriterSchema,
+import { CopilotLocalRuntimeSchema, SyncAccountIdSchema, SyncContentSchema, SyncEntityKeySchema, SyncCopilotPrepPayloadSchema, SyncCopilotSessionPayloadSchema, SyncSessionWriterSchema,
   type SyncContent, type SyncEntityKey, type SyncCopilotSessionCheckpoint } from '@techspar/contracts'
 import { AppError, canonicalSyncJson, decodeCopilotPrepSource, decodeCopilotSessionSource, encodeCopilotPrepSource, encodeCopilotSessionSource, sameSyncContent, sameSyncEntityContent,
-  portableCopilotPrepResult, type CopilotPrepRecord, type CopilotPrepListEntry, type CopilotRepository, type CopilotSessionState, type SourceUnitOfWork, type SourceWriterFence } from '@techspar/core'
-import { initializeCopilotBusinessSchema } from './copilot-repository.ts'
+  identifiedCopilotTurns, portableCopilotPrepResult, type CopilotPrepRecord, type CopilotPrepListEntry, type CopilotRepository, type CopilotSessionState, type SourceUnitOfWork, type SourceWriterFence } from '@techspar/core'
+import { initializeCopilotBusinessSchema, readCopilotOutputs, writeCopilotOutputs } from './copilot-repository.ts'
+import { preserveResultCandidate } from './result-candidates.ts'
 import type { BunSyncBlobRepository } from './sync-blob-repository.ts'
 import type { SyncSourceAdapter } from './sync-repository.ts'
 import type { LegacyCopilotRecord, PreparedCopilotAccount } from './copilot-source-migration.ts'
@@ -27,7 +28,6 @@ export class BunCopilotSourceRepository implements CopilotRepository {
     database.exec(`CREATE TABLE IF NOT EXISTS source_migrations(module TEXT PRIMARY KEY,schema_version INTEGER NOT NULL,manifest TEXT NOT NULL,backup_path TEXT NOT NULL,activated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS copilot_source_state(user_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,writer TEXT NOT NULL,reference TEXT NOT NULL,revision INTEGER NOT NULL,task_token TEXT,PRIMARY KEY(user_id,kind,entity_id));
       CREATE TABLE IF NOT EXISTS copilot_local_runtime(user_id TEXT NOT NULL,prep_id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(user_id,prep_id));
-      CREATE TABLE IF NOT EXISTS copilot_session_outputs(user_id TEXT NOT NULL,session_id TEXT NOT NULL,position INTEGER NOT NULL,content TEXT NOT NULL,PRIMARY KEY(user_id,session_id,position));
       CREATE TABLE IF NOT EXISTS copilot_source_staging(user_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,legacy_hash TEXT NOT NULL,content TEXT NOT NULL,runtime TEXT,PRIMARY KEY(user_id,kind,entity_id));
       CREATE TABLE IF NOT EXISTS copilot_source_write_gate(id INTEGER PRIMARY KEY CHECK(id=1),depth INTEGER NOT NULL); INSERT OR IGNORE INTO copilot_source_write_gate VALUES (1,0);`)
     for (const table of ['copilot_preps', 'copilot_realtime_sessions', 'copilot_session_outputs']) for (const event of ['INSERT', 'UPDATE', 'DELETE']) database.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_source_${event.toLowerCase()} BEFORE ${event} ON ${table}
@@ -128,11 +128,9 @@ export class BunCopilotSourceRepository implements CopilotRepository {
     if (kind === 'copilot_prep') this.database.query('DELETE FROM copilot_local_runtime WHERE user_id=? AND prep_id=?').run(account, id)
   }
   private saveOutputs(account: string, id: string, outputs: SyncCopilotSessionCheckpoint['outputs']): void {
-    const previous = this.outputs(account, id)
-    if (outputs.length < previous.length || previous.some((value, index) => canonical(value) !== canonical(outputs[index]))) fail('已接受的 Copilot 实时成果不可覆盖或移除', 'copilot_immutable_result')
-    for (let position = previous.length; position < outputs.length; position++) this.database.query('INSERT INTO copilot_session_outputs VALUES (?,?,?,?)').run(account, id, position, canonical(outputs[position]))
+    writeCopilotOutputs(this.database, account, id, outputs)
   }
-  private outputs(account: string, id: string): SyncCopilotSessionCheckpoint['outputs'] { return this.database.query<{ content: string }, [string, string]>('SELECT content FROM copilot_session_outputs WHERE user_id=? AND session_id=? ORDER BY position').all(account, id).map(row => SyncCopilotOutputSchema.parse(json(row.content))) }
+  private outputs(account: string, id: string): SyncCopilotSessionCheckpoint['outputs'] { return readCopilotOutputs(this.database, account, id) }
   private validateReferences(account: string): void {
     if (!this.active()) return
     if (this.database.query("SELECT 1 FROM copilot_source_state m LEFT JOIN copilot_preps p ON m.kind='copilot_prep' AND p.user_id=m.user_id AND p.prep_id=m.entity_id LEFT JOIN copilot_realtime_sessions s ON m.kind='copilot_session' AND s.user_id=m.user_id AND s.session_id=m.entity_id WHERE m.user_id=? AND ((m.kind='copilot_prep' AND p.prep_id IS NULL) OR (m.kind='copilot_session' AND s.session_id IS NULL) OR m.kind NOT IN ('copilot_prep','copilot_session')) LIMIT 1").get(account)) fail('Copilot 源元数据缺少同账户 SQL 记录', 'invalid_copilot_reference')
@@ -206,8 +204,7 @@ export class BunCopilotSourceRepository implements CopilotRepository {
     const saved = this.unitOfWork.run(state.user_id, [{ type: 'copilot_session', id: state.session_id }], () => this.rowsWrite(() => {
       const prior = this.permit(state.user_id, 'copilot_session', state.session_id, true)
       if (prior && state.source_revision !== String(prior.revision)) fail('Copilot 会话版本已变化，迟到保存未接受', 'source_writer_fenced')
-      let parent: string | null = null
-      const turns = state.conversation.map(turn => { const messageId = turn.message_id ?? crypto.randomUUID(), value = { ...turn, message_id: messageId, parent_message_id: turn.parent_message_id === undefined ? parent : turn.parent_message_id }; parent = messageId; return value })
+      const turns = identifiedCopilotTurns(state.conversation)
       const prep = this.read('copilot_prep', state.user_id, state.prep_id)
       if (!prep || SyncCopilotPrepPayloadSchema.parse(prep.payload).status !== 'done') fail('Copilot 原准备成果未完成或已删除', 'invalid_copilot_reference')
       const writer = prior ? SyncSessionWriterSchema.parse(json(prior.writer)) : { instance_id: this.instanceId(), generation: '1' }
@@ -216,6 +213,9 @@ export class BunCopilotSourceRepository implements CopilotRepository {
       return { turns, revision: String(this.meta('copilot_session', state.user_id, state.session_id)!.revision) }
     }))
     state.conversation = saved.turns; state.source_revision = saved.revision
+  }
+  async preserveRealtimeCandidate(input: Parameters<CopilotRepository['preserveRealtimeCandidate']>[0], reason: string): Promise<void> {
+    preserveResultCandidate(this.database, { account: input.userId, operation: `copilot_realtime:${input.sessionId}:${input.operationId}`, attempt: 1, owner: input.owner }, input.materials, reason, this.blobs.storageByteLimit, new Date().toISOString())
   }
   captureFence(account: string, kind: Kind, id: string): SourceWriterFence { const state = this.permit(account, kind, id)!; const writer = SyncSessionWriterSchema.parse(json(state.writer)); return { key: { type: kind, id }, revision: String(state.revision), writerInstanceId: writer.instance_id, writerGeneration: writer.generation } }
   allowsFence(account: string, fence: SourceWriterFence, token: string): boolean { if (!['copilot_prep', 'copilot_session'].includes(fence.key.type) || !token) return false; const state = this.meta(fence.key.type as Kind, account, fence.key.id); if (!state) return false; const writer = SyncSessionWriterSchema.parse(json(state.writer)); return writer.instance_id === fence.writerInstanceId && writer.generation === fence.writerGeneration && (String(state.revision) === fence.revision || state.task_token === token) }
@@ -237,7 +237,7 @@ export class BunCopilotSourceRepository implements CopilotRepository {
   }
   activateLegacy(sources: readonly PreparedCopilotAccount[], guard: () => void): void {
     this.rowsWrite(() => {
-      for (const table of ['copilot_source_state', 'copilot_local_runtime', 'copilot_session_outputs']) if (this.database.query(`SELECT 1 FROM ${table} LIMIT 1`).get()) fail('Copilot 激活前存在未分类的源或本机执行状态，原件保留', 'source_migration_incomplete')
+      for (const table of ['copilot_source_state', 'copilot_local_runtime']) if (this.database.query(`SELECT 1 FROM ${table} LIMIT 1`).get()) fail('Copilot 激活前存在未分类的源或本机执行状态，原件保留', 'source_migration_incomplete')
       const expectedCount = sources.reduce((sum, source) => sum + source.preps.length + source.sessions.length, 0)
       if (this.database.query<{ total: number }, []>('SELECT COUNT(*) total FROM copilot_source_staging').get()!.total !== expectedCount) fail('Copilot staging 含额外或无归属材料，原件保留', 'source_migration_incomplete')
       const records = new Map<string, Array<{ kind: Kind; entity_id: string; legacy_hash: string; content: string; runtime: string | null }>>()
@@ -255,6 +255,7 @@ export class BunCopilotSourceRepository implements CopilotRepository {
       }
       guard()
       for (const source of sources) {
+        this.database.query('DELETE FROM copilot_session_outputs WHERE user_id=?').run(source.accountId)
         this.database.query('DELETE FROM copilot_realtime_sessions WHERE user_id=?').run(source.accountId)
         this.database.query('DELETE FROM copilot_preps WHERE user_id=?').run(source.accountId)
         const rows = records.get(source.accountId)!

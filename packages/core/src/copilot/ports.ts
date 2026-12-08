@@ -20,6 +20,7 @@ export interface CopilotRepository {
   deletePrep(prepId: string, userId: string): Promise<boolean>
   loadSession(sessionId: string, userId: string): Promise<CopilotSessionState | undefined>
   saveSession(state: CopilotSessionState): Promise<void>
+  preserveRealtimeCandidate(input: { userId: string; sessionId: string; operationId: string; owner: string; materials: Record<string, unknown> }, reason: string): Promise<void>
 }
 
 export type SearchResult = { title: string; content: string; url: string }

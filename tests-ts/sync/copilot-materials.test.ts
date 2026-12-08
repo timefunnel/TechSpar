@@ -104,6 +104,7 @@ test('a saved prep stays processing during binding and retry reuses the original
   first = false; f.profile.appendEvent = append
   const calls = f.calls(), totalCalls = modelCalls, stored = (await f.copilot.getPrep(f.prepId, f.account))!.result
   expect(totalCalls).toBe(4)
+  expect(stored).toMatchObject({ generation_materials: { company: { raw: expect.any(String) }, jd: { raw: expect.any(String), options: { jsonMode: true, reasoningEffort: 'low' } }, fit: { messages: [{ role: 'system' }, { role: 'user', content: expect.stringContaining('合成原简历输入') }] }, strategy: { raw: expect.any(String) } } })
   await f.enqueue(); expect((await f.settled()).status).toBe('done')
   expect(f.calls()).toBe(calls); expect(hashes).toHaveLength(2); expect(hashes[0]).toBe(hashes[1])
   expect(modelCalls).toBe(totalCalls)

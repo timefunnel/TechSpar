@@ -180,7 +180,7 @@ describe('Copilot realtime', () => {
       expect(calls.filter(call => call === 'monitor')).toHaveLength(3)
       expect(events.filter(event => event.type === 'hr_profile_update')).toHaveLength(mode === 'valid' ? 1 : 0)
       expect(events.filter(event => event.type === 'monitor_update')).toHaveLength(mode === 'valid' ? 3 : 0)
-      expect(events.some(event => event.type === 'error')).toBeFalse()
+      expect(events.some(event => event.type === 'error')).toBe(mode !== 'valid')
       if (mode === 'valid') expect(events.find(event => event.type === 'hr_profile_update')).toMatchObject({ extension: { kept: true } })
       expect((await repository.loadSession('live', 'user-a'))?.turn_count).toBe(3)
     } finally { await connection.close(); repository.close() }
@@ -224,12 +224,13 @@ describe('Copilot realtime', () => {
     } finally { await connection.close(); repository.close() }
   })
 
-  test('finishes answer metrics when a provider stream fails after a partial answer', async () => {
+  test('retains partial answers after a provider failure and does not emit a false completion event', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     const tasks: PersistentTaskDispatcher = { async enqueue(input) { input.prepareSource?.(); return queued(input) }, async get() { return undefined } }
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: 'JD' })
     await repository.completePrep('ready', 'user-a', { question_strategy_tree: { nodes: {} } })
     const deps = dependencies(repository, tasks)
+    const preserved = spyOn(repository, 'preserveRealtimeCandidate')
     deps.ai.stream = async function* (_context, messages) {
       if (messages.some((message) => message.content.includes('说一个字'))) return
       yield '部分回答'
@@ -243,8 +244,9 @@ describe('Copilot realtime', () => {
       const update = events.findIndex((event) => event.type === 'copilot_update')
       const answer = events.slice(update).filter((event) => ['answer_chunk', 'answer_done'].includes(String(event.type)))
       expect(answer[0]).toEqual({ type: 'answer_chunk', text: '部分回答' })
-      expect(answer.at(-1)).toMatchObject({ type: 'answer_done', chunk_count: 1 })
-      expect(events.filter((event) => event.type === 'answer_done')).toHaveLength(1)
+      expect(events.filter((event) => event.type === 'answer_done')).toHaveLength(0)
+      expect(preserved.mock.calls.some(([input]) => input.materials.operation === 'answer' && input.materials.raw_model_output === '部分回答')).toBe(true)
+      expect((await repository.loadSession('partial', 'user-a'))?.outputs?.some(output => output.kind === 'answer')).toBe(false)
     } finally { await connection.close(); repository.close() }
   })
 

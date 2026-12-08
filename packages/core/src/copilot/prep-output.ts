@@ -4,6 +4,7 @@ import { INTERVIEW_PHASES } from '../interview/model.ts'
 import { SyncCopilotPrepResultSchema, type SyncCopilotPrepCheckpoint } from '@techspar/contracts'
 import { AppError } from '../kernel/errors.ts'
 import { assertJsonStructure } from '../kernel/json-structure.ts'
+import { canonicalSyncJson } from '../sync/model.ts'
 
 function text(value: unknown, path: string): string {
   if (typeof value !== 'string') throw new StructuredOutputError('expected a string', path)
@@ -131,11 +132,21 @@ export function validateRiskReport(value: unknown, nodeIds: ReadonlySet<string>)
 }
 
 export function validateCopilotPrepResult(value: Record<string, unknown>): void {
-  validateCompanyReport(parseJsonResponse(text(value.company_report, 'company_report')))
+  const company = validateCompanyReport(parseJsonResponse(text(value.company_report, 'company_report')))
   validateJdAnalysis(value.jd_analysis)
   validateFitReport(value.fit_report)
   const tree = validateStrategyTree(value.question_strategy_tree)
-  validateRiskReport({ risk_summary: value.risk_summary, risk_map: value.risk_map, prep_hints: value.prep_hints }, new Set(Object.keys(record(tree.nodes))))
+  const nodes = new Set(Object.keys(record(tree.nodes))), risk = validateRiskReport({ risk_summary: value.risk_summary, risk_map: value.risk_map, prep_hints: value.prep_hints }, nodes)
+  if (value.generation_materials !== undefined) {
+    const expected = { company, jd: value.jd_analysis, fit: value.fit_report, strategy: value.question_strategy_tree, risk }
+    for (const [kind, raw] of Object.entries(record(value.generation_materials))) {
+      if (!Object.hasOwn(expected, kind)) throw new StructuredOutputError('unknown generation step', kind)
+      const step = record(raw), parsed = parseJsonResponse(text(step.raw, `${kind}.raw`))
+      const actual = kind === 'company' ? validateCompanyReport(parsed) : kind === 'jd' ? validateJdAnalysis(parsed) : kind === 'fit' ? validateFitReport(parsed) : kind === 'strategy' ? validateStrategyTree(parsed) : validateRiskReport(parsed, nodes)
+      const projection = kind === 'risk' ? { risk_summary: actual.risk_summary, risk_map: actual.risk_map, prep_hints: actual.prep_hints } : actual
+      if (canonicalSyncJson(projection as Parameters<typeof canonicalSyncJson>[0]) !== canonicalSyncJson(expected[kind as keyof typeof expected] as Parameters<typeof canonicalSyncJson>[0])) throw new AppError('Copilot 生成原文与已接受成果不一致，原材料保留', 409, 'invalid_copilot_source')
+    }
+  }
 }
 
 /** Normalize only documented execution/local fields; unknown source data remains an explicit schema error. */

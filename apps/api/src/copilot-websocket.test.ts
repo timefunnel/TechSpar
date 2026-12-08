@@ -300,7 +300,7 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     await h.until(() => has('stopped') && has('hr_profile_update'))
     const fixture = JSON.parse(await loadTextFixture('copilot/events.json')) as CopilotServerEvent[]
     for (const expected of fixture) {
-      const actual = CopilotServerEventSchema.parse(h.events.find((event) => (event as { type: string }).type === expected.type))
+      const actual = CopilotServerEventSchema.parse(h.events.find((event) => (event as { type: string }).type === expected.type && (expected.type !== 'error' || (event as { message?: string }).message === expected.message)))
       if (actual.type === 'answer_meta') { expect<unknown>(actual.first_token_ms).toBeNumber(); actual.first_token_ms = 0 }
       if (actual.type === 'answer_done') { expect<unknown>(actual.total_ms).toBeNumber(); actual.total_ms = 0 }
       expect<unknown>(actual).toEqual(expected)
@@ -320,7 +320,8 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     await asr!.onFinal('新的问题', 'hr')
     await resumed.until(() => resumed.events.some((event) => (event as { message?: string }).message === 'ASR 触发的模型流错误'))
     expect(resumed.events).toContainEqual({ type: 'answer_chunk', text: '部分回答' })
-    expect(resumed.events).toContainEqual(expect.objectContaining({ type: 'answer_done', chunk_count: 1 }))
+    expect(resumed.events.some(event => (event as { type: string }).type === 'answer_done')).toBe(false)
+    expect((await repository.loadSession('live-1', 'user-a'))!.outputs!.filter(output => output.kind === 'answer')).toHaveLength(3)
     resumed.send({ type: 'stop' })
     await resumed.until(() => resumed.events.some((event) => (event as { type: string }).type === 'stopped'))
   })

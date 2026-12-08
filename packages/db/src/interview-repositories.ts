@@ -5,6 +5,7 @@ import { SyncResumeInterviewCheckpointSchema, SyncSessionMessageSchema, SyncValu
 import type { SessionSourceHooks } from './session-source-repository.ts'
 import type { TaskSourceHooks } from './task-source-authority.ts'
 import { requireRecoveryCapacity } from './recovery-capacity.ts'
+import { initializeResultCandidates, preserveResultCandidate } from './result-candidates.ts'
 import type {
   InterviewAnswer,
   DrillState,
@@ -573,7 +574,7 @@ export class BunTaskRepository implements TaskRepository {
       }
     }
     this.sqlite.exec('CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(status, lease_expires_at)')
-    this.sqlite.exec(`CREATE TABLE IF NOT EXISTS task_result_candidates(user_id TEXT NOT NULL,task_id TEXT NOT NULL,attempt INTEGER NOT NULL,owner TEXT NOT NULL,hash TEXT NOT NULL,result TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(user_id,task_id,attempt,owner,hash));`)
+    initializeResultCandidates(this.sqlite)
   }
   async upsert(input: TaskSubmission): Promise<TaskRecord> {
     if (!this.hooks && this.sqlite.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_migrations'").get() && this.sqlite.query("SELECT 1 FROM source_migrations WHERE module='interview_sessions'").get()) throw new AppError('会话源已迁移，旧任务登记 writer 已禁用', 503, 'legacy_task_writer_disabled')
@@ -632,14 +633,7 @@ export class BunTaskRepository implements TaskRepository {
     return this.sqlite.query("UPDATE tasks SET status='error',error=?,lease_owner=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND user_id=? AND status='running' AND attempts=? AND lease_owner IS ?").run(reason.slice(0, 500), task.task_id, task.user_id, task.attempts, task.lease_owner ?? null).changes === 1
   }
   async preserveCandidate(task: TaskRecord, result: Record<string, unknown>, reason: string): Promise<void> {
-    assertJsonStructure(result)
-    const content = canonicalSyncJson(SyncValueSchema.parse(result))
-    const hash = createHash('sha256').update(content).digest('hex')
-    this.sqlite.transaction(() => {
-      if (this.sqlite.query('SELECT 1 FROM task_result_candidates WHERE user_id=? AND task_id=? AND attempt=? AND owner=? AND hash=?').get(task.user_id, task.task_id, task.attempts, task.lease_owner ?? '', hash)) return
-      requireRecoveryCapacity(this.sqlite, task.user_id, new TextEncoder().encode(content).byteLength, this.hooks?.storageByteLimit ?? 2 * 1024 * 1024 * 1024)
-      this.sqlite.query('INSERT INTO task_result_candidates VALUES (?,?,?,?,?,?,?,?)').run(task.user_id, task.task_id, task.attempts, task.lease_owner ?? '', hash, content, reason.slice(0, 500), this.clock().toISOString())
-    }).immediate()
+    preserveResultCandidate(this.sqlite, { account: task.user_id, operation: task.task_id, attempt: task.attempts, owner: task.lease_owner ?? '' }, result, reason, this.hooks?.storageByteLimit ?? 2 * 1024 * 1024 * 1024, this.clock().toISOString())
   }
   close(): void { if (this.ownsDatabase) this.sqlite.close() }
 }

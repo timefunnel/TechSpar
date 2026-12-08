@@ -1,10 +1,17 @@
-import { SyncContentSchema, SyncCopilotPrepCheckpointSchema, SyncCopilotPrepPayloadSchema, SyncCopilotSessionCheckpointSchema, SyncCopilotSessionPayloadSchema,
+import { SyncContentSchema, SyncCopilotTurnSchema, SyncCopilotPrepCheckpointSchema, SyncCopilotPrepPayloadSchema, SyncCopilotSessionCheckpointSchema, SyncCopilotSessionPayloadSchema,
   type SyncBlobReference, type SyncContent, type SyncValue, type SyncCopilotPrepCheckpoint, type SyncCopilotPrepPayload, type SyncCopilotSessionCheckpoint, type SyncCopilotSessionPayload } from '@techspar/contracts'
 import { AppError } from '../kernel/errors.ts'
 import { assertJsonStructure } from '../kernel/json-structure.ts'
 import { canonicalSyncJson } from '../sync/model.ts'
 import { validateCopilotPrepResult } from './prep-output.ts'
 import { validateHrProfile, validateMonitor } from './realtime-output.ts'
+import type { CopilotConversationTurn } from './model.ts'
+import { parseJsonResponse } from '../kernel/json.ts'
+
+export function identifiedCopilotTurns(turns: readonly CopilotConversationTurn[]) {
+  let parent: string | null = null
+  return turns.map(turn => { const parsed = SyncCopilotTurnSchema.parse({ ...turn, message_id: turn.message_id ?? crypto.randomUUID(), parent_message_id: turn.parent_message_id === undefined ? parent : turn.parent_message_id }); parent = parsed.message_id; return parsed })
+}
 
 export const MAX_COPILOT_CHECKPOINT_BYTES = 50 * 1024 * 1024
 const forbidden = new Set(['apikey', 'githubkey', 'accesstoken', 'refreshtoken', 'privatekey', 'password', 'clientsecret', 'jwtsecret', 'authorization', 'cookie', 'token', 'proxy', 'audiopath', 'recordingpath', 'filepath', 'viewmarker', 'duereviews', 'pendingmemory', 'drillappliedattempts'])
@@ -35,9 +42,15 @@ function sessionCheckpoint(value: unknown): SyncCopilotSessionCheckpoint {
   for (const output of parsed.outputs) {
     if (output.kind === 'hr_profile') validateHrProfile(output.data)
     if (output.kind === 'monitor') validateMonitor(output.data)
+    if (output.raw_model_output !== undefined) {
+      const consistent = output.kind === 'answer' ? output.raw_model_output === output.text
+        : canonicalSyncJson((output.kind === 'monitor' ? validateMonitor : validateHrProfile)(parseJsonResponse(output.raw_model_output)) as SyncValue) === canonicalSyncJson(output.data)
+      if (!consistent) throw new AppError('Copilot 实时原文与已接受成果不一致，原材料保留', 409, 'invalid_copilot_source')
+    }
   }
   return parsed
 }
+export { sessionCheckpoint as validatedCopilotSessionCheckpoint }
 function encode(payload: Record<string, SyncValue>, checkpoint: SyncCopilotPrepCheckpoint | SyncCopilotSessionCheckpoint, put: (bytes: Uint8Array, media: string) => SyncBlobReference): SyncContent {
   const bytes = new TextEncoder().encode(canonicalSyncJson(checkpoint))
   if (bytes.byteLength > MAX_COPILOT_CHECKPOINT_BYTES) throw new AppError('Copilot checkpoint 超过 50 MiB，原内容保留', 413, 'copilot_source_too_large')

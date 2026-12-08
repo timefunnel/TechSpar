@@ -7,6 +7,7 @@ import { BunCopilotRepository, BunCopilotSourceRepository, BunSyncBlobRepository
 import { AsyncSourceMutationScope } from '@techspar/platform'
 import { activateCopilotSource } from '../../apps/api/src/boot/copilot-source.ts'
 import { copilotAcceptedResult, copilotSourceAt as at } from '../helpers/copilot-source-data.ts'
+import { profileCommandDigest } from '@techspar/core'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
@@ -22,7 +23,7 @@ async function fixture(accountId = 'owner') {
   const seed = async (running = false) => {
     await old.createPrep({ prepId: 'old-prep', userId: accountId, company: '合成公司', position: '合成岗位', jdText: '合成原 JD' })
     if (!running) await old.completePrep('old-prep', accountId, { ...copilotAcceptedResult(), user_id: accountId, status: 'done', progress: '完成', error: '', profile: { ...copilotAcceptedResult().profile, view_marker: { at }, due_reviews: [] } })
-    if (!running) await old.saveSession({ session_id: 'old-session', user_id: accountId, prep_id: 'old-prep', conversation: [{ role: 'hr', text: '原 HR 问题', at }, { role: 'candidate', text: '原候选人回答', at }], last_node_id: 'root', turn_count: 1, status: 'active', created_at: at, updated_at: at })
+    if (!running) database.query('INSERT INTO copilot_realtime_sessions VALUES (?,?,?,?,?,?,?,?,?)').run('old-session', accountId, 'old-prep', JSON.stringify([{ role: 'hr', text: '原 HR 问题', at }, { role: 'candidate', text: '原候选人回答', at }]), 'root', 1, 'active', at, at)
   }
   return { directory, database, accountId, old, repository, blobs, sync, edit, seed, activate: (allowLegacyMigration = true) => activateCopilotSource({ dataDir: directory, repository, sync, allowLegacyMigration }) }
 }
@@ -48,6 +49,34 @@ test('Copilot migration stops unknown running work and never publishes a remote 
   const source = f.repository.sources[0]!.read(f.database, f.accountId, 'old-prep')!
   expect(source.payload).toMatchObject({ status: 'prepared' })
   expect(JSON.stringify(source)).not.toContain('旧 Copilot 执行结果未知')
+})
+
+test('pre-source accepted realtime outputs and exact original manifests survive stopped migration and its database backup', async () => {
+  const f = await fixture(); await f.seed()
+  const session = (await f.old.loadSession('old-session', f.accountId))!, messageId = crypto.randomUUID(), manifest = { version: 1, messages: [{ role: 'user', content: '原始请求全文' }], conversation: [{ role: 'hr', text: '原 HR 问题' }] }
+  session.conversation[0]!.message_id = messageId
+  const output = { kind: 'answer' as const, output_id: crypto.randomUUID(), input_message_id: messageId, input_manifest: manifest, input_manifest_hash: await profileCommandDigest(manifest), raw_model_output: '完整原答案', text: '完整原答案', accepted_at: at }
+  session.outputs = [output]; await f.old.saveSession(session)
+  await f.activate()
+  expect((await f.repository.loadSession('old-session', f.accountId))!.outputs).toEqual([output])
+  const row = f.database.query<{ backup_path: string }, []>("SELECT backup_path FROM source_migrations WHERE module='copilot'").get()!, snapshot = new Database(join(row.backup_path, 'database.sqlite'), { readonly: true })
+  try { expect(JSON.parse(snapshot.query<{ content: string }, []>('SELECT content FROM copilot_session_outputs').get()!.content)).toEqual(output) } finally { snapshot.close() }
+})
+
+test('orphan, corrupted and mismatched original output manifests stop migration before staging or source activation', async () => {
+  for (const kind of ['orphan', 'utf8', 'manifest'] as const) {
+    const f = await fixture(); await f.seed()
+    const session = (await f.old.loadSession('old-session', f.accountId))!, messageId = crypto.randomUUID(), manifest = { original: '原输入' }
+    session.conversation[0]!.message_id = messageId
+    session.outputs = [{ kind: 'answer', output_id: crypto.randomUUID(), input_message_id: messageId, input_manifest: manifest, input_manifest_hash: await profileCommandDigest(manifest), raw_model_output: '原答案', text: '原答案', accepted_at: at }]
+    await f.old.saveSession(session)
+    if (kind === 'orphan') f.database.query('UPDATE copilot_session_outputs SET session_id=?').run('missing-original-session')
+    else if (kind === 'utf8') f.database.exec("UPDATE copilot_session_outputs SET content=CAST(x'ff' AS TEXT)")
+    else { const row = f.database.query<{ content: string }, []>('SELECT content FROM copilot_session_outputs').get()!, output = JSON.parse(row.content); output.input_manifest.original = '篡改输入'; f.database.query('UPDATE copilot_session_outputs SET content=?').run(JSON.stringify(output)) }
+    await expect(f.activate()).rejects.toThrow()
+    expect(f.database.query('SELECT 1 FROM copilot_source_staging').all()).toHaveLength(0); expect(f.database.query("SELECT 1 FROM source_migrations WHERE module='copilot'").get()).toBeNull()
+    expect(f.database.query('SELECT 1 FROM copilot_session_outputs').all()).toHaveLength(1)
+  }
 })
 
 test('Copilot interrupted staging stays invisible, detects an old writer change, and resumes from the same backup', async () => {
