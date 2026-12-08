@@ -39,5 +39,16 @@ export type SyncCopilotPrepCheckpoint = z.infer<typeof SyncCopilotPrepCheckpoint
 export type SyncCopilotSessionPayload = z.infer<typeof SyncCopilotSessionPayloadSchema>
 export type SyncCopilotSessionCheckpoint = z.infer<typeof SyncCopilotSessionCheckpointSchema>
 export type SyncCopilotOutput = z.infer<typeof SyncCopilotOutputSchema>
+export const CopilotSessionSummarySchema = z.strictObject({ session_id: z.string().min(1), prep_id: z.string().min(1), status: z.enum(['active', 'stopped']),
+  created_at: date, updated_at: date, turn_count: z.number().int().nonnegative(), read_only: z.boolean() })
+// HTTP objects retain the source's strict outer shape. Source codecs validate
+// nested JSON; the OpenAPI mapper cannot expand Zod's recursive z.json schema.
+const httpObject = z.record(z.string(), z.unknown()), httpManifest = { input_manifest: httpObject.optional() }
+const CopilotOutputViewSchema = z.discriminatedUnion('kind', [SyncCopilotOutputSchema.options[0].extend(httpManifest),
+  SyncCopilotOutputSchema.options[1].extend({ ...httpManifest, data: httpObject }), SyncCopilotOutputSchema.options[2].extend({ ...httpManifest, data: httpObject })])
+export const CopilotSessionViewSchema = CopilotSessionSummarySchema.extend({ conversation: z.array(SyncCopilotTurnSchema), outputs: z.array(CopilotOutputViewSchema),
+  last_node_id: z.string().nullable(), source_revision: z.string().regex(/^[1-9][0-9]*$/).optional() })
+export type CopilotSessionSummary = z.infer<typeof CopilotSessionSummarySchema>
+export type CopilotSessionView = z.infer<typeof CopilotSessionViewSchema>
 // Private SQL runtime only; this schema is never a replicated entity payload.
 export const CopilotLocalRuntimeSchema = z.strictObject({ status: z.enum(['running', 'error']), progress: z.string(), error: z.string() })

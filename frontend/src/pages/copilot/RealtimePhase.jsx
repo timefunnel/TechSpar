@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 
+import { getCopilotSession } from "@/api/copilot";
 import CopilotPanel from "./CopilotPanel";
 import AuthContext from "@/contexts/AuthContextBase";
 import { readSession } from "@/lib/authSession";
@@ -41,6 +42,26 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
   const [microphoneId, setMicrophoneId] = useState("");
   const [microphones, setMicrophones] = useState([]);
   const chatEndRef = useRef(null);
+  const historyRequest = useRef(null), lastStart = useRef(null);
+  const [historyError, setHistoryError] = useState("");
+  const restoreHistory = useCallback(async (msg) => {
+    historyRequest.current?.abort();
+    const controller = new AbortController(); historyRequest.current = controller; lastStart.current = msg;
+    setStarted(false); setHistoryError(""); setProgressMsg("正在恢复已保存会话…");
+    try {
+      const saved = await getCopilotSession(sessionId, controller.signal);
+      if (controller.signal.aborted || readSession()?.user.id !== originAccount) return;
+      if (saved.prep_id !== prepId || saved.read_only || (saved.conversation.at(-1)?.message_id ?? null) !== msg.head_message_id) throw new Error("会话输入已变化，请重新读取历史后确认");
+      setConversation(saved.conversation.map(turn => ({ ...turn, confirmed: true })));
+      setHrProfile(saved.outputs.filter(output => output.kind === "hr_profile").at(-1)?.data ?? null);
+      setMonitorData(saved.outputs.filter(output => output.kind === "monitor").at(-1)?.data ?? null);
+      const target = saved.conversation.filter(turn => turn.role === "hr").at(-1)?.message_id;
+      const answers = saved.outputs.filter(output => output.kind === "answer" && output.input_message_id === target);
+      setStreamingAnswer(answers.length === 1 ? answers[0].text : ""); setAnswerLoading(false); setAnswerStreaming(false); setPerfMetrics(null);
+      setStarted(true); setProgressMsg(answers.length > 1 ? "原问题有多份已保存回答，请在会话历史中查看材料" : answers.length ? "已恢复保存的回答" : "");
+    } catch (error) { if (!controller.signal.aborted) { setHistoryError(error.message); setProgressMsg(""); } }
+  }, [sessionId, originAccount, prepId]);
+  useEffect(() => () => historyRequest.current?.abort(), []);
 
   const handleUpdate = useCallback((msg, input) => {
     switch (msg.type) {
@@ -88,8 +109,8 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
         setProgressMsg(msg.message);
         break;
       case "started":
-        setStarted(msg.protocol_version === 1);
-        setProgressMsg(msg.protocol_version === 1 ? "" : "服务端尚未支持发言确认，请更新后重新进入");
+        if (msg.protocol_version === 1) void restoreHistory(msg);
+        else { setStarted(false); setProgressMsg("服务端尚未支持发言确认，请更新后重新进入"); }
         setPerfMetrics(null);
         break;
       case "asr_final":
@@ -101,10 +122,10 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
       case "error":
         setAnswerLoading(false);
         setAnswerStreaming(false);
-        setProgressMsg(`Error: ${msg.message}`);
+        setProgressMsg(msg.message);
         break;
     }
-  }, []);
+  }, [restoreHistory]);
 
   const {
     connected,
@@ -124,7 +145,7 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
     disconnect,
   } = useCopilotStream({ prepId, onUpdate: handleUpdate });
 
-  useEffect(() => { if (account !== originAccount) queueMicrotask(disconnect); }, [account, originAccount, disconnect]);
+  useEffect(() => { if (account !== originAccount) { historyRequest.current?.abort(); queueMicrotask(disconnect); } }, [account, originAccount, disconnect]);
 
   useEffect(() => {
     let cancelled = false;
@@ -254,12 +275,14 @@ export default function RealtimePhase({ prepId, sessionId: providedSessionId, on
         </div>
         {listening && (!levels.system.heard || !levels.microphone.heard) && <p className="text-xs text-dim">请说一句话，并让会议播放声音，确认两路都有音量。若对方一路始终无声，请检查系统音频授权。</p>}
         {audioError && <div role="alert" className="text-sm text-red">{audioError}</div>}
+        {!connected && <Button size="sm" variant="outline" onClick={() => connect(sessionId)}>重新连接</Button>}
         {audioError && <div className="flex gap-3 text-xs"><button onClick={() => window.techsparDesktop?.openAudioSettings?.('microphone')}>打开麦克风设置</button><button onClick={() => window.techsparDesktop?.openAudioSettings?.('system')}>打开系统音频设置</button></div>}
       </div>
 
+      {historyError && <div role="alert" className="px-5 py-3 border-b border-border space-y-2"><p className="text-sm text-red">{historyError}</p><Button variant="outline" size="sm" onClick={() => { if (lastStart.current) void restoreHistory(lastStart.current); }}>重读历史</Button></div>}
       {progressMsg && (
         <div className="px-5 py-2.5 bg-gradient-to-r from-primary/8 to-primary/3 border-b border-primary/10 text-sm text-primary flex items-center gap-2 shrink-0">
-          <Loader2 size={14} className="animate-spin" /> {progressMsg}
+          {answerLoading && <Loader2 size={14} className="animate-spin" />} {progressMsg}
         </div>
       )}
 

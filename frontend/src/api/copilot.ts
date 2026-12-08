@@ -1,4 +1,18 @@
 import { API_BASE, authFetch, type ApiResponse } from "./client";
+import { CopilotSessionSummarySchema, CopilotSessionViewSchema, type CopilotSessionSummary, type CopilotSessionView } from '@techspar/contracts';
+
+async function savedJson(path: string, signal?: AbortSignal): Promise<unknown> {
+  const response = await authFetch(`${API_BASE}${path}`, { signal });
+  const body = await response.json();
+  if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : '读取已保存会话失败');
+  return body;
+}
+export async function getCopilotSession(sessionId: string, signal?: AbortSignal): Promise<CopilotSessionView> {
+  return CopilotSessionViewSchema.parse(await savedJson(`/copilot/sessions/${encodeURIComponent(sessionId)}`, signal));
+}
+export async function listCopilotSessions(prepId: string, signal?: AbortSignal): Promise<CopilotSessionSummary[]> {
+  return CopilotSessionSummarySchema.array().parse(await savedJson(`/copilot/prep/${encodeURIComponent(prepId)}/sessions`, signal));
+}
 
 /** 列出所有 Prep 会话 */
 export async function listCopilotPreps(): Promise<

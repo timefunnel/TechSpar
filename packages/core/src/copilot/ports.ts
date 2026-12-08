@@ -3,6 +3,7 @@ import type { CandidateProfilePort, PersistentTaskDispatcher, TaskExecution } fr
 import type { TaskRecord } from '../interview/model.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { SourceMutationScope } from '../kernel/source-unit-of-work.ts'
+import type { CopilotSessionSummary, CopilotSessionView } from '@techspar/contracts'
 import type { EmbeddingUseCases, ProviderSettingsRepository, TextGenerationUseCases } from '../provider/ports.ts'
 import type { ResumeUseCases } from '../resume/ports.ts'
 import type { VoiceRoleDetector } from '../voiceprint/ports.ts'
@@ -20,6 +21,7 @@ export interface CopilotRepository {
   failPrep(prepId: string, userId: string, error: string): Promise<void>
   deletePrep(prepId: string, userId: string): Promise<boolean>
   loadSession(sessionId: string, userId: string): Promise<CopilotSessionState | undefined>
+  listSessions(userId: string, prepId: string): Promise<CopilotSessionSummary[]>
   saveSession(state: CopilotSessionState): Promise<void>
   preserveRealtimeCandidate(input: { userId: string; sessionId: string; operationId: string; owner: string; materials: Record<string, unknown> }, reason: string): Promise<void>
 }
@@ -34,6 +36,8 @@ export interface CopilotPrepUseCases {
   list(context: RequestContext): Promise<Array<Record<string, unknown>>>
   tree(context: RequestContext, prepId: string): Promise<Record<string, unknown>>
   delete(context: RequestContext, prepId: string): Promise<{ ok: true }>
+  sessions(context: RequestContext, prepId: string): Promise<CopilotSessionSummary[]>
+  session(context: RequestContext, sessionId: string): Promise<CopilotSessionView>
   runPrepTask(task: TaskRecord, execution?: TaskExecution): Promise<Record<string, unknown>>
 }
 

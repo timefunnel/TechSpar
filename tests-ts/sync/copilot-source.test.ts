@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { CopilotRealtimeService, SyncWorkspaceService, type CopilotDependencies, type CopilotRealtimeConnection, type CopilotSessionState, type SourceWriterFence } from '@techspar/core'
+import { CopilotPrepService, CopilotRealtimeService, SyncWorkspaceService, type CopilotDependencies, type CopilotRealtimeConnection, type CopilotSessionState, type SourceWriterFence } from '@techspar/core'
 import { BunCopilotRepository, BunCopilotSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunUserRepository } from '@techspar/db'
 import { AsyncSourceMutationScope } from '@techspar/platform'
 import { blobTransport } from './helpers/blob-transport.ts'
@@ -386,4 +386,20 @@ test('a stale new parent cannot cancel another valid realtime answer', async () 
     release.resolve(); await first
     expect((await f.repository.loadSession(sessionId, f.accountId))!.outputs!.find(output => output.kind === 'answer')).toMatchObject({ text: '有效原答案' })
   } finally { release.resolve(); await connection.close() }
+})
+
+
+test('synchronized Copilot histories expose exact accepted materials over the read use case without granting execution rights', async () => {
+  const server = await fixture('server','cloud'), desktop = await fixture(), other = await fixture('replica','other-owner'), syncA = connect(server,desktop), syncB = connect(server,other)
+  await syncA(); await syncB()
+  const prepId = await desktop.ready(), session = state(desktop.accountId,prepId)
+  await desktop.edit(() => desktop.repository.saveSession(session))
+  session.outputs = [{kind:'answer',output_id:crypto.randomUUID(),input_message_id:session.conversation[0]!.message_id!,input_manifest_hash:'a'.repeat(64),text:'原已保存答案',raw_model_output:'原已保存答案',accepted_at:at}]
+  await desktop.edit(() => desktop.repository.saveSession(session));await syncA();await syncB()
+  const live = realtime(other), service = new CopilotPrepService(live.deps), context = {userId:other.accountId,requestId:'history-read',signal:new AbortController().signal}
+  expect(await service.sessions(context,prepId)).toEqual([{session_id:session.session_id,prep_id:prepId,status:'active',created_at:at,updated_at:at,turn_count:1,read_only:true}])
+  const view = await service.session(context,session.session_id)
+  expect(view).toMatchObject({read_only:true,conversation:session.conversation,outputs:session.outputs})
+  expect(view).not.toHaveProperty('user_id');expect(live.calls).toEqual({embedding:0,asr:0})
+  await expect(service.session({...context,userId:'foreign'},session.session_id)).rejects.toThrow('不存在')
 })

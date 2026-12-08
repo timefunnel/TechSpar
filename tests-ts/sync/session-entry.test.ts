@@ -201,6 +201,9 @@ test('the real API activates legacy Copilot sources, registers durable prep inpu
   const input={type:'manual',text:'真实入口发言',message_id:crypto.randomUUID(),parent_message_id:null}
   socket.send(JSON.stringify(input));await until('answer_done');await until('monitor_update')
   const before=calls;socket.send(JSON.stringify(input));await until('answer_restored');expect(calls).toBe(before)
+  expect(await (await host.request('/api/copilot/prep/'+prepId+'/sessions')).json()).toMatchObject([{session_id:session,read_only:false,turn_count:1}])
+  expect(await (await host.request('/api/copilot/sessions/'+session)).json()).toMatchObject({session_id:session,read_only:false,conversation:[{text:input.text,message_id:input.message_id}],outputs:expect.arrayContaining([{kind:'answer',text:'合成实时完整答案',raw_model_output:'合成实时完整答案',input_manifest:expect.any(Object),output_id:expect.any(String),input_message_id:input.message_id,input_manifest_hash:expect.any(String),accepted_at:expect.any(String)}])})
+  expect(calls).toBe(before)
   const state=new Database(path,{readonly:true});try{expect(state.query('SELECT 1 FROM copilot_session_outputs WHERE session_id=?').all(session)).toHaveLength(2);expect(state.query('SELECT 1 FROM source_migrations').all()).toHaveLength(7)}finally{state.close()}
   await new Promise<void>(done=>{socket.addEventListener('close',()=>done(),{once:true});socket.close()});await host.stop()
   const restarted=await launch(directory,`http://127.0.0.1:${provider.port}/v1`)

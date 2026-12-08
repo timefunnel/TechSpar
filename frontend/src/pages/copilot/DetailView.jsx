@@ -22,6 +22,9 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
+import { isDesktopApp } from "@/lib/desktop";
+import SavedSessions from "./SavedSessions";
+import SavedMaterials from "./SavedMaterials";
 import PrepResultCards from "./PrepResultCards";
 import { PAGE_CLASS, formatFileSize } from "./shared";
 
@@ -68,7 +71,7 @@ function InfoRow({ label, value }) {
   );
 }
 
-export default function DetailView({ prepId: initialPrepId, onBack, onStartInterview }) {
+export default function DetailView({ prepId: initialPrepId, onBack, onStartInterview, onSessionSelect }) {
   const account = readSession()?.user.id;
   const [stored] = useState(() => {
     if (!account) return { account, pending: null, error: "请登录后提交面试准备" };
@@ -339,6 +342,8 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
           {(isDone || status?.can_retry_binding) && status ? (
             <div className="space-y-5">
               <PrepResultCards status={status} />
+              {status.generation_materials && <SavedMaterials value={status.generation_materials} filename={`copilot-prep-${prepId}.json`} />}
+              {onSessionSelect && <SavedSessions prepId={prepId} onSelect={onSessionSelect} />}
             </div>
           ) : !prepId && isNew && (
             <Card className="border-dashed border-border/80 bg-card/55">
@@ -414,7 +419,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                   </Button>
                 )}
 
-                {isDone && !status?.read_only && (
+                {isDone && !status?.read_only && isDesktopApp() && (
                   <Button variant="gradient" size="lg" className="w-full" onClick={() => onStartInterview(prepId, status)}>
                     <Radio size={18} /> 开始面试辅助
                   </Button>

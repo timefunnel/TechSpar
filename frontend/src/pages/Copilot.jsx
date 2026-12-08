@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import "./copilot/styles.css";
@@ -6,11 +6,15 @@ import "./copilot/styles.css";
 import DetailView from "./copilot/DetailView";
 import ListView from "./copilot/ListView";
 import RealtimePhase from "./copilot/RealtimePhase";
+import HistoryView from "./copilot/HistoryView";
+import AuthContext from "@/contexts/AuthContextBase";
+import { readSession } from "@/lib/authSession";
 import DesktopRequired from "./copilot/DesktopRequired";
 import { isDesktopApp } from "@/lib/desktop";
 
 export default function Copilot() {
   const navigate = useNavigate();
+  const auth = useContext(AuthContext), account = auth?.user?.id ?? readSession()?.user.id;
 
   const readParams = useCallback(() => {
     const sp = new URLSearchParams(window.location.search);
@@ -45,18 +49,20 @@ export default function Copilot() {
   const goDetail = useCallback((prepId) => go("detail", prepId), [go]);
   const goRealtime = useCallback((prepId) => go("realtime", prepId, crypto.randomUUID()), [go]);
 
-  if (!isDesktopApp()) return <DesktopRequired />;
+  if (!isDesktopApp() && (state.view === "new" || state.view === "realtime")) return <DesktopRequired />;
 
   switch (state.view) {
     case "list":
-      return <ListView onNew={goNew} onSelect={goDetail} />;
+      return <ListView key={account} onNew={isDesktopApp() ? goNew : undefined} onSelect={goDetail} />;
     case "new":
       return <DetailView prepId={null} onBack={goList} onStartInterview={(id) => goRealtime(id)} />;
     case "detail":
-      return <DetailView prepId={state.prep} onBack={goList} onStartInterview={(id) => goRealtime(id)} />;
+      return <DetailView key={`${account}:${state.prep}`} onSessionSelect={id => go("history", state.prep, id)} prepId={state.prep} onBack={goList} onStartInterview={(id) => goRealtime(id)} />;
+    case "history":
+      return <HistoryView key={`${account}:${state.session}`} sessionId={state.session} onBack={() => goDetail(state.prep)} onContinue={(prep, id) => go("realtime", prep, id)} />;
     case "realtime":
-      return <RealtimePhase key={state.session || state.prep} sessionId={state.session} prepId={state.prep} onBack={goList} />;
+      return <RealtimePhase key={`${account}:${state.session || state.prep}`} sessionId={state.session} prepId={state.prep} onBack={goList} />;
     default:
-      return <ListView onNew={goNew} onSelect={goDetail} />;
+      return <ListView key={account} onNew={isDesktopApp() ? goNew : undefined} onSelect={goDetail} />;
   }
 }

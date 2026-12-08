@@ -200,6 +200,14 @@ export class BunCopilotSourceRepository implements CopilotRepository {
     const { payload, checkpoint } = decodeCopilotSessionSource(content, ref => this.blobs.read(userId, ref))
     return { session_id: sessionId, user_id: userId, prep_id: payload.prep_id, created_at: payload.created_at, updated_at: payload.updated_at, status: payload.status, ...checkpoint, read_only: payload.writer.instance_id !== this.instanceId(), source_revision: String(this.meta('copilot_session', userId, sessionId)!.revision) }
   }
+  async listSessions(userId: string, prepId: string) {
+    this.requireActive()
+    return this.database.query<{ session_id: string; prep_id: string; created_at: string; updated_at: string; status: 'active' | 'stopped'; turn_count: number }, [string, string]>(
+      'SELECT session_id,prep_id,created_at,updated_at,status,turn_count FROM copilot_realtime_sessions WHERE user_id=? AND prep_id=? ORDER BY updated_at DESC,session_id').all(userId, prepId).map(row => {
+      const source = this.read('copilot_session', userId, row.session_id)!, payload = SyncCopilotSessionPayloadSchema.parse(source.payload)
+      return { ...row, read_only: payload.writer.instance_id !== this.instanceId() }
+    })
+  }
   async saveSession(state: CopilotSessionState): Promise<void> {
     const saved = this.unitOfWork.run(state.user_id, [{ type: 'copilot_session', id: state.session_id }], () => this.rowsWrite(() => {
       const prior = this.permit(state.user_id, 'copilot_session', state.session_id, true)

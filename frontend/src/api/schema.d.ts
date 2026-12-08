@@ -8104,6 +8104,175 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/copilot/prep/{prep_id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    prep_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Saved Copilot sessions */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            session_id: string;
+                            prep_id: string;
+                            /** @enum {string} */
+                            status: "active" | "stopped";
+                            created_at: string;
+                            updated_at: string;
+                            turn_count: number;
+                            read_only: boolean;
+                        }[];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/copilot/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    session_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Saved Copilot inputs and accepted model materials */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            session_id: string;
+                            prep_id: string;
+                            /** @enum {string} */
+                            status: "active" | "stopped";
+                            created_at: string;
+                            updated_at: string;
+                            turn_count: number;
+                            read_only: boolean;
+                            conversation: {
+                                /** Format: uuid */
+                                message_id: string;
+                                /** Format: uuid */
+                                parent_message_id: string | null;
+                                /** @enum {string} */
+                                role: "hr" | "candidate";
+                                text: string;
+                                at: string;
+                            }[];
+                            outputs: ({
+                                /** Format: uuid */
+                                output_id: string;
+                                /** Format: uuid */
+                                input_message_id: string;
+                                input_manifest_hash: string;
+                                accepted_at: string;
+                                input_manifest?: {
+                                    [key: string]: unknown;
+                                };
+                                raw_model_output?: string;
+                                /** @enum {string} */
+                                kind: "answer";
+                                text: string;
+                            } | {
+                                /** Format: uuid */
+                                output_id: string;
+                                /** Format: uuid */
+                                input_message_id: string;
+                                input_manifest_hash: string;
+                                accepted_at: string;
+                                input_manifest?: {
+                                    [key: string]: unknown;
+                                };
+                                raw_model_output?: string;
+                                /** @enum {string} */
+                                kind: "hr_profile";
+                                data: {
+                                    [key: string]: unknown;
+                                };
+                            } | {
+                                /** Format: uuid */
+                                output_id: string;
+                                /** Format: uuid */
+                                input_message_id: string;
+                                input_manifest_hash: string;
+                                accepted_at: string;
+                                input_manifest?: {
+                                    [key: string]: unknown;
+                                };
+                                raw_model_output?: string;
+                                /** @enum {string} */
+                                kind: "monitor";
+                                data: {
+                                    [key: string]: unknown;
+                                };
+                            })[];
+                            last_node_id: string | null;
+                            source_revision?: string;
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/copilot/prep": {
         parameters: {
             query?: never;

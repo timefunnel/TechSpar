@@ -9,6 +9,7 @@ import { readPendingCopilotMessage } from '../src/lib/pendingCopilotMessage';
 const originalFetch = globalThis.fetch;
 const originalSocket = globalThis.WebSocket, storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), desktop = Object.getOwnPropertyDescriptor(window, 'techsparDesktop'), media = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
 const sessionId = '869b9368-0c5f-482f-9a5a-b214fbca3652';
+let savedInput: Record<string,unknown> | null;
 let root: Root | undefined, sockets: FakeSocket[], requests: Array<Record<string, unknown>>, calls: number, head: string | null, protocol: boolean;
 class FakeSocket {
   static OPEN = 1; readyState = 0; bufferedAmount = 0;
@@ -21,7 +22,7 @@ class FakeSocket {
     if (message.type === 'start') { this.emit({ type: 'started', session_id: sessionId, audio_ready: false, ...(protocol ? { protocol_version: 1, head_message_id: head } : {}) }); return; }
     if (message.type === 'stop') return;
     requests.push(message);
-    if (requests.length === 1) { calls++; head = message.message_id; this.close(); return; }
+    if (requests.length === 1) { calls++; head = message.message_id; savedInput = message; this.close(); return; }
     this.emit({ type: 'input_saved', message_id: message.message_id, parent_message_id: message.parent_message_id, head_message_id: head, role: message.type === 'manual' ? 'hr' : 'candidate' });
     this.emit({ type: 'answer_restored', input_message_id: message.message_id, text: '已保存的原回答' });
   }
@@ -35,9 +36,9 @@ beforeEach(() => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: window.localStorage });
   Object.defineProperty(window, 'techsparDesktop', { configurable: true, value: {} });
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { async enumerateDevices() { return []; }, addEventListener() {}, removeEventListener() {} } });
-  globalThis.fetch = (async () => Response.json({ ticket: 't'.repeat(43), expires_in: 20 })) as typeof fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => String(url).endsWith('/ticket') ? Response.json({ ticket: 't'.repeat(43), expires_in: 20 }) : Response.json({ session_id: sessionId, prep_id: 'synthetic-prep', status: 'active', created_at: '', updated_at: '', turn_count: savedInput ? 1 : 0, read_only: false, conversation: savedInput ? [{ ...savedInput, type: undefined, role: 'hr', at: '' }] : [], outputs: [], last_node_id: null })) as typeof fetch;
   globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
-  localStorage.clear(); saveSession('synthetic-live-token', { id: 'user-a' }); sockets = []; requests = []; calls = 0; head = null; protocol = true;
+  localStorage.clear(); saveSession('synthetic-live-token', { id: 'user-a' }); sockets = []; requests = []; calls = 0; head = null; protocol = true; savedInput = null;
 });
 afterEach(async () => { await unmount(); localStorage.clear(); globalThis.WebSocket = originalSocket; globalThis.fetch = originalFetch; });
 afterAll(() => { for (const [target, key, descriptor] of [[globalThis, 'localStorage', storage], [window, 'techsparDesktop', desktop], [navigator, 'mediaDevices', media]] as const) { if (descriptor) Object.defineProperty(target, key, descriptor); else Reflect.deleteProperty(target, key); } });

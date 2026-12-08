@@ -13,7 +13,7 @@ import { profileCommandDigest } from '../profile/source-commands.ts'
 import { portableCopilotPrepResult, validateCompanyReport, validateJdAnalysis, validateFitReport, validateStrategyTree, validateRiskReport } from './prep-output.ts'
 import type { CopilotPrepListEntry, CopilotPrepRecord } from './model.ts'
 import type { SyncProfileBasis } from '@techspar/contracts'
-import { CopilotPrepCreateSchema, CopilotPrepRetrySchema } from '@techspar/contracts'
+import { CopilotPrepCreateSchema, CopilotPrepRetrySchema, CopilotSessionViewSchema, CopilotSessionSummarySchema } from '@techspar/contracts'
 import { operationDigest, operationId } from '../kernel/operation-identity.ts'
 import { canonicalSyncJson } from '../sync/model.ts'
 
@@ -67,8 +67,19 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     const state = await this.taskState(prep)
     const response: Record<string, unknown> = { ...state, company: prep.company, position: prep.position, ...(prep.read_only === undefined ? {} : { read_only: prep.read_only }) }
     response.can_retry_binding = state.status === 'error' && !!prep.result && !prep.read_only
-    if (prep.result) { const result = portableCopilotPrepResult(prep.result, prep.user_id); for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints'] as const) response[key] = result[key] }
+    if (prep.result) { const result = portableCopilotPrepResult(prep.result, prep.user_id); for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints', 'generation_materials'] as const) if (result[key] !== undefined) response[key] = result[key] }
     return response
+  }
+  async sessions(context: RequestContext, prepId: string) {
+    if (!await this.deps.repository.getPrep(prepId, id(context))) throw new AppError('原准备不存在或已删除', 404, 'copilot_source_deleted')
+    return CopilotSessionSummarySchema.array().parse(await this.deps.repository.listSessions(id(context), prepId))
+  }
+  async session(context: RequestContext, sessionId: string) {
+    const state = await this.deps.repository.loadSession(sessionId, id(context))
+    if (!state) throw new AppError('原会话不存在或已删除', 404, 'copilot_source_deleted')
+    return CopilotSessionViewSchema.parse({ session_id: state.session_id, prep_id: state.prep_id, created_at: state.created_at, updated_at: state.updated_at, status: state.status,
+      turn_count: state.turn_count, conversation: state.conversation, outputs: state.outputs ?? [], last_node_id: state.last_node_id ?? null, read_only: state.read_only === true,
+      ...(state.source_revision ? { source_revision: state.source_revision } : {}) })
   }
 
   async list(context: RequestContext): Promise<Array<Record<string, unknown>>> {

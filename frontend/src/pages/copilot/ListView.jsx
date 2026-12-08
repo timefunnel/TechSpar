@@ -10,14 +10,15 @@ import { PAGE_CLASS, formatTime } from "./shared";
 
 export default function ListView({ onNew, onSelect }) {
   const [items, setItems] = useState([]);
+  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     try {
       const data = await listCopilotPreps();
-      setItems(data);
-    } catch {
-      /* ignore */
+      setItems(data); setError("");
+    } catch (error) {
+      setError(error.message);
     } finally {
       setLoading(false);
     }
@@ -43,8 +44,8 @@ export default function ListView({ onNew, onSelect }) {
     try {
       await deleteCopilotPrep(prepId);
       setItems((prev) => prev.filter((item) => item.prep_id !== prepId));
-    } catch {
-      /* ignore */
+    } catch (error) {
+      setError(error.message);
     }
   };
 
@@ -60,18 +61,19 @@ export default function ListView({ onNew, onSelect }) {
                 提前准备好面试分析，面试时一键开启实时辅助。多 Agent 预测 HR 提问走向，实时给出回答建议。
               </div>
             </div>
-            <Button variant="gradient" size="lg" className="shrink-0" onClick={onNew}>
+            {onNew && <Button variant="gradient" size="lg" className="shrink-0" onClick={onNew}>
               <Plus size={18} /> 新建面试准备
-            </Button>
+            </Button>}
           </div>
         </CardContent>
       </Card>
 
+      {error && <div role="alert" className="mb-5 space-y-2"><p className="text-sm text-red">{error}</p><Button variant="outline" onClick={load}>重新读取</Button></div>}
       {loading ? (
         <div className="flex items-center justify-center py-20 text-dim">
           <Loader2 size={20} className="animate-spin mr-2" /> 加载中...
         </div>
-      ) : items.length === 0 ? (
+      ) : error && items.length === 0 ? null : items.length === 0 ? (
         <Card className="border-dashed border-border/80 bg-card/55">
           <CardContent className="p-8 text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
@@ -79,11 +81,11 @@ export default function ListView({ onNew, onSelect }) {
             </div>
             <div className="mt-4 text-lg font-semibold">还没有面试准备</div>
             <div className="mt-2 text-sm leading-6 text-dim">
-              点击「新建面试准备」，填写 JD 和目标公司，Copilot 会为你分析 HR 的提问策略。
+              {onNew ? "点击「新建面试准备」，填写 JD 和目标公司，Copilot 会为你分析 HR 的提问策略。" : "在桌面端建立准备并连接同步后，可以在这里查看材料和历史回答。"}
             </div>
-            <Button variant="gradient" className="mt-5" onClick={onNew}>
+            {onNew && <Button variant="gradient" className="mt-5" onClick={onNew}>
               <Plus size={16} /> 新建面试准备
-            </Button>
+            </Button>}
           </CardContent>
         </Card>
       ) : (

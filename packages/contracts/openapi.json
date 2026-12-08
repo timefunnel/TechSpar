@@ -26714,6 +26714,386 @@
         ]
       }
     },
+    "/api/copilot/prep/{prep_id}/sessions": {
+      "get": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "name": "prep_id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved Copilot sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "session_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "prep_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "active",
+                          "stopped"
+                        ]
+                      },
+                      "created_at": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "updated_at": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "turn_count": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "read_only": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "session_id",
+                      "prep_id",
+                      "status",
+                      "created_at",
+                      "updated_at",
+                      "turn_count",
+                      "read_only"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": []
+          }
+        ]
+      }
+    },
+    "/api/copilot/sessions/{session_id}": {
+      "get": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "session_id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved Copilot inputs and accepted model materials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "session_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "prep_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "active",
+                        "stopped"
+                      ]
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "maxLength": 100
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "maxLength": 100
+                    },
+                    "turn_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "read_only": {
+                      "type": "boolean"
+                    },
+                    "conversation": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "message_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "parent_message_id": {
+                            "type": "string",
+                            "nullable": true,
+                            "format": "uuid"
+                          },
+                          "role": {
+                            "type": "string",
+                            "enum": [
+                              "hr",
+                              "candidate"
+                            ]
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "at": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "required": [
+                          "message_id",
+                          "parent_message_id",
+                          "role",
+                          "text",
+                          "at"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "outputs": {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "output_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "input_message_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "input_manifest_hash": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              },
+                              "accepted_at": {
+                                "type": "string",
+                                "maxLength": 100
+                              },
+                              "input_manifest": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "nullable": true
+                                }
+                              },
+                              "raw_model_output": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "answer"
+                                ]
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "output_id",
+                              "input_message_id",
+                              "input_manifest_hash",
+                              "accepted_at",
+                              "kind",
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "output_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "input_message_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "input_manifest_hash": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              },
+                              "accepted_at": {
+                                "type": "string",
+                                "maxLength": 100
+                              },
+                              "input_manifest": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "nullable": true
+                                }
+                              },
+                              "raw_model_output": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "hr_profile"
+                                ]
+                              },
+                              "data": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "nullable": true
+                                }
+                              }
+                            },
+                            "required": [
+                              "output_id",
+                              "input_message_id",
+                              "input_manifest_hash",
+                              "accepted_at",
+                              "kind",
+                              "data"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "output_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "input_message_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "input_manifest_hash": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              },
+                              "accepted_at": {
+                                "type": "string",
+                                "maxLength": 100
+                              },
+                              "input_manifest": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "nullable": true
+                                }
+                              },
+                              "raw_model_output": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "monitor"
+                                ]
+                              },
+                              "data": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "nullable": true
+                                }
+                              }
+                            },
+                            "required": [
+                              "output_id",
+                              "input_message_id",
+                              "input_manifest_hash",
+                              "accepted_at",
+                              "kind",
+                              "data"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "last_node_id": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "source_revision": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$"
+                    }
+                  },
+                  "required": [
+                    "session_id",
+                    "prep_id",
+                    "status",
+                    "created_at",
+                    "updated_at",
+                    "turn_count",
+                    "read_only",
+                    "conversation",
+                    "outputs",
+                    "last_node_id"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": []
+          }
+        ]
+      }
+    },
     "/api/copilot/prep": {
       "post": {
         "requestBody": {
