@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { SyncWorkspaceService, type CopilotSessionState, type SourceWriterFence } from '@techspar/core'
+import { CopilotRealtimeService, SyncWorkspaceService, type CopilotDependencies, type CopilotSessionState, type SourceWriterFence } from '@techspar/core'
 import { BunCopilotRepository, BunCopilotSourceRepository, BunSyncBlobRepository, BunSyncRepository, BunUserRepository } from '@techspar/db'
 import { AsyncSourceMutationScope } from '@techspar/platform'
 import { blobTransport } from './helpers/blob-transport.ts'
 import { copilotAcceptedResult, copilotSourceAt as at } from '../helpers/copilot-source-data.ts'
+import { dependencyStub } from '../contracts/real-service-harness.ts'
+import { unavailable } from '../contracts/test-app.ts'
 
 const databases: Database[] = []
 afterEach(() => { for (const database of databases.splice(0).reverse()) database.close() })
@@ -22,6 +24,14 @@ async function fixture(mode: 'server' | 'replica' = 'replica', accountId = 'owne
   return { database, users, scope, accountId, blobs, repository, sync, edit, ready, revoke: () => { allowed = false }, revokeBeforeCommit: () => { lateRevoke = true }, task: (value: string | null, expected?: readonly SourceWriterFence[]) => { token = value; fences = expected } }
 }
 const state = (userId: string, prepId: string, id = crypto.randomUUID()): CopilotSessionState => ({ session_id: id, user_id: userId, prep_id: prepId, conversation: [{ role: 'hr', text: '原问题', at }], last_node_id: 'root', turn_count: 1, status: 'active', created_at: at, updated_at: at })
+function realtime(f: Awaited<ReturnType<typeof fixture>>) {
+  const calls = { embedding: 0, asr: 0 }, deps: CopilotDependencies = { repository: f.repository, tasks: { get: async () => undefined, enqueue: unavailable as never }, ids: unavailable as never, ai: unavailable as never,
+    embeddings: { async signature() { return 'synthetic-model-v1' }, async embed(_context, texts) { calls.embedding++; return texts.map(() => new Float32Array([1, 0])) }, reset() {} },
+    profile: unavailable as never, resume: unavailable as never, search: unavailable as never,
+    settings: dependencyStub<CopilotDependencies['settings']>({ async loadProvider() { return { services: { dashscope_api_key: 'synthetic-asr', tavily_api_key: '', oss_access_key_id: '', oss_access_key_secret: '', oss_bucket: '', oss_endpoint: '' } } } }),
+    asr: { create() { calls.asr++; return { async start() {}, async stop() {}, sendAudio() { return true } } } } }
+  return { calls, deps }
+}
 function connect(server: Awaited<ReturnType<typeof fixture>>, desktop: Awaited<ReturnType<typeof fixture>>) {
   const info = server.sync.info(), identity = { localAccountId: desktop.accountId, cloudAccountId: server.accountId, origin: 'https://sync.example.test', serverInstanceId: info.instanceId, epoch: info.epoch, generation: '1', deviceId: '1509325e-b438-4f0f-8ab5-7b67dc7166f4' }
   const service = new SyncWorkspaceService(desktop.sync, (_id, guard) => blobTransport(server, desktop, guard), async () => {})
@@ -64,6 +74,44 @@ test('three Copilot replicas copy accepted prep and conversation without claimin
   await expect(b.edit(() => b.repository.saveSession(remote))).rejects.toThrow('其他设备')
   await expect(b.edit(() => b.repository.updatePrepProgress(id, b.accountId, '不得领取远端执行权'))).rejects.toThrow('其他设备')
   expect(await syncB()).toMatchObject({ edits: 0, conflicts: 0 })
+  const live = realtime(b), events: Array<{ type: string; message?: string }> = []
+  const connection = new CopilotRealtimeService(live.deps).connect({ userId: b.accountId, requestId: 'remote-realtime', signal: new AbortController().signal }, remote.session_id, async event => { events.push(event) })
+  try {
+    await b.edit(() => connection.handle({ type: 'start', prep_id: id }))
+    expect(events.some(event => event.type === 'error' && event.message?.includes('只读'))).toBe(true)
+    expect(events.some(event => event.type === 'started')).toBe(false); expect(live.calls).toEqual({ embedding: 0, asr: 0 })
+  } finally { await connection.close() }
+})
+
+test('realtime source authorization is checked before any embedding or ASR startup', async () => {
+  const f = await fixture(), id = await f.ready(), live = realtime(f), events: Array<{ type: string }> = []
+  const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'revoked-realtime', signal: new AbortController().signal }, crypto.randomUUID(), async event => { events.push(event) })
+  f.revoke()
+  try {
+    await f.edit(() => connection.handle({ type: 'start', prep_id: id }))
+    expect(events.some(event => event.type === 'error')).toBe(true); expect(events.some(event => event.type === 'started')).toBe(false)
+    expect(live.calls).toEqual({ embedding: 0, asr: 0 }); expect(f.database.query('SELECT 1 FROM copilot_realtime_sessions').all()).toHaveLength(0)
+  } finally { await connection.close() }
+})
+
+test('a concurrent real session change during strategy embedding prevents ASR startup and further utterance costs', async () => {
+  const f = await fixture(), id = await f.ready(), live = realtime(f), sessionId = crypto.randomUUID(), events: Array<{ type: string; message?: string }> = []
+  live.deps.embeddings.embed = async (_context, texts) => {
+    live.calls.embedding++
+    const changed = (await f.repository.loadSession(sessionId, f.accountId))!
+    changed.conversation.push({ role: 'hr', text: '另一个操作保存的输入', at }); changed.turn_count++
+    await f.repository.saveSession(changed)
+    return texts.map(() => new Float32Array([1, 0]))
+  }
+  const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'changed-realtime', signal: new AbortController().signal }, sessionId, async event => { events.push(event) })
+  try {
+    await f.edit(() => connection.handle({ type: 'start', prep_id: id }))
+    expect(events.some(event => event.type === 'error' && event.message?.includes('版本已变化'))).toBe(true)
+    expect(events.some(event => event.type === 'started')).toBe(false); expect(live.calls).toEqual({ embedding: 1, asr: 0 })
+    await f.edit(() => connection.handle({ type: 'manual', text: '初始化失败后的输入' }))
+    expect(live.calls).toEqual({ embedding: 1, asr: 0 })
+    expect((await f.repository.loadSession(sessionId, f.accountId))?.conversation.map(turn => turn.text)).toEqual(['另一个操作保存的输入'])
+  } finally { await connection.close() }
 })
 
 test('Copilot stale snapshots and altered accepted history are rejected atomically, while original messages and outputs remain', async () => {

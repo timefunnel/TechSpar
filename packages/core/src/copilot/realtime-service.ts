@@ -30,6 +30,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
   private closing?: Promise<void>
   private chain = Promise.resolve()
   private answer?: AbortController
+  private prepRevision?: string
 
   constructor(private readonly deps: CopilotDependencies, private readonly context: RequestContext, private readonly sessionId: string, private readonly sink: (event: CopilotServerEvent) => Promise<void>) {}
 
@@ -54,7 +55,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
 
   private async route(message: CopilotClientMessage, answer?: AbortController): Promise<void> {
     if (this.closed || this.context.signal.aborted) return
-    if (message.type === 'start') { try { await this.start(message.prep_id || '', message.audio_mode === 'dual') } catch (error) { await this.emit({ type: 'error', message: `初始化失败: ${error instanceof Error ? error.message : String(error)}` }) }; return }
+    if (message.type === 'start') { try { await this.start(message.prep_id || '', message.audio_mode === 'dual') } catch (error) { this.stopped = true; await this.emit({ type: 'error', message: `初始化失败: ${error instanceof Error ? error.message : String(error)}` }) }; return }
     if (message.type === 'stop') { await this.stop(); return }
     if (!this.state || this.stopped) return
     if (message.type === 'manual' && message.text?.trim()) await this.utterance(message.text.trim(), 'hr', answer)
@@ -65,23 +66,31 @@ class RealtimeConnection implements CopilotRealtimeConnection {
 
   private async start(prepId: string, dualAudio: boolean): Promise<void> {
     if (!prepId) throw new AppError('Prep session not ready', 400)
+    this.context.signal.throwIfAborted(); this.stopped = true
     await this.stopAsr()
     const record = await this.deps.repository.getPrep(prepId, this.userId())
     if (!record || record.status !== 'done' || !record.result) throw new AppError('Prep session not ready', 400)
-    this.prep = record.result
-    this.navigator = new StrategyNavigator(object(this.prep.question_strategy_tree))
-    await this.emit({ type: 'progress', message: '正在预计算策略树 embedding...' })
-    await this.navigator.prepare(this.context, this.deps.embeddings)
-    if (this.closed || this.context.signal.aborted) return
     const stored = await this.deps.repository.loadSession(this.sessionId, this.userId())
-    const now = new Date().toISOString()
-    this.state = stored?.prep_id === prepId ? { ...stored, status: 'active', updated_at: now } : { session_id: this.sessionId, user_id: this.userId(), prep_id: prepId, conversation: [], last_node_id: null, turn_count: 0, status: 'active', created_at: now, updated_at: now }
-    await this.deps.repository.saveSession(this.state)
+    if (record.read_only || stored?.read_only) throw new AppError('来自其他设备的 Copilot 准备或会话只读，请在原设备继续', 409, 'copilot_read_only')
+    if (stored && stored.prep_id !== prepId) throw new AppError('已有会话的原准备不可替换，请创建新会话', 409, 'copilot_input_changed')
+    const task = await this.deps.tasks.get(`copilot_prep:${prepId}`, this.userId())
+    if (task && task.status !== 'done') throw new AppError('原准备任务尚未完成，请先确认或完成绑定', 409, 'copilot_prep_incomplete')
+    const now = new Date().toISOString(), state: CopilotSessionState = stored ? { ...stored, status: 'active', updated_at: now } : { session_id: this.sessionId, user_id: this.userId(), prep_id: prepId, conversation: [], last_node_id: null, turn_count: 0, status: 'active', created_at: now, updated_at: now }
+    await this.deps.repository.saveSession(state)
+    const navigator = new StrategyNavigator(object(record.result.question_strategy_tree))
+    await this.emit({ type: 'progress', message: '正在预计算策略树 embedding...' })
+    await navigator.prepare(this.context, this.deps.embeddings)
+    if (this.closed || this.context.signal.aborted) return
+    await this.assertInput(state, record.source_revision)
+    await this.deps.repository.saveSession(state)
+    this.state = state; this.prep = record.result; this.prepRevision = record.source_revision; this.navigator = navigator
     this.stopped = false
     const services = (await this.deps.settings.loadProvider(this.userId())).services
     const key = this.deps.asrConfig?.apiKey || services.dashscope_api_key
     const workspaceId = this.deps.asrConfig?.apiKey ? this.deps.asrConfig.workspaceId : services.dashscope_workspace_id
     if (this.closed || this.context.signal.aborted) return
+    await this.assertInput(this.state, this.prepRevision)
+    await this.deps.repository.saveSession(this.state)
     this.dualAudio = dualAudio
     const epoch = this.audioEpoch
     const active = () => epoch === this.audioEpoch && !this.stopped && !this.closed && !this.context.signal.aborted
@@ -131,8 +140,16 @@ class RealtimeConnection implements CopilotRealtimeConnection {
 
   private async persist(): Promise<void> { if (this.state) { this.state.updated_at = new Date().toISOString(); await this.deps.repository.saveSession(this.state) } }
 
+  private async assertInput(state: CopilotSessionState, prepRevision?: string): Promise<void> {
+    this.context.signal.throwIfAborted()
+    if (!this.deps.repository.isSourced) return
+    const [prep, session] = await Promise.all([this.deps.repository.getPrep(state.prep_id, this.userId()), this.deps.repository.loadSession(state.session_id, this.userId())])
+    if (!prep || !session || prep.read_only || session.read_only || prep.status !== 'done' || prep.source_revision !== prepRevision || session.source_revision !== state.source_revision) throw new AppError('Copilot 原准备或会话版本已变化，后续外部调用已停止', 409, 'copilot_input_changed')
+  }
+
   private async utterance(text: string, role: 'hr' | 'candidate', answer?: AbortController): Promise<void> {
     if (!this.state || !this.navigator) return
+    await this.assertInput(this.state, this.prepRevision)
     this.state.conversation.push({ role, text, at: new Date().toISOString() })
     if (role === 'candidate') { await this.persist(); void this.monitor([...this.state.conversation]); return }
     this.state.turn_count += 1
@@ -142,6 +159,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     const answerContext = { ...this.context, signal }
     const matched = await this.navigator.match(answerContext, this.deps.embeddings, text, this.state.last_node_id)
     signal.throwIfAborted()
+    await this.assertInput(this.state, this.prepRevision)
     if (matched.nodeId) this.state.last_node_id = matched.nodeId
     await this.persist()
     const node = this.navigator.node(matched.nodeId)

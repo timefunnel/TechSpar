@@ -205,7 +205,8 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     let modelStreams = 0
     const deps = dependencyStub<CopilotDependencies>({
       repository,
-      embeddings: dependencyStub<CopilotDependencies['embeddings']>({ async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1, 0])) } }),
+      tasks: dependencyStub<CopilotDependencies['tasks']>({ async get() { return undefined } }),
+      embeddings: dependencyStub<CopilotDependencies['embeddings']>({ async signature() { return 'synthetic-model-v1' }, async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1, 0])) } }),
       settings: dependencyStub<CopilotDependencies['settings']>({ async loadProvider() { return { services: { dashscope_api_key: 'synthetic', tavily_api_key: '', oss_access_key_id: '', oss_access_key_secret: '', oss_bucket: '', oss_endpoint: '' } } } }),
       asr: new DashScopeRealtimeAsrFactory({
         createWebSocket() { created.resolve(); return asrSocket.asWebSocket() },
@@ -268,7 +269,8 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     let stops = 0
     const deps = dependencyStub<CopilotDependencies>({
       repository,
-      embeddings: dependencyStub<CopilotDependencies['embeddings']>({ async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1, 0])) } }),
+      tasks: dependencyStub<CopilotDependencies['tasks']>({ async get() { return undefined } }),
+      embeddings: dependencyStub<CopilotDependencies['embeddings']>({ async signature() { return 'synthetic-model-v1' }, async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1, 0])) } }),
       settings: dependencyStub<CopilotDependencies['settings']>({ async loadProvider() { return { services: { dashscope_api_key: 'synthetic', tavily_api_key: '', oss_access_key_id: '', oss_access_key_secret: '', oss_bucket: '', oss_endpoint: '' } } } }),
       asr: { create(input) { asr = input; return { async start() {}, sendAudio() { return true }, async stop() { stops += 1 } } } },
       ai: {
