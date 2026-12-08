@@ -224,6 +224,7 @@ export const CopilotPrepRetrySchema = z.strictObject({ request_id: z.uuid(), exp
 export const CopilotPrepCreatedSchema = z.object({ prep_id: z.string() })
 export const CopilotPrepObjectSchema = z.record(z.string(), z.unknown())
 export const CopilotPrepListSchema = z.array(CopilotPrepObjectSchema)
+export const CopilotSocketTicketSchema = z.strictObject({ ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expires_in: z.literal(20) })
 export const VoiceprintCredentialsSchema = z.object({ secret_id: z.string(), secret_key: z.string(), app_id: z.string().default('') })
 export const VoiceprintStatusSchema = z.object({ configured: z.boolean(), enrolled: z.boolean(), enrolled_at: z.string().nullable().optional(), speaker_nick: z.string().nullable().optional() })
 export const VoiceprintUploadSchema = z.object({ file: UploadedFileSchema })

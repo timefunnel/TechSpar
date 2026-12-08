@@ -27060,6 +27060,67 @@
         ]
       }
     },
+    "/api/copilot/sessions/{session_id}/ticket": {
+      "post": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "session_id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One-use realtime connection ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ticket": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{43}$"
+                    },
+                    "expires_in": {
+                      "type": "number",
+                      "enum": [
+                        20
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ticket",
+                    "expires_in"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WebSession": [],
+            "CSRF": []
+          }
+        ]
+      }
+    },
     "/api/voiceprint/status": {
       "get": {
         "responses": {

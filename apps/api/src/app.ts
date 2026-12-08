@@ -61,6 +61,7 @@ export type AppDependencies = {
   nativeAuthorization?: NativeAuthorizationUseCases
   syncServer?: SyncServerUseCases
   syncBlobs?: SyncBlobServerUseCases
+  localOrigin?: () => string
   privateSync?: PrivateSyncHost
   sourceMutation?: { scope: SourceMutationScope; writer: (c: import('hono').Context) => Promise<SourceWriter | undefined> }
   knowledge: KnowledgeUseCases
@@ -93,6 +94,12 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
     app.use('/api/*', browserSessionMiddleware(deps.browserAuthentication))
     app.use('/ws/*', browserSessionMiddleware(deps.browserAuthentication))
   }
+  if (deps.localOrigin) app.use('*', async (c, next) => {
+    const origin = deps.localOrigin!(), expected = new URL(origin)
+    if ((c.req.header('host') ?? new URL(c.req.url).host) !== expected.host) throw new AppError('Request host does not match the local API', 403, 'invalid_host')
+    if (c.req.header('origin') && c.req.header('origin') !== origin) throw new AppError('Cross-origin local API requests are not allowed', 403, 'invalid_origin')
+    await next()
+  })
   if (deps.nativeAuthorization && !deps.browserAuthentication) throw new Error('Native authorization requires browser sessions')
   if (deps.sourceMutation) app.use('/api/*', async (c, next) => {
     const writer = await deps.sourceMutation!.writer(c)
@@ -136,7 +143,7 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
   if (deps.migration) registerDataMigrationRoutes(app, { migration: deps.migration, tokens: deps.tokens })
   if (deps.recording) registerRecordingRoutes(app, { recording: deps.recording, tokens: deps.tokens })
   if (deps.copilotPrep) registerCopilotRoutes(app, { prep: deps.copilotPrep, tokens: deps.tokens })
-  if (deps.copilotRealtime && deps.websocketUpgrade) registerCopilotWebSocket(app, { realtime: deps.copilotRealtime, tokens: deps.tokens, upgrade: deps.websocketUpgrade })
+  if (deps.copilotRealtime) registerCopilotWebSocket(app, { realtime: deps.copilotRealtime, tokens: deps.tokens, upgrade: deps.websocketUpgrade, sourceMutation: deps.sourceMutation })
   if (deps.voiceprint) registerVoiceprintRoutes(app, { voiceprint: deps.voiceprint, tokens: deps.tokens })
   deps.extendRoutes?.(app)
   app.get('/openapi.json', (c) => c.json(createOpenApiDocument(app, deps.browserAuthentication ? 'cookie' : 'bearer')))

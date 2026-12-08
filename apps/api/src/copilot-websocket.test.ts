@@ -1,3 +1,5 @@
+import { AsyncSourceMutationScope } from '@techspar/platform'
+import type { AppDependencies } from './app.ts'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { createBunWebSocket } from 'hono/bun'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -18,9 +20,9 @@ import { ResponseContractError } from './http/response.ts'
 const disposers: Array<() => void | Promise<void>> = []
 afterEach(async () => { while (disposers.length) await disposers.pop()!() })
 
-async function socketHarness(realtime: CopilotRealtimeUseCases, token = 'test-token') {
+async function socketHarness(realtime: CopilotRealtimeUseCases, overrides: Partial<AppDependencies> = {}) {
   const { upgradeWebSocket, websocket } = createBunWebSocket()
-  const app = boundaryApp({ copilotRealtime: realtime, websocketUpgrade: upgradeWebSocket })
+  const app = boundaryApp({ copilotRealtime: realtime, websocketUpgrade: upgradeWebSocket, ...overrides })
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: app.fetch, websocket })
   const port = server.port!
   disposers.push(async () => {
@@ -36,7 +38,10 @@ async function socketHarness(realtime: CopilotRealtimeUseCases, token = 'test-to
       socket.once('error', reject)
     })).rejects.toMatchObject({ code: 'ECONNREFUSED' })
   })
-  const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws/copilot/live-1?token=${token}`)
+  const ticketResponse = await fetch(`http://127.0.0.1:${server.port}/api/copilot/sessions/live-1/ticket`, { method: 'POST', headers: { authorization: 'Bearer test-token' } })
+  expect(ticketResponse.status).toBe(200)
+  const { ticket } = await ticketResponse.json() as { ticket: string }
+  const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws/copilot/live-1?ticket=${ticket}`)
   const events: unknown[] = []
   const listeners = new Set<() => void>()
   let closeCode: number | undefined
@@ -59,7 +64,7 @@ async function socketHarness(realtime: CopilotRealtimeUseCases, token = 'test-to
       listeners.add(check)
     })
   }
-  return { ws, events, until, get closeCode() { return closeCode }, send(value: unknown) { ws.send(JSON.stringify(value)) } }
+  return { ws, events, until, origin: `http://127.0.0.1:${server.port}`, ticket, get closeCode() { return closeCode }, send(value: unknown) { ws.send(JSON.stringify(value)) } }
 }
 
 describe('Copilot contracts over real Bun WebSockets', () => {
@@ -76,11 +81,12 @@ describe('Copilot contracts over real Bun WebSockets', () => {
 
   test('rejects unauthorized sockets and never creates a service connection', async () => {
     let connected = false
-    const h = await socketHarness({ connect() { connected = true; throw new Error('must not connect') } }, 'invalid')
-    await h.until(() => h.closeCode !== undefined)
-    expect<unknown>(h.closeCode).toBe(1008)
-    expect<unknown>(connected).toBeFalse()
-    expect<unknown>(h.events).toEqual([])
+    const { upgradeWebSocket } = createBunWebSocket()
+    const app = boundaryApp({ copilotRealtime: { connect() { connected = true; throw new Error('must not connect') } }, websocketUpgrade: upgradeWebSocket })
+    expect((await app.request('/api/copilot/sessions/live-1/ticket', { method: 'POST', headers: { authorization: 'Bearer invalid' } })).status).toBe(401)
+    expect((await app.request('/ws/copilot/live-1?token=test-token')).status).toBe(401)
+    expect((await app.request('/ws/copilot/live-1?ticket=invalid')).status).toBe(401)
+    expect(connected).toBeFalse()
   })
 
   test('routes binary PCM separately and validates client/error messages', async () => {
@@ -204,6 +210,7 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     let context: RequestContext | undefined
     let modelStreams = 0
     const deps = dependencyStub<CopilotDependencies>({
+      sourceScope: undefined,
       repository,
       tasks: dependencyStub<CopilotDependencies['tasks']>({ async get() { return undefined } }),
       embeddings: dependencyStub<CopilotDependencies['embeddings']>({ async signature() { return 'synthetic-model-v1' }, async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1, 0])) } }),
@@ -268,6 +275,7 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     let asr: Parameters<CopilotDependencies['asr']['create']>[0] | undefined
     let stops = 0
     const deps = dependencyStub<CopilotDependencies>({
+      sourceScope: undefined,
       repository,
       tasks: dependencyStub<CopilotDependencies['tasks']>({ async get() { return undefined } }),
       embeddings: dependencyStub<CopilotDependencies['embeddings']>({ async signature() { return 'synthetic-model-v1' }, async embed(_context: RequestContext, texts: readonly string[]) { return texts.map(() => Float32Array.from([1, 0])) } }),
@@ -330,4 +338,19 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     resumed.send({ type: 'stop' })
     await resumed.until(() => resumed.events.some((event) => (event as { type: string }).type === 'stopped'))
   })
+})
+
+
+test('a real source-authorized socket consumes its ticket once and closes on revocation without another client message', async () => {
+  let allowed = true, closed = 0
+  const scope = new AsyncSourceMutationScope(() => 0)
+  const h = await socketHarness({ connect(context, _id, emit) {
+    expect(scope.permits('user-a')).toBe(true)
+    return { async handle() { expect(scope.permits('user-a')).toBe(true); await emit({ type: 'progress', message: '原授权调用' }) }, audio() {}, async close() { expect(context.signal.aborted).toBe(true); closed++ } }
+  } }, { sourceMutation: { scope, writer: async () => ({ accountId: 'user-a', authVersion: 0, expiresAt: Date.now() + 60_000, guard: () => allowed }) } })
+  expect((await fetch(`${h.origin}/ws/copilot/live-1?ticket=${h.ticket}`)).status).toBe(401)
+  h.send({ type: 'start' }); await h.until(() => h.events.length === 1)
+  allowed = false
+  await h.until(() => h.closeCode !== undefined)
+  expect(h.closeCode).toBe(1008); expect(closed).toBe(1)
 })

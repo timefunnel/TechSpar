@@ -6,13 +6,14 @@ import AuthContext from '../src/contexts/AuthContextBase';
 import { saveSession } from '../src/lib/authSession';
 import { readPendingCopilotMessage } from '../src/lib/pendingCopilotMessage';
 
+const originalFetch = globalThis.fetch;
 const originalSocket = globalThis.WebSocket, storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), desktop = Object.getOwnPropertyDescriptor(window, 'techsparDesktop'), media = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
 const sessionId = '869b9368-0c5f-482f-9a5a-b214fbca3652';
 let root: Root | undefined, sockets: FakeSocket[], requests: Array<Record<string, unknown>>, calls: number, head: string | null, protocol: boolean;
 class FakeSocket {
   static OPEN = 1; readyState = 0; bufferedAmount = 0;
   onopen: (() => void) | null = null; onmessage: ((event: { data: string }) => void) | null = null; onclose: (() => void) | null = null; onerror: (() => void) | null = null;
-  constructor(_url: string) { sockets.push(this); queueMicrotask(() => { this.readyState = 1; this.onopen?.(); }); }
+  constructor(url: string) { expect(url).not.toContain('token='); expect(url).toContain('ticket='); sockets.push(this); queueMicrotask(() => { this.readyState = 1; this.onopen?.(); }); }
   emit(value: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(value) }); }
   send(value: string | ArrayBuffer | ArrayBufferView) {
     if (typeof value !== 'string') return;
@@ -34,10 +35,11 @@ beforeEach(() => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: window.localStorage });
   Object.defineProperty(window, 'techsparDesktop', { configurable: true, value: {} });
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { async enumerateDevices() { return []; }, addEventListener() {}, removeEventListener() {} } });
+  globalThis.fetch = (async () => Response.json({ ticket: 't'.repeat(43), expires_in: 20 })) as typeof fetch;
   globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
   localStorage.clear(); saveSession('synthetic-live-token', { id: 'user-a' }); sockets = []; requests = []; calls = 0; head = null; protocol = true;
 });
-afterEach(async () => { await unmount(); localStorage.clear(); globalThis.WebSocket = originalSocket; });
+afterEach(async () => { await unmount(); localStorage.clear(); globalThis.WebSocket = originalSocket; globalThis.fetch = originalFetch; });
 afterAll(() => { for (const [target, key, descriptor] of [[globalThis, 'localStorage', storage], [window, 'techsparDesktop', desktop], [navigator, 'mediaDevices', media]] as const) { if (descriptor) Object.defineProperty(target, key, descriptor); else Reflect.deleteProperty(target, key); } });
 
 test('unconfirmed realtime sends retain the draft and exact nonce across remount, and confirmation restores a saved answer', async () => {

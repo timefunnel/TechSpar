@@ -1,6 +1,7 @@
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
 import type { RequestContext } from '../kernel/context.ts'
+import type { SourceWriter } from '../kernel/source-unit-of-work.ts'
 import { fill } from '../interview/prompts.ts'
 import { STRUCTURED_CHAT_OPTIONS, type ChatMessage } from '../provider/ports.ts'
 import { SyncCopilotOutputSchema, type SyncCopilotOutput } from '@techspar/contracts'
@@ -38,8 +39,19 @@ class RealtimeConnection implements CopilotRealtimeConnection {
   private readonly backgroundStorageErrors: unknown[] = []
   private publications = Promise.resolve()
   private readonly owner = crypto.randomUUID()
+  private readonly sourceWriter?: SourceWriter
 
-  constructor(private readonly deps: CopilotDependencies, private readonly context: RequestContext, private readonly sessionId: string, private readonly sink: (event: CopilotServerEvent) => Promise<void>) {}
+  constructor(private readonly deps: CopilotDependencies, private readonly context: RequestContext, private readonly sessionId: string, private readonly sink: (event: CopilotServerEvent) => Promise<void>) {
+    this.sourceWriter = deps.sourceScope?.current()
+    if (deps.sourceScope && (!this.sourceWriter || !deps.sourceScope.permits(this.userId()))) throw new AuthenticationError('实时会话缺少有效的源写授权')
+  }
+  private scoped<T>(action: () => T): T {
+    if (!this.deps.sourceScope) return action()
+    return this.deps.sourceScope.run(this.sourceWriter!, () => {
+      if (!this.deps.sourceScope!.permits(this.userId())) throw new AuthenticationError('实时会话授权已失效')
+      return action()
+    })
+  }
 
   private emit(event: CopilotServerEvent): Promise<void> {
     if (this.closed || this.context.signal.aborted) return Promise.resolve()
@@ -47,6 +59,9 @@ class RealtimeConnection implements CopilotRealtimeConnection {
   }
 
   handle(message: CopilotClientMessage, fromAsr = false): Promise<void> {
+    return this.scoped(() => this.enqueue(message, fromAsr))
+  }
+  private enqueue(message: CopilotClientMessage, fromAsr: boolean): Promise<void> {
     if (this.deps.repository.isSourced && !fromAsr && (message.type === 'manual' || message.type === 'candidate_response') && (!message.message_id || message.parent_message_id === undefined)) return Promise.reject(new AppError('客户端缺少发言身份或父消息，请升级后再提交', 409, 'copilot_client_upgrade_required'))
     let answer: AbortController | undefined
     if (message.type === 'manual' && message.text?.trim()) {
@@ -57,6 +72,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
         if (message.text.trim() !== previous.text?.trim() || message.parent_message_id !== previous.parent_message_id) return Promise.reject(new AppError('同一发言身份的输入已变化，原请求保留', 409, 'copilot_request_conflict'))
         answer = this.answer
       } else {
+        if (!fromAsr && this.state && message.parent_message_id !== undefined && message.parent_message_id !== (this.state.conversation.at(-1)?.message_id ?? null)) return Promise.reject(new AppError('发言前的会话已变化，请刷新后确认原输入顺序', 409, 'copilot_input_changed'))
         this.answer?.abort(); answer = new AbortController(); this.answer = answer; this.answerInput = structuredClone(message)
       }
     } else if (message.type === 'stop' || message.type === 'start') this.answer?.abort()
@@ -119,7 +135,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
             apiKey: key,
             workspaceId,
             onInterim: (text) => active() ? this.emit({ type: 'asr_interim', text, ...(dualAudio ? { role: sourceRole } : {}) }) : Promise.resolve(),
-            onFinal: async (text, legacyRole) => {
+            onFinal: (text, legacyRole) => this.scoped(async () => {
               if (!active()) return
               const role = dualAudio ? sourceRole : legacyRole || 'hr'
               const messageId = crypto.randomUUID()
@@ -127,7 +143,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
               if (!active()) return
               try { await this.handle(role === 'candidate' ? { type: 'candidate_response', text, message_id: messageId } : { type: 'manual', text, message_id: messageId }, true) }
               catch (error) { await this.emit({ type: 'error', message: error instanceof Error ? error.message : String(error) }) }
-            },
+            }),
             onError: async (message) => {
               if (!active()) return
               await this.emit({ type: 'error', message: dualAudio ? `ASR (${source === 'system' ? '对方' : '自己'}): ${message}` : `ASR: ${message}` })
@@ -193,6 +209,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
 
   private async assertInput(state: CopilotSessionState, prepRevision?: string): Promise<void> {
     this.context.signal.throwIfAborted()
+    if (this.deps.sourceScope && !this.deps.sourceScope.permits(this.userId())) throw new AuthenticationError('实时会话授权已失效')
     if (!this.deps.repository.isSourced) return
     const [prep, session] = await Promise.all([this.deps.repository.getPrep(state.prep_id, this.userId()), this.deps.repository.loadSession(state.session_id, this.userId())])
     if (!prep || !session || prep.read_only || session.read_only || prep.status !== 'done' || prep.source_revision !== prepRevision || session.source_revision !== state.source_revision) throw new AppError('Copilot 原准备或会话版本已变化，后续外部调用已停止', 409, 'copilot_input_changed')

@@ -19,7 +19,7 @@ async function fixture(mode: 'server' | 'replica' = 'replica', accountId = 'owne
   const adapters = repository.sources.map(source => ({ ...source, validateReferences(db: Database, account: string) { source.validateReferences?.(db, account); if (lateRevoke) allowed = false } }))
   const sync: BunSyncRepository = new BunSyncRepository(database, adapters, mode === 'server' ? { mode, authorize: principal => allowed && principal.accountId === accountId, authorizeSource: id => allowed && scope.permits(id), validateAttachment: (id, ref) => blobs.requireReference(id, ref) } : { mode, authorizeSource: id => allowed && scope.permits(id), validateAttachment: (id, ref) => blobs.requireReference(id, ref) })
   database.query('INSERT INTO source_migrations VALUES (?,?,?,?,?)').run('copilot', 1, '{}', '', at)
-  const edit = <T>(action: () => T) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600000, guard: () => true }, action)
+  const edit = <T>(action: () => T) => scope.run({ accountId, authVersion: 0, expiresAt: Date.now() + 600000, guard: () => allowed }, action)
   const ready = async (id = crypto.randomUUID()) => { await edit(() => repository.createPrep({ prepId: id, userId: accountId, company: '合成公司', position: '合成岗位', jdText: '合成原 JD' })); await edit(() => repository.completePrep(id, accountId, copilotAcceptedResult())); return id }
   return { database, users, scope, accountId, blobs, repository, sync, edit, ready, revoke: () => { allowed = false }, revokeBeforeCommit: () => { lateRevoke = true }, task: (value: string | null, expected?: readonly SourceWriterFence[]) => { token = value; fences = expected } }
 }
@@ -351,4 +351,39 @@ test('an incomplete remote preparation never inherits another device running/err
   await synchronize()
   expect(await s.repository.getPrep(id, s.accountId)).toMatchObject({ status: 'prepared', progress: '', error: '', result: null, read_only: true })
   expect(await d.repository.getPrep(id, d.accountId)).toMatchObject({ status: 'error', error: '本机未知执行结果', read_only: false })
+})
+
+
+test('ASR final callbacks outside the HTTP scope retain the original source writer and reject its revocation', async () => {
+  const f = await fixture(), prepId = await f.ready(), live = realtime(f), sessionId = crypto.randomUUID(), events: Array<{ type: string }> = []
+  let asr: Parameters<CopilotDependencies['asr']['create']>[0] | undefined
+  live.deps.sourceScope = f.scope
+  live.deps.asr.create = input => { asr = input; return { async start() {}, async stop() {}, sendAudio() { return true } } }
+  expect(() => new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'missing-scope', signal: new AbortController().signal }, sessionId, async () => {})).toThrow('源写授权')
+  const connection = f.edit(() => new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'asr-scope', signal: new AbortController().signal }, sessionId, async event => { events.push(event) }))
+  try {
+    await connection.handle({ type: 'start', prep_id: prepId })
+    expect(f.scope.current()).toBeUndefined()
+    await asr!.onFinal('原 ASR 回调输入', 'hr')
+    await waitFor(async () => (await f.repository.loadSession(sessionId, f.accountId))!.outputs!.length === 2)
+    expect((await f.repository.loadSession(sessionId, f.accountId))!.conversation[0]!.text).toBe('原 ASR 回调输入')
+    const calls = live.calls.embedding
+    f.revoke()
+    await expect(Promise.resolve().then(() => asr!.onFinal('撤销后的输入', 'hr'))).rejects.toThrow('授权已失效')
+    expect((await f.repository.loadSession(sessionId, f.accountId))!.conversation).toHaveLength(1)
+    expect(live.calls.embedding).toBe(calls)
+  } finally { await connection.close() }
+})
+
+test('a stale new parent cannot cancel another valid realtime answer', async () => {
+  const f = await fixture(), prepId = await f.ready(), live = realtime(f), sessionId = crypto.randomUUID(), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  live.deps.ai.stream = async function* () { entered.resolve(); await release.promise; yield '有效原答案' }
+  const connection = new CopilotRealtimeService(live.deps).connect({ userId: f.accountId, requestId: 'bad-parent', signal: new AbortController().signal }, sessionId, async () => {})
+  try {
+    await f.edit(() => connection.handle({ type: 'start', prep_id: prepId }))
+    const first = f.edit(() => manual(connection, f, sessionId, '有效问题')); await entered.promise
+    await expect(f.edit(() => connection.handle({ type: 'manual', text: '错误父节点', message_id: crypto.randomUUID(), parent_message_id: null }))).rejects.toThrow('会话已变化')
+    release.resolve(); await first
+    expect((await f.repository.loadSession(sessionId, f.accountId))!.outputs!.find(output => output.kind === 'answer')).toMatchObject({ text: '有效原答案' })
+  } finally { release.resolve(); await connection.close() }
 })

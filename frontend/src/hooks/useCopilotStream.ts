@@ -1,9 +1,10 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { encodeCopilotAudio } from '@techspar/contracts';
+import { encodeCopilotAudio, CopilotSocketTicketSchema } from '@techspar/contracts';
 import { decodeCopilotEvent, type CopilotServerEvent } from '../api/events';
 import { CopilotAudioCapture, emptyAudioLevel } from '../lib/copilot-audio';
 import { isDesktopApp } from '../lib/desktop';
-import { getAuthToken, readSession } from '../lib/authSession';
+import { authFetch } from '../api/client';
+import { readSession } from '../lib/authSession';
 import { clearPendingCopilotMessage, readPendingCopilotMessage, savePendingCopilotMessage, type PendingCopilotMessage } from '../lib/pendingCopilotMessage';
 
 export type CopilotMessage = CopilotServerEvent;
@@ -18,6 +19,8 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
   const [pendingInput, setPendingInput] = useState<PendingCopilotMessage | null>(null);
   const [asrText, setAsrText] = useState({ hr: '', candidate: '' });
   const [levels, setLevels] = useState({ system: emptyAudioLevel(), microphone: emptyAudioLevel() });
+  const openingRef = useRef(false);
+  const connectEpoch = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
   const captureRef = useRef<CopilotAudioCapture | null>(null);
   const readyRef = useRef(false);
@@ -41,8 +44,8 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
     setAsrText({ hr: '', candidate: '' });
   }, []);
 
-  const connect = useCallback((sessionId: string) => {
-    if (!isDesktopApp() || (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN)) return;
+  const connect = useCallback(async (sessionId: string) => {
+    if (!isDesktopApp() || openingRef.current || (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN)) return;
     sessionIdRef.current = sessionId;
     const account = readSession()?.user.id;
     if (!account) { setAudioError('请登录后再发送发言'); return; }
@@ -55,8 +58,21 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
     readyRef.current = false;
     setAudioReady(false);
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const token = getAuthToken() || '';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/copilot/${sessionId}?token=${encodeURIComponent(token)}`);
+    const epoch = ++connectEpoch.current;
+    openingRef.current = true;
+    let ticket: string;
+    try {
+      const response = await authFetch(`/api/copilot/sessions/${encodeURIComponent(sessionId)}/ticket`, { method: 'POST' });
+      const body = await response.json();
+      if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : '实时连接授权失败');
+      ticket = CopilotSocketTicketSchema.parse(body).ticket;
+    } catch (error) {
+      if (connectEpoch.current === epoch) { openingRef.current = false; setAudioError(error instanceof Error ? error.message : '实时连接授权失败'); }
+      return;
+    }
+    if (connectEpoch.current !== epoch || manualClose.current || readSession()?.user.id !== account) return;
+    openingRef.current = false;
+    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/copilot/${encodeURIComponent(sessionId)}?ticket=${encodeURIComponent(ticket)}`);
     wsRef.current = ws;
     ws.onopen = () => {
       if (wsRef.current !== ws || manualClose.current) { ws.close(); return; }
@@ -166,6 +182,7 @@ export default function useCopilotStream({ prepId, onUpdate }: CopilotStreamOpti
   const confirmPendingInput = useCallback(() => { const input = pendingRef.current; if (input) sendInput(input.type, input.text, input); }, [sendInput]);
   const disconnect = useCallback(() => {
     manualClose.current = true;
+    connectEpoch.current++; openingRef.current = false;
     clearTimeout(reconnectTimer.current);
     stopListening();
     readyRef.current = false;

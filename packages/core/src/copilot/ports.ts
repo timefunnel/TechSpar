@@ -2,6 +2,7 @@ import type { IdGenerator } from '../account/ports.ts'
 import type { CandidateProfilePort, PersistentTaskDispatcher, TaskExecution } from '../interview/ports.ts'
 import type { TaskRecord } from '../interview/model.ts'
 import type { RequestContext } from '../kernel/context.ts'
+import type { SourceMutationScope } from '../kernel/source-unit-of-work.ts'
 import type { EmbeddingUseCases, ProviderSettingsRepository, TextGenerationUseCases } from '../provider/ports.ts'
 import type { ResumeUseCases } from '../resume/ports.ts'
 import type { VoiceRoleDetector } from '../voiceprint/ports.ts'
@@ -56,6 +57,7 @@ export interface CopilotRealtimeUseCases {
 }
 
 export type CopilotDependencies = {
+  sourceScope?: SourceMutationScope
   repository: CopilotRepository
   tasks: PersistentTaskDispatcher
   ids: IdGenerator

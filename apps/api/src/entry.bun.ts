@@ -31,7 +31,7 @@ import {
   SettingsOperationsService,
   type PlatformProviderConfig,
 } from '@techspar/core'
-import { BunCopilotRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunKnowledgeSourceRepository, BunPersonalAgentRepository, BunPersonalSourceRepository, BunProfileSourceRepository, BunProfileMemoryIndexRepository, BunResumeInterviewStateRepository, BunSessionSourceRepository, BunTaskRepository, BunTaskSourceAuthority, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, BunResumeSourceRepository, trainingPreferencesSource } from '@techspar/db'
+import { BunCopilotSourceRepository, BunDataMigrationRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunKnowledgeSourceRepository, BunPersonalAgentRepository, BunPersonalSourceRepository, BunProfileSourceRepository, BunProfileMemoryIndexRepository, BunResumeInterviewStateRepository, BunSessionSourceRepository, BunTaskRepository, BunTaskSourceAuthority, BunUsageRepository, BunUserRepository, BunWebSessionRepository, BunNativeGrantRepository, BunSyncRepository, BunSyncBlobRepository, BunTrainingPreferencesRepository, BunResumeSourceRepository, trainingPreferencesSource } from '@techspar/db'
 import {
   BcryptPasswordHasher,
   FileProviderSettingsRepository,
@@ -64,6 +64,7 @@ import { activateKnowledgeSource } from './boot/knowledge-source.ts'
 import { activatePersonalSource } from './boot/personal-source.ts'
 import { activateSessionSource } from './boot/session-source.ts'
 import { activateProfileSource } from './boot/profile-source.ts'
+import { activateCopilotSource } from './boot/copilot-source.ts'
 import { sourceWriterResolver } from './http/source-writer.ts'
 import { backupAlignmentSources } from './boot/sync-alignment-backup.ts'
 
@@ -100,10 +101,12 @@ const sessionStore: BunSessionSourceRepository = new BunSessionSourceRepository(
   () => syncHost.info().instanceId, () => sourceScope.current()?.task?.token ?? null, account => sourceScope.permits(account), account => syncHost.workspaceStatus(account).phase === 'aligning', () => sourceScope.current()?.task?.fences)
 const personalStore:BunPersonalSourceRepository=new BunPersonalSourceRepository(database,blobStore,{run:(account,keys,action)=>syncHost.sourceTransaction(account,keys,action)},account=>sourceScope.permits(account),account=>syncHost.workspaceStatus(account).phase==='aligning')
 const profileStore: BunProfileSourceRepository = new BunProfileSourceRepository(database, blobStore, { run: (account, keys, action) => syncHost.sourceTransaction(account, keys, action) }, () => syncHost.info().instanceId, () => sourceScope.current()?.task?.token ?? null)
-const taskAuthority = new BunTaskSourceAuthority(database, sourceScope, sessionStore, profileStore, (account, topic) => knowledgeStore.profileTopicName(account, topic))
+const copilotRepository: BunCopilotSourceRepository = new BunCopilotSourceRepository(database, blobStore, { run: (account, keys, action) => syncHost.sourceTransaction(account, keys, action) },
+  () => syncHost.info().instanceId, account => sourceScope.permits(account), account => syncHost.workspaceStatus(account).phase === 'aligning', () => sourceScope.current()?.task?.token ?? null, () => sourceScope.current()?.task?.fences)
+const taskAuthority = new BunTaskSourceAuthority(database, sourceScope, sessionStore, profileStore, (account, topic) => knowledgeStore.profileTopicName(account, topic), { copilot: copilotRepository, resumes: resumeStore })
 const taskRepository = new BunTaskRepository(database, () => new Date(), taskAuthority)
 taskRepository.initialize()
-const syncHost: BunSyncRepository = new BunSyncRepository(database, [trainingPreferencesSource, ...resumeStore.sources, ...knowledgeStore.sources, ...sessionStore.sources, ...personalStore.sources, ...profileStore.sources], process.env.TECHSPAR_DESKTOP_MODE === '1'
+const syncHost: BunSyncRepository = new BunSyncRepository(database, [trainingPreferencesSource, ...resumeStore.sources, ...knowledgeStore.sources, ...sessionStore.sources, ...personalStore.sources, ...profileStore.sources, ...copilotRepository.sources], process.env.TECHSPAR_DESKTOP_MODE === '1'
   ? { mode: 'replica', authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) }
   : { mode: 'server', authorize: principal => nativeGrants?.validPrincipal(principal) ?? false, authorizeSource: account => sourceScope.permits(account), validateAttachment: (account, reference) => blobStore.requireReference(account, reference) })
 if (config.webAuthentication) nativeGrants = new BunNativeGrantRepository(database,
@@ -116,6 +119,7 @@ await activateKnowledgeSource({ dataDir: config.dataDir, repository: knowledgeSt
 await activateSessionSource({ dataDir: config.dataDir, repository: sessionStore, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 await activatePersonalSource({dataDir:config.dataDir,repository:personalStore,sync:syncHost,allowLegacyMigration:config.allowSourceMigration})
 await activateProfileSource({ dataDir: config.dataDir, repository: profileStore, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
+await activateCopilotSource({ dataDir: config.dataDir, repository: copilotRepository, sync: syncHost, allowLegacyMigration: config.allowSourceMigration })
 const desktop = process.env.TECHSPAR_DESKTOP_MODE === '1'
 const workspace = desktop ? new SyncWorkspaceService(syncHost, (identity, assertActive) => new SidecarSyncTransport({
   origin: process.env.TECHSPAR_SYNC_HOST_ORIGIN ?? '', capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '',
@@ -188,11 +192,9 @@ const sessionIds = { next: () => crypto.randomUUID() }
 const interview = new InterviewService({ sessions, states: interviewStates, tasks: taskQueue, ids: sessionIds, ai, resume, knowledge: knowledgeIndex, knowledgeStore, settings: settingsRepository, profile })
 const drill = new DrillLearningService({ sessions, ids: sessionIds, ai, knowledge: knowledgeIndex, knowledgeStore, profile })
 const recording = new RecordingService({ sessions, tasks: taskQueue, ids: sessionIds, ai, profile, transcription: new LongTranscriptionService(settingsRepository, new DashScopeLongAsrDriver()) })
-const copilotRepository = new BunCopilotRepository(database)
-copilotRepository.initialize()
 const voiceprint = new VoiceprintService(new EncryptedFileVoiceprintRepository(config.dataDir, config.voiceprintEncryptionKey), new TencentVoiceprintDriverFactory())
 const copilotAi = new AiService(settingsRepository, platform, quota, chatDrivers, config.copilotLlm)
-const copilotDependencies = { repository: copilotRepository, tasks: taskQueue, ids: new ShortUuidGenerator(), ai: copilotAi, embeddings, profile, resume, settings: settingsRepository, search: new TavilyWebSearchDriver(), asr: new QwenStreamingAsrFactory(), asrConfig: config.copilotAsr }
+const copilotDependencies = { sourceScope, repository: copilotRepository, tasks: taskQueue, ids: new ShortUuidGenerator(), ai: copilotAi, embeddings, profile, resume, settings: settingsRepository, search: new TavilyWebSearchDriver(), asr: new QwenStreamingAsrFactory(), asrConfig: config.copilotAsr }
 const copilotPrep = new CopilotPrepService(copilotDependencies)
 const copilotRealtime = new CopilotRealtimeService(copilotDependencies)
 const migration = new DataMigrationService({ codec: new TarGzipArchiveCodec(), database: new BunDataMigrationRepository(config.dbPath), files: new FileMigrationStore(config.dataDir, config.voiceprintEncryptionKey, true, true, true, true, true), users, training: trainingPreferences,
@@ -211,6 +213,7 @@ await taskQueue.start()
 const { upgradeWebSocket, websocket } = createBunWebSocket()
 const app = createApp({ auth, registration, settings, settingsOperations, quota, tokens, knowledge, resume, interview, drill, profile, personalAgent, migration, recording, copilotPrep, copilotRealtime, websocketUpgrade: upgradeWebSocket, voiceprint,
   ...(webSessions ? { browserAuthentication: { sessions: webSessions, origin: config.webAuthentication!.origin }, nativeAuthorization, syncServer: syncHost, syncBlobs: blobStore } : {}),
+  ...(desktop ? { localOrigin: () => `http://${config.host}:${server.port}` } : {}),
   ...(workspace ? { privateSync: { workspace, capability: process.env.TECHSPAR_PRIVATE_SYNC_CAPABILITY ?? '', expectedHost: () => `${config.host}:${server.port}` } } : {}),
   sourceMutation: { scope: sourceScope, writer: sourceWriterResolver(webSessions ? { mode: 'cookie', sessions: webSessions } : { mode: 'bearer', tokens: localTokens! }) },
   extendRoutes: (instance) => extensions.routes?.(instance, extensionContext), webDir: config.webDir })
