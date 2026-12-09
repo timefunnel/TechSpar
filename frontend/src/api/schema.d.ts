@@ -331,6 +331,28 @@ export interface paths {
                                 /** @default false */
                                 use_platform: boolean;
                             };
+                            llm_profiles?: {
+                                id: string;
+                                name: string;
+                                settings: {
+                                    /** @default  */
+                                    api_base: string;
+                                    /** @default  */
+                                    api_key: string;
+                                    /** @default  */
+                                    model: string;
+                                    /** @default 0.7 */
+                                    temperature: number;
+                                    /**
+                                     * @default generic
+                                     * @enum {string}
+                                     */
+                                    compatibility: "generic" | "deepseek";
+                                    /** @default false */
+                                    use_platform: boolean;
+                                };
+                            }[];
+                            active_llm_profile?: string;
                             /**
                              * @default {
                              *       "backend": "",
@@ -462,6 +484,28 @@ export interface paths {
                             /** @default false */
                             use_platform?: boolean;
                         };
+                        llm_profiles?: {
+                            id: string;
+                            name: string;
+                            settings: {
+                                /** @default  */
+                                api_base?: string;
+                                /** @default  */
+                                api_key?: string;
+                                /** @default  */
+                                model?: string;
+                                /** @default 0.7 */
+                                temperature?: number;
+                                /**
+                                 * @default generic
+                                 * @enum {string}
+                                 */
+                                compatibility?: "generic" | "deepseek";
+                                /** @default false */
+                                use_platform?: boolean;
+                            };
+                        }[];
+                        active_llm_profile?: string;
                         /**
                          * @default {
                          *       "backend": "",

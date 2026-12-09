@@ -67,6 +67,13 @@ export const LlmSettingsSchema = z.object({
   use_platform: z.boolean().default(false),
 })
 
+/** 一套 LLM 配置档。id/name 供前端列表展示与切换，settings 是该档的完整配置。 */
+export const LlmProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  settings: LlmSettingsSchema,
+})
+
 export const EmbeddingSettingsSchema = z.object({
   backend: z.enum(['', 'api', 'local']).default(''),
   api_base: z.string().default(''),
@@ -95,6 +102,10 @@ export const TrainingSettingsSchema = z.object({
 export const ProviderStatusSchema = z.object({ llm: z.boolean(), embedding: z.boolean() })
 export const SettingsViewSchema = z.object({
   llm: LlmSettingsSchema,
+  /** LLM 配置档列表。GET 响应总是填全；PUT 请求体里可选，用于区分「未传」与「传了」。 */
+  llm_profiles: z.array(LlmProfileSchema).optional(),
+  /** 当前激活配置档的 id。可选的原因同 llm_profiles。 */
+  active_llm_profile: z.string().optional(),
   embedding: EmbeddingSettingsSchema.default(EmbeddingSettingsSchema.parse({})),
   services: ServiceSettingsSchema.default(ServiceSettingsSchema.parse({})),
   system: SystemSettingsSchema.default({ allow_registration: false }),

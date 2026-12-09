@@ -1,6 +1,8 @@
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import {
+  DEFAULT_LLM_PROFILE_ID,
+  DEFAULT_LLM_PROFILE_NAME,
   defaultTrainingSettings,
   emptyServiceSettings,
   normalizeEmbeddingSettings,
@@ -40,6 +42,33 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
   }
 }
 
+/**
+ * 读取时的配置档迁移,只影响返回结果、不落盘,旧数据永不丢:
+ * - 文件有 llm 且无 llm_profiles → 合成一个默认档并激活它。
+ * - 有 llm_profiles → 过滤非法条目(缺 id / name / settings 的丢弃),
+ *   active_llm_profile 缺失或指向不存在的 id 时回退第一个。
+ */
+function migrateLlmProfiles(value: Partial<StoredProviderSettings> | undefined): Pick<StoredProviderSettings, 'llm_profiles' | 'active_llm_profile'> {
+  if (!Array.isArray(value?.llm_profiles)) {
+    if (!value?.llm) return {}
+    return {
+      llm_profiles: [{ id: DEFAULT_LLM_PROFILE_ID, name: DEFAULT_LLM_PROFILE_NAME, settings: value.llm }],
+      active_llm_profile: DEFAULT_LLM_PROFILE_ID,
+    }
+  }
+  const profiles = value.llm_profiles.filter(
+    (profile) =>
+      Boolean(profile) && typeof profile === 'object' &&
+      typeof profile.id === 'string' && profile.id !== '' &&
+      typeof profile.name === 'string' && profile.name.trim() !== '' &&
+      Boolean(profile.settings) && typeof profile.settings === 'object',
+  )
+  if (!profiles.length) return {}
+  const requested = value?.active_llm_profile
+  const activeId = requested && profiles.some((profile) => profile.id === requested) ? requested : profiles[0].id
+  return { llm_profiles: profiles, active_llm_profile: activeId }
+}
+
 export class FileProviderSettingsRepository implements ProviderSettingsRepository {
   constructor(private readonly dataDir: string) {}
 
@@ -53,6 +82,7 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
       ...(value?.llm ? { llm: value.llm } : {}),
       ...(value?.embedding ? { embedding: normalizeEmbeddingSettings(value.embedding) } : {}),
       services: value?.services || emptyServiceSettings(),
+      ...migrateLlmProfiles(value),
     }
   }
 
@@ -61,6 +91,9 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
       ...(value.llm ? { llm: value.llm } : {}),
       ...(value.embedding ? { embedding: normalizeEmbeddingSettings(value.embedding) } : {}),
       services: value.services,
+      ...(value.llm_profiles?.length
+        ? { llm_profiles: value.llm_profiles, ...(value.active_llm_profile ? { active_llm_profile: value.active_llm_profile } : {}) }
+        : {}),
     })
   }
 

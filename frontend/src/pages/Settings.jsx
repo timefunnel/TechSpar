@@ -19,6 +19,8 @@ import {
   KeyRound,
   Plug,
   XCircle,
+  Plus,
+  Pencil,
 } from "lucide-react";
 import {
   getSettings,
@@ -78,6 +80,14 @@ export default function Settings() {
   const [numQuestions, setNumQuestions] = useState(10);
   const [divergence, setDivergence] = useState(3);
   const [showKey, setShowKey] = useState(false);
+
+  // LLM 配置档：多套配置并存，下方表单编辑「当前选中档」的 settings
+  const [llmProfiles, setLlmProfiles] = useState([]); // [{ id, name, settings }]
+  const [activeProfileId, setActiveProfileId] = useState("");
+  const [renamingId, setRenamingId] = useState(null); // 正在内联重命名的档 id
+  const [renameDraft, setRenameDraft] = useState("");
+  // 切换/新建/删除档时的内联确认条：null | { message, confirmLabel, saveFirst, run }
+  const [profileConfirm, setProfileConfirm] = useState(null);
 
   // 连接测试结果：null | { status: "testing" | "ok" | "fail", error? }
   const [llmTest, setLlmTest] = useState(null);
@@ -157,17 +167,36 @@ export default function Settings() {
   const [migrationMessage, setMigrationMessage] = useState("");
   const [migrationError, setMigrationError] = useState("");
   const importFileInputRef = useRef(null);
+  // 确认条「保存并切换/新建」的重入锁：快速双击时阻止并发发出两次保存
+  const profileConfirmBusy = useRef(false);
 
   useEffect(() => {
     getSettings()
       .then((data) => {
-        setApiBase(data.llm.api_base || "");
-        setApiKey(data.llm.api_key || "");
-        setModel(data.llm.model || "");
-        setCompatibility(data.llm.compatibility || "generic");
-        setTemperature(data.llm.temperature ?? 0.7);
+        // LLM 配置档：新服务端返回 llm_profiles / active_llm_profile；
+        // 旧服务端没返回时退化为单档「默认」，settings 取 data.llm，不报错。
+        const rawProfiles = Array.isArray(data.llm_profiles)
+          ? data.llm_profiles.filter((p) => p && p.id && p.name)
+          : [];
+        const profiles =
+          rawProfiles.length > 0
+            ? rawProfiles.map((p) => ({ id: p.id, name: p.name, settings: p.settings || {} }))
+            : [{ id: "default", name: "默认", settings: data.llm || {} }];
+        const requestedActive =
+          typeof data.active_llm_profile === "string" ? data.active_llm_profile : "";
+        const activeId = profiles.some((p) => p.id === requestedActive)
+          ? requestedActive
+          : profiles[0].id;
+        const activeSettings = profiles.find((p) => p.id === activeId).settings;
+        setLlmProfiles(profiles);
+        setActiveProfileId(activeId);
+        setApiBase(activeSettings.api_base || "");
+        setApiKey(activeSettings.api_key || "");
+        setModel(activeSettings.model || "");
+        setCompatibility(activeSettings.compatibility || "generic");
+        setTemperature(activeSettings.temperature ?? 0.7);
         setPlatformLlm(Boolean(data.platform?.llm));
-        setUsePlatform(data.source === "platform");
+        setUsePlatform(Boolean(activeSettings.use_platform));
         const emb = data.embedding || {};
         setEmbBackend(emb.backend || "");
         setEmbApiBase(emb.api_base || "");
@@ -363,12 +392,202 @@ export default function Settings() {
   // 禁用的输入框浏览器也不会往里自动填。
   const ownLlmDisabled = llmSource === "platform";
 
+  // ── LLM 配置档管理 ──
+  // 表单字段编辑的是当前选中档的 settings；llmFormDirty 用于在切换/新建/删除前
+  // 判断是否存在未保存修改，避免静默丢弃。
+  const normalizeLlmSettingsForm = (s) => ({
+    api_base: s.api_base || "",
+    api_key: s.api_key || "",
+    model: s.model || "",
+    compatibility: s.compatibility || "generic",
+    temperature: s.temperature ?? 0.7,
+    use_platform: Boolean(s.use_platform),
+  });
+  const currentLlmSettings = normalizeLlmSettingsForm({
+    api_base: apiBase,
+    api_key: apiKey,
+    model,
+    compatibility,
+    temperature,
+    use_platform: usePlatform,
+  });
+  const currentProfile = llmProfiles.find((p) => p.id === activeProfileId) || null;
+  const llmFormDirty =
+    Boolean(currentProfile) &&
+    JSON.stringify(normalizeLlmSettingsForm(currentProfile.settings)) !==
+      JSON.stringify(currentLlmSettings);
+
+  const applyLlmSettingsToForm = (settings) => {
+    const s = normalizeLlmSettingsForm(settings);
+    setApiBase(s.api_base);
+    setApiKey(s.api_key);
+    setModel(s.model);
+    setCompatibility(s.compatibility);
+    setTemperature(s.temperature);
+    setUsePlatform(s.use_platform);
+  };
+
+  const newLlmProfileId = () => {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    // 非安全上下文（http 局域网部署）没有 randomUUID，退化为时间戳 + 随机串
+    return `llm-profile-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
+  // 重命名草稿尚未点「确定」时，保存/切换/新建/删除会顺带提交它，避免草稿被静默丢弃；
+  // 草稿 trim 后为空视为取消（与 commitRename 一致），保留原名。
+  const withPendingRename = (list) => {
+    if (!renamingId) return list;
+    const name = renameDraft.trim();
+    if (!name) return list;
+    return list.map((p) => (p.id === renamingId ? { ...p, name } : p));
+  };
+
+  const handleSelectProfile = (id) => {
+    if (id === activeProfileId) return;
+    const target = llmProfiles.find((p) => p.id === id);
+    if (!target) return;
+    const run = () => {
+      setLlmProfiles((prev) => withPendingRename(prev));
+      setActiveProfileId(id);
+      applyLlmSettingsToForm(target.settings);
+      setLlmTest(null);
+      setRenamingId(null);
+    };
+    if (llmFormDirty) {
+      setProfileConfirm({
+        message: `当前配置「${currentProfile?.name || ""}」有未保存的修改，切换到「${target.name}」会丢弃这些修改；可以先保存再切换。保存后还需再点一次「保存」，切换才在服务端生效。`,
+        confirmLabel: "保存并切换",
+        saveFirst: true,
+        run,
+      });
+      return;
+    }
+    run();
+  };
+
+  const handleCreateProfile = () => {
+    // 自动取不重复的名字：配置 2、配置 3……
+    const existingNames = new Set(llmProfiles.map((p) => p.name));
+    let n = 2;
+    while (existingNames.has(`配置 ${n}`)) n += 1;
+    const existingIds = new Set(llmProfiles.map((p) => p.id));
+    let id = newLlmProfileId();
+    while (existingIds.has(id)) id = newLlmProfileId();
+    const profile = {
+      id,
+      name: `配置 ${n}`,
+      settings: {
+        api_base: "",
+        api_key: "",
+        model: "",
+        temperature: 0.7,
+        compatibility: "generic",
+        use_platform: false,
+      },
+    };
+    const run = () => {
+      setLlmProfiles((prev) => [...withPendingRename(prev), profile]);
+      setActiveProfileId(id);
+      applyLlmSettingsToForm(profile.settings);
+      setLlmTest(null);
+      setRenamingId(null);
+    };
+    if (llmFormDirty) {
+      setProfileConfirm({
+        message: `当前配置「${currentProfile?.name || ""}」有未保存的修改，新建配置会丢弃这些修改；可以先保存再新建。新建后还需再点一次「保存」，新配置才在服务端生效。`,
+        confirmLabel: "保存并新建",
+        saveFirst: true,
+        run,
+      });
+      return;
+    }
+    run();
+  };
+
+  const handleDeleteProfile = () => {
+    if (llmProfiles.length <= 1 || !currentProfile) return;
+    const target = currentProfile;
+    const next = llmProfiles.find((p) => p.id !== target.id);
+    if (!next) return;
+    const run = () => {
+      setLlmProfiles((prev) => withPendingRename(prev).filter((p) => p.id !== target.id));
+      setActiveProfileId(next.id);
+      applyLlmSettingsToForm(next.settings);
+      setLlmTest(null);
+      setRenamingId(null);
+    };
+    setProfileConfirm({
+      message: llmFormDirty
+        ? `「${target.name}」有未保存的修改，删除它会一并丢弃这些修改。确定删除吗？`
+        : `确定删除配置「${target.name}」吗？删除后「${next.name}」会成为当前配置。`,
+      confirmLabel: "删除",
+      saveFirst: false,
+      run,
+    });
+  };
+
+  const handleProfileConfirm = async () => {
+    if (!profileConfirm || profileConfirmBusy.current) return;
+    const { saveFirst, run } = profileConfirm;
+    setProfileConfirm(null);
+    if (!saveFirst) {
+      run();
+      return;
+    }
+    // 保存失败时不执行后续切换/新建，错误已写入 error
+    profileConfirmBusy.current = true;
+    try {
+      const ok = await handleSave();
+      if (!ok) return;
+    } finally {
+      profileConfirmBusy.current = false;
+    }
+    run();
+  };
+
+  const startRename = () => {
+    if (!currentProfile) return;
+    setRenamingId(currentProfile.id);
+    setRenameDraft(currentProfile.name);
+  };
+
+  // 新名 trim 后为空视为取消，保留原名（服务端要求 name 非空）
+  const commitRename = () => {
+    const name = renameDraft.trim();
+    if (name) {
+      setLlmProfiles((prev) =>
+        prev.map((p) => (p.id === renamingId ? { ...p, name } : p))
+      );
+    }
+    setRenamingId(null);
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setError("");
     try {
+      // 配置档整表替换：当前编辑档取表单值，其余档取已保存值；
+      // 待确认的重命名草稿一并提交；
+      // 提交的 active_llm_profile 一定在提交的列表内，否则服务端会 400。
+      const profiles = withPendingRename(llmProfiles).map((p) =>
+        p.id === activeProfileId
+          ? { id: p.id, name: p.name, settings: currentLlmSettings }
+          : { ...p }
+      );
+      if (profiles.length === 0) {
+        setError("保存失败: 至少需要保留一个 LLM 配置档");
+        return false;
+      }
+      const activeId = profiles.some((p) => p.id === activeProfileId)
+        ? activeProfileId
+        : profiles[0].id;
+      const activeSettings = profiles.find((p) => p.id === activeId).settings;
       const res = await updateSettings({
-        llm: { api_base: apiBase, api_key: apiKey, model, compatibility, temperature, use_platform: usePlatform },
+        llm: activeSettings,
+        llm_profiles: profiles,
+        active_llm_profile: activeId,
         embedding: {
           backend: embBackend,
           api_base: embApiBase,
@@ -390,6 +609,10 @@ export default function Settings() {
         system: { allow_registration: allowRegistration },
         training: { num_questions: numQuestions, divergence },
       });
+      // 同步基线：保存成功后表单与档内 settings 一致，dirty 判定归零；
+      // 重命名草稿已随本次保存提交，关闭重命名输入
+      setLlmProfiles(profiles);
+      setRenamingId(null);
       if (res?.embedding_changed) {
         setNeedsReindex(true);
         setReindexDone(false);
@@ -397,8 +620,10 @@ export default function Settings() {
       }
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
+      return true;
     } catch (err) {
       setError("保存失败: " + err.message);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -538,6 +763,118 @@ export default function Settings() {
               {platformLlm
                 ? "选择这个账号用谁的 key。配置只对你生效，更改后立即生效。"
                 : "你自己的 LLM，仅对你生效。本部署没有共享 key，这里必须填你自己的；更改后立即生效。"}
+            </div>
+
+            {/* LLM 配置档：多套配置并存；下方表单编辑当前选中档，保存后「生效中」的档被使用 */}
+            <div className="mb-6">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <Label className={labelClass}>配置档</Label>
+                <Button variant="outline" size="sm" onClick={handleCreateProfile}>
+                  <Plus size={13} /> 新建配置
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {llmProfiles.map((p) => {
+                  const selected = p.id === activeProfileId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectProfile(p.id)}
+                      className={cn(
+                        "flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] transition-colors",
+                        selected
+                          ? "border-primary bg-primary/5 font-medium text-primary"
+                          : "border-border/70 text-dim hover:bg-hover/60 hover:text-text"
+                      )}
+                    >
+                      {selected && <Check size={13} className="shrink-0" />}
+                      <span className="max-w-[160px] truncate">{p.name}</span>
+                      {selected && (
+                        <span className="text-[11px] font-normal text-dim">生效中</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {renamingId ? (
+                  <>
+                    <Input
+                      className="h-9 w-[200px] rounded-xl text-[13px]"
+                      value={renameDraft}
+                      autoFocus
+                      placeholder="配置名称"
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") commitRename();
+                        if (e.key === "Escape") setRenamingId(null);
+                      }}
+                    />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!renameDraft.trim()}
+                      onClick={commitRename}
+                    >
+                      确定
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setRenamingId(null)}>
+                      取消
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!currentProfile}
+                      onClick={startRename}
+                    >
+                      <Pencil size={13} /> 重命名
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="text-red"
+                      disabled={llmProfiles.length <= 1}
+                      onClick={handleDeleteProfile}
+                    >
+                      <Trash2 size={13} /> 删除
+                    </Button>
+                  </>
+                )}
+              </div>
+              <div className="mt-2 text-[12px] leading-relaxed text-dim/70">
+                下方表单编辑的是当前选中配置档的设置；点击页面底部「保存」后，标记「生效中」的配置档才会被所有 LLM 调用使用。
+              </div>
+              {profileConfirm && (
+                <div className="mt-3 rounded-lg border border-amber-400/40 bg-amber-400/8 px-3 py-3">
+                  <div className="mb-2.5 flex items-start gap-2 text-[13px]">
+                    <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-500" />
+                    <span>{profileConfirm.message}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={saving}
+                      onClick={() => setProfileConfirm(null)}
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      variant="gradient"
+                      size="sm"
+                      disabled={saving}
+                      onClick={handleProfileConfirm}
+                    >
+                      {saving && <Loader2 size={13} className="animate-spin" />}
+                      {profileConfirm.confirmLabel}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {platformLlm && (

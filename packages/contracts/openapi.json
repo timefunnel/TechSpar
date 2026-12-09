@@ -2989,6 +2989,65 @@
                         }
                       }
                     },
+                    "llm_profiles": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "settings": {
+                            "type": "object",
+                            "properties": {
+                              "api_base": {
+                                "type": "string",
+                                "default": ""
+                              },
+                              "api_key": {
+                                "type": "string",
+                                "default": ""
+                              },
+                              "model": {
+                                "type": "string",
+                                "default": ""
+                              },
+                              "temperature": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2,
+                                "default": 0.7
+                              },
+                              "compatibility": {
+                                "type": "string",
+                                "enum": [
+                                  "generic",
+                                  "deepseek"
+                                ],
+                                "default": "generic"
+                              },
+                              "use_platform": {
+                                "type": "boolean",
+                                "default": false
+                              }
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "settings"
+                        ]
+                      }
+                    },
+                    "active_llm_profile": {
+                      "type": "string"
+                    },
                     "embedding": {
                       "type": "object",
                       "properties": {
@@ -3220,6 +3279,65 @@
                         "default": false
                       }
                     }
+                  },
+                  "llm_profiles": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "settings": {
+                          "type": "object",
+                          "properties": {
+                            "api_base": {
+                              "type": "string",
+                              "default": ""
+                            },
+                            "api_key": {
+                              "type": "string",
+                              "default": ""
+                            },
+                            "model": {
+                              "type": "string",
+                              "default": ""
+                            },
+                            "temperature": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2,
+                              "default": 0.7
+                            },
+                            "compatibility": {
+                              "type": "string",
+                              "enum": [
+                                "generic",
+                                "deepseek"
+                              ],
+                              "default": "generic"
+                            },
+                            "use_platform": {
+                              "type": "boolean",
+                              "default": false
+                            }
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "settings"
+                      ]
+                    }
+                  },
+                  "active_llm_profile": {
+                    "type": "string"
                   },
                   "embedding": {
                     "type": "object",

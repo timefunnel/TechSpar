@@ -20,6 +20,12 @@ export type LlmSettings = {
   use_platform: boolean
 }
 
+/** 一套 LLM 配置档。旧数据迁移时由单配置 llm 合成默认档。 */
+export type LlmProfile = { id: string; name: string; settings: LlmSettings }
+
+export const DEFAULT_LLM_PROFILE_ID = 'default'
+export const DEFAULT_LLM_PROFILE_NAME = '默认'
+
 export type EmbeddingSettings = {
   backend: '' | 'api' | 'local'
   api_base: string
@@ -54,6 +60,10 @@ export type ProviderStatus = { llm: boolean; embedding: boolean }
 
 export type SettingsView = {
   llm: LlmSettings
+  /** 全部 LLM 配置档。GET 响应总是填全,服务保证至少有一档。 */
+  llm_profiles: LlmProfile[]
+  /** 当前激活配置档的 id。 */
+  active_llm_profile: string
   embedding: EmbeddingSettings
   services: ServiceSettings
   system: SystemSettings
@@ -66,6 +76,15 @@ export type SettingsView = {
   /** 此刻实际在用谁的 key。用户判断"会不会消耗额度"只看这个。 */
   source: ProviderSource
   last_reindex_at: string
+}
+
+/**
+ * 设置更新的输入。配置档字段可选:旧客户端不传时保持现有配置档,只更新激活档的 settings;
+ * 传了则整表替换。契约层 SettingsViewSchema 的可选性与此对应。
+ */
+export type SettingsUpdateInput = Omit<SettingsView, 'llm_profiles' | 'active_llm_profile'> & {
+  llm_profiles?: LlmProfile[]
+  active_llm_profile?: string
 }
 
 export type ResolvedLlmConfig = LlmSettings & { source: ProviderSource }

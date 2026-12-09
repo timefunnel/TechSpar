@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -138,6 +138,215 @@ describe('settings persistence', () => {
     })
     expect((await repository.loadProvider('legacy')).embedding?.local_model).toBe(DEFAULT_EMBEDDING_MODEL)
     expect(JSON.parse(await readFile(join(data, 'users/legacy/provider.json'), 'utf8')).embedding.local_model).toBe(DEFAULT_EMBEDDING_MODEL)
+  })
+})
+
+describe('provider file profile migration', () => {
+  let root = ''
+  afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); root = '' })
+
+  const services = { dashscope_api_key: '', tavily_api_key: '', oss_access_key_id: '', oss_access_key_secret: '', oss_bucket: '', oss_endpoint: '' }
+  const legacyLlm = { api_base: 'https://example.test/v1', api_key: 'key', model: 'model', temperature: 0.5, compatibility: 'deepseek' as const, use_platform: false }
+  const profiles = [
+    { id: 'a', name: '生产', settings: legacyLlm },
+    { id: 'b', name: '测试', settings: { ...legacyLlm, api_key: 'key2', model: 'model2' } },
+  ]
+
+  async function seedFile(data: string, userId: string, file: Record<string, unknown>): Promise<string> {
+    await mkdir(join(data, 'users', userId), { recursive: true })
+    const path = join(data, 'users', userId, 'provider.json')
+    await writeFile(path, JSON.stringify(file), 'utf8')
+    return path
+  }
+
+  test('synthesizes a default profile for legacy single-config files without rewriting them', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const data = join(root, 'data')
+    const repository = new FileProviderSettingsRepository(data)
+    const path = await seedFile(data, 'legacy', { llm: legacyLlm, services })
+    const stored = await repository.loadProvider('legacy')
+    expect(stored.llm_profiles).toEqual([{ id: 'default', name: '默认', settings: legacyLlm }])
+    expect(stored.active_llm_profile).toBe('default')
+    // 迁移只发生在读取时,文件本身不被改写
+    expect(JSON.parse(await readFile(path, 'utf8'))).not.toHaveProperty('llm_profiles')
+  })
+
+  test('round-trips profiles and the active id through save and load', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const data = join(root, 'data')
+    const repository = new FileProviderSettingsRepository(data)
+    await repository.saveProvider('u1', { llm: profiles[1].settings, llm_profiles: profiles, active_llm_profile: 'b', services })
+    const stored = await repository.loadProvider('u1')
+    expect(stored.llm_profiles).toEqual(profiles)
+    expect(stored.active_llm_profile).toBe('b')
+    expect(stored.llm).toEqual(profiles[1].settings)
+    const file = JSON.parse(await readFile(join(data, 'users', 'u1', 'provider.json'), 'utf8'))
+    expect(file).toMatchObject({ llm: profiles[1].settings, llm_profiles: profiles, active_llm_profile: 'b' })
+  })
+
+  test('falls back to the first profile when active_llm_profile is missing or stale', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const data = join(root, 'data')
+    const repository = new FileProviderSettingsRepository(data)
+    await seedFile(data, 'u2', { llm_profiles: profiles, services })
+    expect((await repository.loadProvider('u2')).active_llm_profile).toBe('a')
+    await seedFile(data, 'u2', { llm_profiles: profiles, active_llm_profile: 'gone', services })
+    expect((await repository.loadProvider('u2')).active_llm_profile).toBe('a')
+  })
+
+  test('drops entries missing id, name, or settings', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const data = join(root, 'data')
+    const repository = new FileProviderSettingsRepository(data)
+    await seedFile(data, 'u3', {
+      llm_profiles: [
+        profiles[0],
+        { id: '', name: '空 id', settings: legacyLlm },
+        { name: '无 id', settings: legacyLlm },
+        { id: 'c', name: '   ', settings: legacyLlm },
+        { id: 'd', name: '无 settings' },
+      ],
+      services,
+    })
+    const stored = await repository.loadProvider('u3')
+    expect(stored.llm_profiles).toEqual([profiles[0]])
+    expect(stored.active_llm_profile).toBe('a')
+  })
+})
+
+describe('llm profile settings service', () => {
+  let root = ''
+  afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); root = '' })
+
+  const services = { dashscope_api_key: '', tavily_api_key: '', oss_access_key_id: '', oss_access_key_secret: '', oss_bucket: '', oss_endpoint: '' }
+  const legacyLlm = { api_base: 'https://example.test/v1', api_key: 'key', model: 'model', temperature: 0.5, compatibility: 'deepseek' as const, use_platform: false }
+
+  function makeService(dataDir: string) {
+    const repository = new FileProviderSettingsRepository(dataDir)
+    const users: UserRepository = {
+      async findByEmail() { return undefined },
+      async findById() { return undefined },
+      async create() { throw new Error('not used') },
+      async updatePassword() {},
+    }
+    const service = new SettingsService(repository, users, { async invalidateUser() {}, resetEmbeddingClient() {} }, emptyPlatform, { allowRegistration: false })
+    const context = { requestId: 'test', userId: 'user', signal: new AbortController().signal }
+    return { repository, service, context }
+  }
+
+  test('get() exposes the profile list and resolves llm from the active profile', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', {
+      llm: { ...legacyLlm, api_key: 'key2', model: 'model2' },
+      llm_profiles: [
+        { id: 'a', name: '生产', settings: legacyLlm },
+        { id: 'b', name: '测试', settings: { ...legacyLlm, api_key: 'key2', model: 'model2' } },
+      ],
+      active_llm_profile: 'b',
+      services,
+    })
+    const view = await service.get(context)
+    expect(view.llm_profiles).toHaveLength(2)
+    expect(view.active_llm_profile).toBe('b')
+    expect(view.llm).toMatchObject({ api_key: 'key2', model: 'model2', temperature: 0.5, compatibility: 'deepseek' })
+  })
+
+  test('get() synthesizes a default profile from legacy-only storage', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', { llm: legacyLlm, services })
+    const view = await service.get(context)
+    expect(view.llm_profiles).toEqual([{ id: 'default', name: '默认', settings: legacyLlm }])
+    expect(view.active_llm_profile).toBe('default')
+    expect(view.llm).toMatchObject(legacyLlm)
+  })
+
+  test('update() replaces the profile list and switches the active profile', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', { llm: legacyLlm, llm_profiles: [{ id: 'a', name: '生产', settings: legacyLlm }], active_llm_profile: 'a', services })
+    const current = await service.get(context)
+    await service.update(context, {
+      ...current,
+      llm: { ...legacyLlm, api_key: 'ignored', model: 'ignored' },
+      llm_profiles: [
+        { id: 'a', name: '生产改', settings: legacyLlm },
+        { id: 'c', name: '新配置', settings: { ...legacyLlm, api_key: 'key3', model: 'model3' } },
+      ],
+      active_llm_profile: 'c',
+    })
+    const view = await service.get(context)
+    expect(view.llm_profiles.map((profile) => profile.id)).toEqual(['a', 'c'])
+    expect(view.active_llm_profile).toBe('c')
+    // 此分支忽略 value.llm,激活档的 settings 才写入 llm 兼容字段
+    expect(view.llm).toMatchObject({ api_key: 'key3', model: 'model3' })
+  })
+
+  test('update() keeps the old active profile when no active id is sent', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', { llm: legacyLlm, llm_profiles: [{ id: 'a', name: '生产', settings: legacyLlm }], active_llm_profile: 'a', services })
+    const { active_llm_profile: _active, ...body } = await service.get(context)
+    await service.update(context, { ...body, llm_profiles: [{ id: 'b', name: '测试', settings: legacyLlm }, { id: 'a', name: '生产', settings: legacyLlm }] })
+    const view = await service.get(context)
+    expect(view.active_llm_profile).toBe('a')
+    expect(view.llm_profiles.map((profile) => profile.id)).toEqual(['b', 'a'])
+  })
+
+  test('update() falls back to the first profile when the old active id is gone', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', { llm: legacyLlm, llm_profiles: [{ id: 'a', name: '生产', settings: legacyLlm }], active_llm_profile: 'a', services })
+    const { active_llm_profile: _active, ...body } = await service.get(context)
+    await service.update(context, { ...body, llm_profiles: [{ id: 'b', name: '测试', settings: legacyLlm }] })
+    expect((await service.get(context)).active_llm_profile).toBe('b')
+  })
+
+  test('update() rejects an unknown active_llm_profile without saving', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', { llm: legacyLlm, llm_profiles: [{ id: 'a', name: '生产', settings: legacyLlm }], active_llm_profile: 'a', services })
+    const current = await service.get(context)
+    await expect(service.update(context, { ...current, llm_profiles: [{ id: 'a', name: '生产', settings: legacyLlm }], active_llm_profile: 'ghost' }))
+      .rejects.toMatchObject({ status: 400 })
+    // 校验失败时不落盘
+    expect((await repository.loadProvider('user')).llm_profiles).toEqual([{ id: 'a', name: '生产', settings: legacyLlm }])
+  })
+
+  test('update() rejects empty lists, duplicate ids, and blank names', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', { llm: legacyLlm, llm_profiles: [{ id: 'a', name: '生产', settings: legacyLlm }], active_llm_profile: 'a', services })
+    const current = await service.get(context)
+    await expect(service.update(context, { ...current, llm_profiles: [] })).rejects.toMatchObject({ status: 400 })
+    await expect(service.update(context, { ...current, llm_profiles: [{ id: 'a', name: '一', settings: legacyLlm }, { id: 'a', name: '二', settings: legacyLlm }] }))
+      .rejects.toMatchObject({ status: 400 })
+    await expect(service.update(context, { ...current, llm_profiles: [{ id: '', name: '空 id', settings: legacyLlm }] }))
+      .rejects.toMatchObject({ status: 400 })
+    await expect(service.update(context, { ...current, llm_profiles: [{ id: 'x', name: '   ', settings: legacyLlm }] }))
+      .rejects.toMatchObject({ status: 400 })
+  })
+
+  test('legacy update() without llm_profiles only changes the active profile settings', async () => {
+    root = await mkdtemp(join(tmpdir(), 'techspar-settings-'))
+    const { repository, service, context } = makeService(join(root, 'data'))
+    await repository.saveProvider('user', {
+      llm: legacyLlm,
+      llm_profiles: [{ id: 'a', name: '生产', settings: legacyLlm }, { id: 'b', name: '测试', settings: { ...legacyLlm, api_key: 'key2', model: 'model2' } }],
+      active_llm_profile: 'a',
+      services,
+    })
+    const { llm_profiles: _profiles, active_llm_profile: _active, ...legacyBody } = await service.get(context)
+    const updated = { ...legacyLlm, api_key: 'new-key', model: 'new-model' }
+    await service.update(context, { ...legacyBody, llm: updated })
+    const stored = await repository.loadProvider('user')
+    expect(stored.llm).toMatchObject({ api_key: 'new-key', model: 'new-model' })
+    expect(stored.active_llm_profile).toBe('a')
+    expect(stored.llm_profiles).toEqual([
+      { id: 'a', name: '生产', settings: updated },
+      { id: 'b', name: '测试', settings: { ...legacyLlm, api_key: 'key2', model: 'model2' } },
+    ])
   })
 })
 

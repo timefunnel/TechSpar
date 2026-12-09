@@ -4,8 +4,10 @@ import type {
   ResolvedLlmConfig,
   ResolvedEmbeddingConfig,
   EmbeddingSettings,
+  LlmProfile,
   LlmSettings,
   ServiceSettings,
+  SettingsUpdateInput,
   SettingsView,
   TrainingSettings,
   ProviderSource,
@@ -39,6 +41,10 @@ export const STRUCTURED_CHAT_OPTIONS: ChatCompleteOptions = { jsonMode: true, re
 
 export type StoredProviderSettings = {
   llm?: LlmSettings
+  /** 全部 LLM 配置档;旧格式文件在读取时合成默认档。 */
+  llm_profiles?: LlmProfile[]
+  /** 当前激活配置档的 id。 */
+  active_llm_profile?: string
   embedding?: EmbeddingSettings
   services: ServiceSettings
 }
@@ -61,7 +67,7 @@ export interface VectorIndexControl {
 
 export interface SettingsUseCases {
   get(context: RequestContext): Promise<SettingsView>
-  update(context: RequestContext, value: SettingsView): Promise<{ ok: true; embedding_changed: boolean }>
+  update(context: RequestContext, value: SettingsUpdateInput): Promise<{ ok: true; embedding_changed: boolean }>
   llmSource(context: RequestContext): Promise<ProviderSource>
 }
 
