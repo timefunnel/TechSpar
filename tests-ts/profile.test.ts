@@ -112,6 +112,96 @@ describe('spaced repetition', () => {
 })
 
 describe('long-term profile loop', () => {
+  test('removes an earlier review without wiping later evidence, imported counts or edits', async () => {
+    const observation = (score: number) => JSON.stringify({
+      session_summary: 'review', weak_points: [{ point: 'GIL', score }], strong_points: [{ point: '网络' }],
+      behavior_signals: [{ action: 'ADD', id: 'reasoning.jump', description: '表达', snippet: '样例' + score }],
+      avg_score: score, topic_mastery: { notes: '备注' + score },
+    })
+    const { service, repository, sessions, vectors } = await fixture([observation(3), observation(7)])
+    try {
+      const initial = defaultProfile()
+      initial.stats.total_sessions = 5
+      initial.stats.total_answers = 10
+      initial.stats.copilot_sessions = 5
+      initial.weak_points.push({ point: '手动添加', topic: 'other', user_acknowledged: true })
+      await repository.save('user-a', initial)
+      const earlier = reviewedSession({ session_id: 'earlier' })
+      const later = reviewedSession({ session_id: 'later', scores: [{ score: 7 }], overall: { avg_score: 7 } })
+      await service.afterReview({ userId: 'user-a', session: earlier })
+      await service.viewed(context)
+      await service.afterReview({ userId: 'user-a', session: later })
+      await repository.update('user-a', p => {
+        p.target_role = '手动修改'
+        p.topic_mastery.python!.notes = '自己修改的备注'
+      })
+      await service.removeSession(earlier)
+      await service.removeSession(earlier)
+      const p = await repository.load('user-a')
+      expect(p.stats).toMatchObject({ total_sessions: 6, total_answers: 11, drill_sessions: 1, copilot_sessions: 5, avg_score: 7, drill_avg_score: 7 })
+      expect(p.view_marker?.total_sessions).toBe(5)
+      expect(p.topic_mastery.python).toMatchObject({ score: 70, session_count: 1, notes: '自己修改的备注' })
+      expect(p.target_role).toBe('手动修改')
+      expect(p.weak_points[0]).toEqual(initial.weak_points[0])
+      expect(p.weak_points[1]).toMatchObject({ times_seen: 1, sr: { last_score: 7, repetitions: 1 } })
+      expect(p.behavior_signals['reasoning.jump']).toMatchObject({ times_seen: 1, examples: [{ session_id: 'later' }] })
+      expect(p.strong_points).toHaveLength(1)
+      expect(JSON.stringify(p)).not.toContain('earlier')
+      await service.removeSession(later)
+      const cleared = await service.get(context)
+      expect(cleared.weak_points).toEqual(initial.weak_points)
+      expect(cleared.strong_points).toEqual([])
+      expect(cleared.behavior_signals).toEqual({})
+      expect(cleared.topic_mastery.python).toEqual({ notes: '自己修改的备注' })
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('reverses only proven counters and refills the rolling score windows from retained history', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    try {
+      const p = defaultProfile()
+      const entries = Array.from({ length: 31 }, (_, i) => ({
+        session_id: 'resume-' + i, mode: 'resume', avg_score: i === 30 ? 0 : 9, dimension_scores: { depth: i === 30 ? 2 : 8 },
+      }))
+      Object.assign(p.stats, { total_sessions: 34, resume_sessions: 31, total_answers: 33, score_history: entries, recording_avg_score: 6 })
+      await repository.save('user-a', p)
+      await service.removeSession(reviewedSession({ session_id: 'unreviewed', status: 'ongoing', review: null }))
+      expect((await repository.load('user-a')).stats).toEqual(p.stats)
+      await service.removeSession(reviewedSession({ session_id: 'resume-30', mode: 'resume', scores: [], transcript: [
+        { role: 'user', content: '一' }, { role: 'user', content: ' ' }, { role: 'user', content: '二' },
+      ] }))
+      const after = await service.get(context)
+      expect(after.stats).toMatchObject({ total_sessions: 33, resume_sessions: 30, total_answers: 31, avg_score: 9, resume_avg_score: 9, recording_avg_score: 6, dimension_scores: { depth: 8 } })
+      expect(after.stats.score_history).toEqual(entries.slice(0, -1))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const confirmed of [false, true]) test(`removes dependent patterns but preserves independent evidence and manual feedback (confirmed=${confirmed})`, async () => {
+    const extraction = { session_summary: 'summary', weak_points: [{ point: 'GIL', topic: 'python' }], strong_points: [], behavior_signals: [] }
+    const patterns = [{ statement: '关联规律', supporting_wp_indices: [0, 2, 4] }, { statement: '独立规律', supporting_wp_indices: [0, 3] }]
+    const { service, repository, sessions, vectors } = await fixture([JSON.stringify(extraction), JSON.stringify({ patterns })])
+    try {
+      const initial = defaultProfile()
+      initial.weak_points = ['事务', '索引', '缓存', '网络'].map((point, index) => ({ point, topic: index < 2 ? 'db' : 'web' }))
+      await repository.save('user-a', initial)
+      const target = reviewedSession()
+      await sessions.create({ sessionId: target.session_id, userId: target.user_id, mode: target.mode })
+      await service.afterReview({ userId: 'user-a', session: target })
+      expect((await service.get(context)).weak_points).toHaveLength(7)
+      if (confirmed) await service.feedback(context, '关联规律', 'accurate')
+      await service.removeSession(target)
+      await sessions.delete(target.session_id, target.user_id)
+      const after = await service.get(context)
+      expect(after.weak_points.some(p => p.point === 'GIL')).toBeFalse()
+      expect(after.weak_points.find(p => p.point === '事务')?.archived).toBeTrue()
+      expect(after.weak_points.find(p => p.point === '缓存')?.archived).toBe(confirmed)
+      expect(after.weak_points.some(p => p.point === '独立规律')).toBeTrue()
+      expect(after.weak_points.some(p => p.point === '关联规律' && p.user_acknowledged)).toBe(confirmed)
+      expect((await vectors.listProfileMemories({ userId: 'user-a' })).map(m => m.content)).toEqual(['独立规律'])
+      expect(JSON.stringify(after)).not.toContain(target.session_id)
+    } finally { sessions.close(); vectors.close() }
+  })
+
   for (const pattern of [
     { supporting_wp_indices: [0, 9] }, { supporting_wp_indices: [0, 0] },
     { supporting_wp_indices: [0, 1] }, { supporting_wp_indices: [0, 2.5] },

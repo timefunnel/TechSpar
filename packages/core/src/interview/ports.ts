@@ -111,6 +111,6 @@ export type InterviewDependencies = {
   knowledge: KnowledgeQuery
   knowledgeStore: KnowledgeStore
   settings: ProviderSettingsRepository
-  profile: CandidateProfilePort
+  profile: CandidateProfilePort & { removeSession(session: InterviewSession): Promise<void> }
   maxQuestionsPerPhase?: number
 }

@@ -276,6 +276,21 @@ describe('retryable profile memory projection', () => {
     })
   }
 
+  test('deleting an unscored failed sync removes pending writes without subtracting twice', async () => {
+    const f = await fixture()
+    f.fail('storage')
+    f.deps.ai.complete = async () => JSON.stringify({ ...extraction, avg_score: undefined })
+    const saved = { ...session(), overall: {}, scores: [] }
+    await expect(f.service.afterReview({ userId: saved.user_id, session: saved })).rejects.toThrow('记忆写入失败')
+    expect((await f.repository.load(saved.user_id)).stats).toMatchObject({ total_sessions: 1, total_answers: 1, score_history: [] })
+    await f.service.removeSession(saved)
+    await f.service.removeSession(saved)
+    const after = await f.repository.load(saved.user_id)
+    expect(after.stats).toMatchObject({ total_sessions: 0, total_answers: 0 })
+    expect(after._pending_memory).toBeUndefined()
+    expect(JSON.stringify(after)).not.toContain(saved.session_id)
+  })
+
   test('concurrent processing applies a session only once', async () => {
     const f = await fixture()
     await Promise.all([f.service.afterReview({ userId: 'user-a', session: session() }), f.service.afterReview({ userId: 'user-a', session: session() })])

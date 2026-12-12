@@ -1,6 +1,6 @@
 import type { InterviewCheckpoint } from '@techspar/contracts/events'
 import { recordAnswerTime, timingMetadata } from './pacing.ts'
-import { syncReviewedSession } from '../profile/review-sync.ts'
+import { syncReviewedSession, withSessionWrite } from '../profile/review-sync.ts'
 import type { InterviewStreamEvent } from './results.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import { AppError, AuthenticationError, ProviderResponseError } from '../kernel/errors.ts'
@@ -509,8 +509,13 @@ export class InterviewService implements InterviewUseCases {
   }
 
   async delete(context: RequestContext, sessionId: string) {
-    if (!(await this.deps.sessions.delete(sessionId, userId(context)))) throw new AppError('Session not found.', 404)
-    return { ok: true as const }
+    const id = userId(context)
+    return withSessionWrite(this.deps.sessions, id, sessionId, async session => {
+      // Keep the row available for retry until the atomic profile write succeeds.
+      await this.deps.profile.removeSession(session)
+      if (!await this.deps.sessions.delete(sessionId, id)) throw new AppError('Session not found.', 404)
+      return { ok: true as const }
+    })
   }
 
   topics(context: RequestContext) { return this.deps.sessions.topics(userId(context)) }

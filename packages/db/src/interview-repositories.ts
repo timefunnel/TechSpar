@@ -306,10 +306,20 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
 
   async delete(sessionId: string, userId: string): Promise<boolean> {
     const transaction = this.sqlite.transaction(() => {
-      this.sqlite.query('DELETE FROM resume_interview_state WHERE session_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId })
+      const params = { $id: sessionId, $userId: userId }
+      if (!this.sqlite.query('SELECT 1 FROM sessions WHERE session_id = $id AND user_id = $userId').get(params)) return false
+      const hasVectors = this.sqlite.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_vectors'").get()
+      if (hasVectors) this.sqlite.query(`
+        DELETE FROM memory_vectors WHERE user_id = $userId AND (
+          session_id = $id OR (session_id IS NULL AND chunk_type = 'weak_point' AND json_valid(metadata)
+            AND json_extract(metadata, '$.source') = 'consolidated'
+            AND EXISTS (SELECT 1 FROM json_each(metadata, '$.source_sessions') WHERE value = $id))
+        )
+      `).run(params)
+      this.sqlite.query('DELETE FROM resume_interview_state WHERE session_id = $id AND user_id = $userId').run(params)
       const hasTasks = this.sqlite.query<{ present: number }, []>("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get()
-      if (hasTasks) this.sqlite.query('DELETE FROM tasks WHERE task_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId })
-      return this.sqlite.query('DELETE FROM sessions WHERE session_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId }).changes > 0
+      if (hasTasks) this.sqlite.query('DELETE FROM tasks WHERE task_id = $id AND user_id = $userId').run(params)
+      return this.sqlite.query('DELETE FROM sessions WHERE session_id = $id AND user_id = $userId').run(params).changes > 0
     })
     return transaction()
   }

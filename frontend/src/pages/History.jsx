@@ -651,7 +651,7 @@ function DeleteConfirmDialog({ session, open, deleting, onConfirm, onOpenChange 
                 删除这条记录？
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-sm leading-6 text-dim">
-                删除后，这场复盘会从历史记录中移除，无法恢复。
+                将永久删除这场记录和复盘，并更新练习统计。
               </Dialog.Description>
 
               <div className="mt-5 rounded-[22px] border border-border/80 bg-background/80 p-4">
@@ -683,7 +683,7 @@ function DeleteConfirmDialog({ session, open, deleting, onConfirm, onOpenChange 
               <div className="mt-4 rounded-[18px] border border-red/12 bg-red/6 px-3.5 py-3">
                 <div className="text-sm font-medium text-text">危险操作</div>
                 <div className="mt-1 text-sm leading-6 text-dim">
-                  删除后不会进入回收站，也不会保留这场记录的评分和复盘入口。
+                  这场的评分和关联记忆也会移除，其他练习和手动修改会保留。
                 </div>
               </div>
 

@@ -1,6 +1,6 @@
 import type { InterviewSession } from '../interview/model.ts'
 import type { CandidateProfilePort, InterviewSessionRepository } from '../interview/ports.ts'
-import { ProviderNotConfigured } from '../kernel/errors.ts'
+import { AppError, ProviderNotConfigured } from '../kernel/errors.ts'
 import { StructuredOutputError } from '../kernel/structured-output.ts'
 
 const stages = {
@@ -30,20 +30,46 @@ export async function syncStep<T>(stage: keyof typeof stages, work: () => Promis
   catch (cause) { throw new ProfileSyncError(stage, cause) }
 }
 
+// Serialize deletion with review / drill writes, including the asynchronous vector projection.
+// Re-read ownership after waiting so a queued writer cannot resurrect a deleted session.
+const writes = new WeakMap<InterviewSessionRepository, Map<string, Promise<void>>>()
+
+export async function withSessionWrite<T>(
+  sessions: InterviewSessionRepository, userId: string, sessionId: string, work: (saved: InterviewSession) => Promise<T>,
+): Promise<T> {
+  const pending = writes.get(sessions) ?? new Map<string, Promise<void>>()
+  writes.set(sessions, pending)
+  const previous = pending.get(sessionId)
+  let release!: () => void
+  const current = new Promise<void>(resolve => { release = resolve })
+  pending.set(sessionId, current)
+  try {
+    await previous
+    const saved = await sessions.get(sessionId, userId)
+    if (!saved) throw new AppError('Session not found.', 404)
+    return await work(saved)
+  } finally {
+    release()
+    if (pending.get(sessionId) === current) pending.delete(sessionId)
+  }
+}
+
 // Run outside the review generation catch. A failed sync must leave the saved review readable.
 export async function syncReviewedSession(
   { profile, sessions }: { profile: CandidateProfilePort; sessions: InterviewSessionRepository },
   session: InterviewSession,
 ): Promise<void> {
   if (!profile.afterReview) return
-  try {
-    await profile.afterReview({ userId: session.user_id, session })
-  } catch (cause) {
-    const failure = cause instanceof ProfileSyncError ? cause : new ProfileSyncError('profile', cause)
-    await sessions.updateMeta(session.session_id, session.user_id, {
-      profile_extract_failed: true, profile_sync_error: failure.message,
-    })
-    throw failure
-  }
-  await sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: false, profile_sync_error: null })
+  await withSessionWrite(sessions, session.user_id, session.session_id, async saved => {
+    try {
+      await profile.afterReview!({ userId: saved.user_id, session: saved })
+    } catch (cause) {
+      const failure = cause instanceof ProfileSyncError ? cause : new ProfileSyncError('profile', cause)
+      await sessions.updateMeta(saved.session_id, saved.user_id, {
+        profile_extract_failed: true, profile_sync_error: failure.message,
+      })
+      throw failure
+    }
+    await sessions.updateMeta(saved.session_id, saved.user_id, { profile_extract_failed: false, profile_sync_error: null })
+  })
 }

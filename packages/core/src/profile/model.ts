@@ -27,6 +27,8 @@ export type PendingProfileMemory = {
   }>
 }
 
+export type TopicAssessment = { session_id: string; at: string; score?: number; coverage: number; notes: string }
+
 export type CandidateProfile = {
   name: string
   target_role: string
@@ -51,6 +53,8 @@ export type CandidateProfile = {
   due_reviews?: Array<Record<string, unknown>>
   /** Internal retry state; excluded from profile responses and agent context. */
   _pending_memory?: Record<string, PendingProfileMemory>
+  _unscored_reviews?: Record<string, { applied_at: string; answer_count: number }>
+  _assessments?: Record<string, { base: Record<string, unknown>; entries: TopicAssessment[] }>
   [key: string]: unknown
 }
 

@@ -1,3 +1,4 @@
+import { withSessionWrite } from '../profile/review-sync.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import { AppError, AuthenticationError, ProviderResponseError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
@@ -178,12 +179,14 @@ pending_facts 为需要本人补充或核验的事实清单，例如项目时间
   }
 
   private async sync(context: RequestContext, session: InterviewSession, state: DrillState): Promise<void> {
-    for (const question of [...state.questions].sort((a, b) => (state.progress[a.id]?.attempt?.at ?? '').localeCompare(state.progress[b.id]?.attempt?.at ?? ''))) {
-      const attempt = state.progress[question.id]?.attempt
-      if (!attempt) continue
-      try { await this.deps.profile.recordDrillAttempt(context, { session_id: session.session_id, topic: session.topic!, question, attempt }) }
-      catch (error) { throw new AppError('回答已保存，但画像与复习计划同步失败，请重新加载训练重试。', 503, 'drill_profile_sync_failed', { cause: error instanceof Error ? error.message : String(error) }) }
-    }
+    await withSessionWrite(this.deps.sessions, user(context), session.session_id, async () => {
+      for (const question of [...state.questions].sort((a, b) => (state.progress[a.id]?.attempt?.at ?? '').localeCompare(state.progress[b.id]?.attempt?.at ?? ''))) {
+        const attempt = state.progress[question.id]?.attempt
+        if (!attempt) continue
+        try { await this.deps.profile.recordDrillAttempt(context, { session_id: session.session_id, topic: session.topic!, question, attempt }) }
+        catch (error) { throw new AppError('回答已保存，但画像与复习计划同步失败，请重新加载训练重试。', 503, 'drill_profile_sync_failed', { cause: error instanceof Error ? error.message : String(error) }) }
+      }
+    })
   }
 
   async session(context: RequestContext, sessionId: string): Promise<DrillSessionView> {

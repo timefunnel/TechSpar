@@ -7,7 +7,6 @@ import {
   PersistentTaskQueue,
   ProfileService,
   ResumeInterviewEngine,
-  type CandidateProfilePort,
   type ChatCompleteOptions,
   type ChatMessage,
   type InterviewDependencies,
@@ -47,7 +46,8 @@ class FakeAi implements TextGenerationUseCases {
   }
 }
 
-const profile: CandidateProfilePort = {
+const profile: InterviewDependencies['profile'] = {
+  async removeSession() {},
   async summary() { return '后端经验较强' },
   async targetRole() { return '' },
   async updateTargetRole() {},
@@ -76,7 +76,7 @@ function interviewDependencies(input: {
   ai: TextGenerationUseCases
   tasks?: PersistentTaskDispatcher
   knowledgeStore?: KnowledgeStore
-  candidateProfile?: CandidateProfilePort
+  candidateProfile?: InterviewDependencies['profile']
 }): InterviewDependencies {
   return {
     sessions: input.sessions,
@@ -300,7 +300,8 @@ describe('interview application service', () => {
     const states = new BunResumeInterviewStateRepository(path); states.initialize()
     const ai = new FakeAi([JSON.stringify([{ id: 1, question: '解释事件循环', difficulty: 3 }])])
     const profileRequests: unknown[][] = []
-    const drillProfile: CandidateProfilePort = {
+    const drillProfile: InterviewDependencies['profile'] = {
+      async removeSession() {},
       async summary(...args) { profileRequests.push(args); expect(ai.calls).toHaveLength(0); return '本轮到期复习：微任务队列\n历史语义洞察：上次忽略了饿饿问题' },
       async targetRole() { return '' }, async updateTargetRole() {},
     }
@@ -393,6 +394,33 @@ describe('interview application service', () => {
     sessions.close(); states.close()
   })
 
+  test('keeps the session retryable on profile failure and serializes overlapping deletes', async () => {
+    const path = await databasePath()
+    const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
+    const states = new BunResumeInterviewStateRepository(path); states.initialize()
+    const vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
+    try {
+      let attempts = 0
+      const service = new InterviewService(interviewDependencies({ sessions, states, ai: new FakeAi([]),
+        candidateProfile: { ...profile, async removeSession() { if (++attempts === 1) throw new Error('write failed') } },
+      }))
+      const sessionId = 'delete-me'
+      await sessions.create({ sessionId, userId: 'user-a', mode: 'resume' })
+      for (const userId of ['user-a', 'user-b']) {
+        await vectors.appendProfileMemories({ userId, entries: [{ chunkType: 'insight', content: 'evidence', sessionId, embedding: new Float32Array([1]), createdAt: '2026-01-01' }] })
+      }
+      await expect(service.delete({ ...context, userId: 'user-b' }, sessionId)).rejects.toMatchObject({ status: 404 })
+      await expect(service.delete(context, sessionId)).rejects.toThrow('write failed')
+      expect(await sessions.get(sessionId, 'user-a')).toBeDefined()
+      expect(await vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(1)
+      const results = await Promise.allSettled([service.delete(context, sessionId), service.delete(context, sessionId)])
+      expect(results).toMatchObject([{ status: 'fulfilled' }, { status: 'rejected', reason: { status: 404 } }])
+      expect(attempts).toBe(2)
+      expect(await vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(0)
+      expect(await vectors.listProfileMemories({ userId: 'user-b' })).toHaveLength(1)
+    } finally { sessions.close(); states.close(); vectors.close() }
+  })
+
   test('persists resume extraction scores in the session and profile history', async () => {
     const path = await databasePath()
     const root = join(path, '..')
@@ -425,6 +453,13 @@ describe('interview application service', () => {
     const savedProfile = await repository.load('user-a')
     expect(savedProfile.stats.score_history.at(-1)).toMatchObject({ mode: 'resume', avg_score: 7.3, dimension_scores: dimensions })
     expect(savedProfile.stats.dimension_scores).toEqual(dimensions)
+    await service.delete(context, 'resume-metrics')
+    const deleted = await repository.load('user-a')
+    expect(deleted.stats).toMatchObject({ total_sessions: 0, total_answers: 0, resume_sessions: 0, avg_score: 0, score_history: [] })
+    expect(deleted.stats.resume_avg_score).toBeUndefined()
+    expect(deleted.stats.dimension_scores).toBeUndefined()
+    expect(deleted.session_extractions).not.toHaveProperty('resume-metrics')
+    expect(await vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(0)
     sessions.close(); states.close(); vectors.close()
   })
 })

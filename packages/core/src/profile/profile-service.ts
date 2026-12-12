@@ -1,3 +1,4 @@
+import { removeObservations, trackObservations, sourceSessions } from './observations.ts'
 import { ProfileSyncError, syncStep } from './review-sync.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { DrillProfileObservation } from '../interview/drill-model.ts'
@@ -8,7 +9,7 @@ import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
 import type { CandidateProfilePort } from '../interview/ports.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import { fill } from '../interview/prompts.ts'
-import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
+import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type TopicAssessment, type WeakPoint } from './model.ts'
 import type { ProfileDependencies, ProfileMemoryEntry, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
 
 const INFER_ROLE_PROMPT = `根据以下简历内容，推断候选人最可能应聘的岗位名称。给出一个具体岗位，12 个汉字以内；学生可带实习生或校招后缀。只返回岗位名称，不要解释。\n\n{resume}`
@@ -323,7 +324,13 @@ function applyBehaviorOps(profile: CandidateProfile, rawOps: unknown[], sessionI
       if (current.improved) { current.improved = false; history(current).push({ date: now, event: 'regressed', ...(snippet ? { evidence: snippet } : {}) }) }
       if (snippet) {
         const examples = Array.isArray(current.examples) ? current.examples as Array<Record<string, unknown>> : []
-        examples.push({ session_id: sessionId, date: now, snippet }); current.examples = examples.slice(-5)
+        examples.push({ session_id: sessionId, date: now, snippet })
+        // Keep attribution for the count after old snippets leave the five-example window.
+        if (examples.length > 5) {
+          const older = Array.isArray(current.older_examples) ? current.older_examples : []
+          current.older_examples = [...older, ...examples.slice(0, -5).map(({ session_id, date }) => ({ session_id, date }))]
+        }
+        current.examples = examples.slice(-5)
       }
       continue
     }
@@ -346,54 +353,111 @@ function sessionScore(session: Pick<InterviewSession, 'questions' | 'scores'>): 
   return { score: Math.round(values.reduce((sum, value) => sum + value.score * value.difficulty, 0) / weight * 100) / 10, coverage }
 }
 
-function updateMastery(profile: CandidateProfile, session: Pick<InterviewSession, 'topic' | 'questions' | 'scores'>, extraction: Record<string, unknown>, now: string): void {
+function updateMastery(profile: CandidateProfile, session: Pick<InterviewSession, 'session_id' | 'topic' | 'questions' | 'scores'>, extraction: Record<string, unknown>, now: string): void {
   if (!session.topic) return
   const rawMastery = object(extraction.topic_mastery)
   const mastery = Object.keys(object(rawMastery[session.topic])).length ? object(rawMastery[session.topic]) : rawMastery
   const actual = sessionScore(session)
   const score = number(mastery.score) ?? actual.score
   const current = profile.topic_mastery[session.topic] ||= {}
+  const assessment = { session_id: session.session_id, at: now, score, coverage: number(mastery.coverage) ?? actual.coverage, notes: text(mastery.notes) }
+  const assessments = profile._assessments ||= {}
+  const topic = assessments[session.topic] ||= { base: masteryFields(current), entries: [] }
+  topic.entries.push(assessment)
+  applyAssessment(current, assessment)
+}
+
+// The weighted score rounds after each assessment. Replay only this topic from its pre-tracking values.
+const masteryKeys = ['score', 'level', 'session_count', 'notes', 'last_assessed'] as const
+function masteryFields(current: Record<string, unknown>) {
+  return Object.fromEntries(masteryKeys.filter(key => key in current).map(key => [key, current[key]]))
+}
+
+function applyAssessment(current: Record<string, unknown>, assessment: TopicAssessment): void {
+  const { score, notes, at } = assessment
   if (score !== undefined) {
     const count = Math.max(0, Number(current.session_count || 0))
     const previous = number(current.score) ?? Number(current.level || 0) * 20
-    const coverage = Math.min(1, Math.max(0.1, number(mastery.coverage) ?? actual.coverage))
+    const coverage = Math.min(1, Math.max(0.1, assessment.coverage))
     const weight = Math.max(0.15, 1 / (count + 1)) * coverage
     current.score = Math.round((previous * (1 - weight) + score * weight) * 10) / 10
     current.session_count = count + 1
     delete current.level
   }
-  if (text(mastery.notes)) current.notes = text(mastery.notes)
-  current.last_assessed = now
+  if (notes) current.notes = notes
+  current.last_assessed = at
+}
+
+function removeAssessment(profile: CandidateProfile, session: InterviewSession): void {
+  const topic = session.topic
+  if (!topic) return
+  const tracked = profile._assessments?.[topic]
+  if (!tracked?.entries.some(item => item.session_id === session.session_id)) return
+  const before = { ...tracked.base }
+  const after = { ...tracked.base }
+  for (const item of tracked.entries) {
+    applyAssessment(before, item)
+    if (item.session_id !== session.session_id) applyAssessment(after, item)
+  }
+  tracked.entries = tracked.entries.filter(item => item.session_id !== session.session_id)
+  if (!tracked.entries.length) delete profile._assessments![topic]
+  if (!Object.keys(profile._assessments!).length) delete profile._assessments
+  const current = profile.topic_mastery[topic]
+  if (!current) return
+  for (const key of masteryKeys) {
+    if (current[key] !== before[key]) continue // preserve later edits
+    if (key in after) current[key] = after[key]
+    else delete current[key]
+  }
+  if (!Object.keys(current).length) delete profile.topic_mastery[topic]
 }
 
 function roundedAverage(values: number[]): number | undefined {
   return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length * 10) / 10 : undefined
 }
 
+const countKeys = { resume: 'resume_sessions', topic_drill: 'drill_sessions', jd_prep: 'job_prep_sessions', recording: 'recording_sessions' } as const
+
+function answerCount(session: InterviewSession): number {
+  return session.scores.filter(raw => number(raw.score) !== undefined).length
+    || session.transcript.filter(message => message.role === 'user' && message.content.trim()).length
+}
+
 function updateStats(profile: CandidateProfile, session: InterviewSession, extraction: Record<string, unknown>, now: string): void {
   const stats = profile.stats
   stats.total_sessions = Number(stats.total_sessions || 0) + 1
-  const countKey = ({ resume: 'resume_sessions', topic_drill: 'drill_sessions', jd_prep: 'job_prep_sessions', recording: 'recording_sessions' } as const)[session.mode]
+  const countKey = countKeys[session.mode]
   stats[countKey] = Number(stats[countKey] || 0) + 1
-  const scoredAnswers = session.scores.filter((raw) => number(raw.score) !== undefined).length
-  const answerCount = scoredAnswers || session.transcript.filter((message) => message.role === 'user' && message.content.trim()).length
-  stats.total_answers = Number(stats.total_answers || 0) + answerCount
+  const answers = answerCount(session)
+  stats.total_answers = Number(stats.total_answers || 0) + answers
 
   const overall = object(session.overall)
   const numericScores = session.scores.map((raw) => number(raw.score)).filter((value): value is number => value !== undefined)
   const avg = number(overall.avg_score) ?? number(extraction.avg_score) ?? roundedAverage(numericScores)
-  if (avg === undefined) return
+  const contribution = { applied_at: now, answer_count: answers }
+  if (avg === undefined) {
+    // Unscored reviews count too. Their extraction cache is bounded to the last 100.
+    profile._unscored_reviews ||= {}
+    profile._unscored_reviews[session.session_id] = contribution
+    return
+  }
   const storedDimensions = object(overall.dimension_scores)
   const dimensions = Object.fromEntries(Object.entries(Object.keys(storedDimensions).length ? storedDimensions : object(extraction.dimension_scores)).filter(([, value]) => number(value) !== undefined))
-  const entry = { date: now.slice(0, 10), mode: session.mode, topic: session.topic, avg_score: avg, session_id: session.session_id, ...(Object.keys(dimensions).length ? { dimension_scores: dimensions } : {}) }
+  const entry = { ...contribution, date: now.slice(0, 10), mode: session.mode, topic: session.topic, avg_score: avg, session_id: session.session_id, ...(Object.keys(dimensions).length ? { dimension_scores: dimensions } : {}) }
   stats.score_history.push(entry)
+  recomputeScores(stats)
+}
 
+function recomputeScores(stats: CandidateProfile['stats'], removedMode?: string, removedDimensions = false): void {
   const windows: Record<string, [string, number]> = { topic_drill: ['drill_avg_score', 20], resume: ['resume_avg_score', 10], jd_prep: ['job_prep_avg_score', 10], recording: ['recording_avg_score', 20] }
   for (const [mode, [key, window]] of Object.entries(windows)) {
+    if (removedMode && mode !== removedMode) continue
     const value = roundedAverage(stats.score_history.filter((item) => item.mode === mode).map((item) => number(item.avg_score)).filter((item): item is number => item !== undefined).slice(-window))
     if (value !== undefined) stats[key] = value
+    else if (mode === removedMode) delete stats[key]
   }
   stats.avg_score = roundedAverage(stats.score_history.map((item) => number(item.avg_score)).filter((item): item is number => item !== undefined).slice(-30)) || 0
+  if (removedMode && !removedDimensions) return
   const recentDimensions = stats.score_history.filter((item) => Object.keys(object(item.dimension_scores)).length).slice(-5)
   if (recentDimensions.length) {
     const keys = new Set(recentDimensions.flatMap((item) => Object.keys(object(item.dimension_scores))))
@@ -401,7 +465,40 @@ function updateStats(profile: CandidateProfile, session: InterviewSession, extra
       const value = roundedAverage(recentDimensions.map((item) => number(object(item.dimension_scores)[key])).filter((item): item is number => item !== undefined))
       return value === undefined ? [] : [[key, value]]
     }))
+  } else if (removedDimensions) delete stats.dimension_scores
+}
+
+function removeReview(profile: CandidateProfile, session: InterviewSession): void {
+  const { session_id: id, mode } = session
+  const stats = profile.stats
+  const scores = stats.score_history.filter(entry => entry.session_id === id)
+  const applied = scores[0] ?? profile._unscored_reviews?.[id]
+  const extractions = object(profile.session_extractions)
+  const pending = profile._pending_memory?.[id]
+  if (applied || pending || Object.hasOwn(extractions, id)) {
+    const at = text(applied?.applied_at) || pending?.createdAt
+    const marker = profile.view_marker
+    if (marker && typeof marker.total_sessions === 'number' &&
+      (at && typeof marker.at === 'string' ? marker.at >= at : marker.total_sessions >= stats.total_sessions)) {
+      marker.total_sessions = Math.max(0, marker.total_sessions - 1)
+    }
+    // Keep imported counters and unrelated modes, even when their source sessions are absent.
+    stats.total_sessions = Math.max(0, stats.total_sessions - 1)
+    const key = countKeys[mode]
+    if (key in stats) stats[key] = Math.max(0, Number(stats[key]) - 1)
+    if (typeof stats.total_answers === 'number') stats.total_answers = Math.max(0, stats.total_answers - (number(applied?.answer_count) ?? answerCount(session)))
+    if (scores.length) {
+      stats.score_history = stats.score_history.filter(entry => entry.session_id !== id)
+      recomputeScores(stats, mode, scores.some(entry => Object.keys(object(entry.dimension_scores)).length > 0))
+    }
+    delete extractions[id]
+    delete profile._pending_memory?.[id]
+    delete profile._unscored_reviews?.[id]
+    if (!Object.keys(profile._pending_memory || {}).length) delete profile._pending_memory
+    if (!Object.keys(profile._unscored_reviews || {}).length) delete profile._unscored_reviews
   }
+  removeObservations(profile, session, sm2Update)
+  removeAssessment(profile, session)
 }
 
 export class ProfileService implements ProfileUseCases, CandidateProfilePort {
@@ -503,11 +600,31 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     }))
   }
 
+  async removeSession(session: InterviewSession): Promise<void> {
+    await this.deps.repository.update(session.user_id, profile => {
+      prepare(profile)
+      removeReview(profile, session)
+    })
+  }
+
   async get(context: RequestContext): Promise<CandidateProfile> {
     const userId = id(context)
     const profile = await this.profile(userId)
-    const { _pending_memory: _, _drill_applied_attempts: __, ...publicProfile } = profile
-    return { ...publicProfile, due_reviews: (await this.dueReviews(context)).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })) }
+    const { _pending_memory, _drill_applied_attempts, _unscored_reviews, _assessments, ...publicProfile } = profile
+    const publicObservation = <T extends Record<string, unknown>>(value: T) => {
+      const fact = { ...value }
+      delete fact.observation_base
+      delete fact.source_sessions
+      delete fact.older_examples
+      return fact
+    }
+    return {
+      ...publicProfile,
+      weak_points: profile.weak_points.map(publicObservation),
+      strong_points: profile.strong_points.map(publicObservation),
+      behavior_signals: Object.fromEntries(Object.entries(profile.behavior_signals).map(([key, value]) => [key, publicObservation(value)])),
+      due_reviews: (await this.dueReviews(context)).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })),
+    }
   }
 
   async targetRole(userId: string): Promise<string> { return (await this.profile(userId)).target_role || '' }
@@ -520,6 +637,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       prepare(profile)
       const applied = object(profile._drill_applied_attempts)
       if (Object.hasOwn(applied, attempt.id)) return
+      const recordSources = trackObservations(profile, sessionId)
       const expression = question.resume_context?.stage === 'expression'
       let point = profile.weak_points.find(item => item.topic === topic && item.point === question.review_point && item.source !== 'consolidated' && (expression ? item.axis === 'performance' : item.axis !== 'performance'))
       if (!point) {
@@ -532,6 +650,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       const previous = [...entries].filter(item => item.event === 'drill_reviewed').sort((a, b) => String(b.date).localeCompare(String(a.date)))[0]
       if (previous && String(previous.date) > attempt.at) {
         entries.push({ date: attempt.at, event: 'drill_reviewed', score: attempt.feedback.score, assistance: attempt.assistance, outcome: attempt.outcome, qualifies, affects_schedule: false, session_id: sessionId, question_id: question.id })
+        recordSources()
         applied[attempt.id] = true; profile._drill_applied_attempts = applied
         return
       }
@@ -550,8 +669,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       if (point.improved) point.improved_at = attempt.at
       else delete point.improved_at
       if (!expression && attempt.assistance === 'independent' && productive) {
-        updateMastery(profile, { topic, questions: [question], scores: [{ question_id: question.id, score: attempt.feedback.score, difficulty: question.difficulty }] }, {}, attempt.at)
+        updateMastery(profile, { session_id: sessionId, topic, questions: [question], scores: [{ question_id: question.id, score: attempt.feedback.score, difficulty: question.difficulty }] }, {}, attempt.at)
       }
+      recordSources()
       applied[attempt.id] = true
       profile._drill_applied_attempts = applied
       profile.updated_at = attempt.at
@@ -704,6 +824,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const consolidated: WeakPoint = {
           point: statement, topic: text(pattern.topic) || 'cross_cutting', source: 'consolidated', first_seen: now, last_seen: now,
           times_seen: supporting.reduce((sum, point) => sum + Number(point.times_seen || 1), 0), improved: false, archived: false,
+          source_sessions: [...new Set(supporting.flatMap(sourceSessions))],
           consolidates: supporting.map((point) => point.point), confidence, user_acknowledged: false,
         }
         current.weak_points.push(consolidated); output.push(consolidated)
@@ -715,7 +836,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       current.last_consolidation_at = now
       return output
     })
-    if (created.length) await this.appendMemories(userId, created.map((point) => ({ chunkType: 'weak_point', content: point.point, topic: point.topic, metadata: { source: 'consolidated' } })), now)
+    if (created.length) await this.appendMemories(userId, created.map((point) => ({ chunkType: 'weak_point', content: point.point, topic: point.topic, metadata: { source: 'consolidated', source_sessions: point.source_sessions } })), now)
   }
 
   private async syncExtraction(session: InterviewSession, extraction: Record<string, unknown>, pending?: PendingProfileMemory) {
@@ -769,6 +890,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       const existing = object(object(profile.session_extractions)[input.session.session_id])
       if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id], fresh: false }
       prepare(profile)
+      const recordSources = trackObservations(profile, input.session.session_id)
       const reviewed = new Set<WeakPoint>()
       for (const item of weak) {
         const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
@@ -806,10 +928,15 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const weakMatch = bestTextMatch(point, candidates.map((value) => value.point), vectors, REVIEW_SIMILARITY)
         if (weakMatch !== undefined) markImproved(candidates[weakMatch]!, now, point)
         const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
-        if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now })
+        if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now, source_sessions: [input.session.session_id] })
+        else {
+          const sources = profile.strong_points[strongMatch]!.source_sessions
+          if (Array.isArray(sources) && !sources.includes(input.session.session_id)) sources.push(input.session.session_id)
+        }
       }
 
       applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)
+      recordSources()
       updateMastery(profile, input.session, extraction!, now)
       updateStats(profile, input.session, extraction!, now)
       const extractions = object(profile.session_extractions)

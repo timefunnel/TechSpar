@@ -87,6 +87,20 @@ describe('guided learning, canonical evidence and review schedule', () => {
     await expect(f.service.quickAnswer(context, s.session_id, { revision: s.state.revision, question_id: '1', selection: 'SET key value NX EX/PX', intent: 'custom' })).rejects.toMatchObject({ status: 422 })
     expect(f.ai.calls).toHaveLength(3)
   })
+  test('removes only the deleted drill evidence and its applied attempt', async () => {
+    const f = await fixture([generated(), feedback(3)])
+    const s = await f.service.start(context, { topic: 'java', source: 'new' })
+    await action(f, s, { action: 'answer', question_id: '4', answer: '回答' })
+    const saved = (await f.sessions.get(s.session_id, 'user-a'))!
+    expect((await f.profile.get(context)).topic_mastery.java).toBeDefined()
+    await f.profile.removeSession(saved)
+    const p = await f.repository.load('user-a')
+    expect(p.weak_points).toEqual([])
+    expect(p.topic_mastery).toEqual({})
+    expect(p._drill_applied_attempts).toEqual({})
+    expect(p.stats.total_sessions).toBe(0)
+  })
+
   test('records hinted correctness but does not inflate mastery; repetition is idempotent', async () => {
     const f = await fixture([generated(), '{"hint":"先考虑重复投递"}', feedback()])
     let s = await f.service.start(context, { topic: 'java', source: 'new' })
