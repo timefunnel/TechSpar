@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { applyTaskResponse, getTaskNavigationTarget, type TaskInfo, type TaskStatusResponse } from '../../frontend/src/lib/taskStatus.ts'
+import { applyTaskResponse, getTaskNavigationTarget, hasSavedReview, type TaskInfo, type TaskStatusResponse } from '../../frontend/src/lib/taskStatus.ts'
 import { buildBehaviorSignals, buildVisitDelta, getMasteryScore, type ProfileData } from '../../frontend/src/pages/profile/derive.ts'
 import { CandidateProfileResponseSchema, TaskStatusResponseSchema } from '@techspar/contracts'
 import { loadResponseFixture } from './fixture.ts'
@@ -18,6 +18,8 @@ describe('generated response types at frontend consumers', () => {
     const task: TaskInfo = { id: 'session/id', type: 'drill_review', label: '专项复盘', status: 'pending' }
     expect(getTaskNavigationTarget(applyTaskResponse(task, { status: 'done', type: 'drill_review' }))).toBe('/review/session%2Fid')
     expect(applyTaskResponse(task, { status: 'error', type: 'drill_review', error: null }).status).toBe('error')
+    expect(hasSavedReview(applyTaskResponse(task, { status: 'error', type: 'drill_review' }))).toBeFalse()
+    expect(hasSavedReview(applyTaskResponse(task, { status: 'error', type: 'drill_review', review_saved: true }))).toBeTrue()
     const retrospective: TaskStatusResponse = { status: 'done', type: 'retrospective', topic: 'system/design', topic_name: '系统设计', retrospective: '# 回顾', retrospective_at: '', session_count: 1 }
     expect(getTaskNavigationTarget(applyTaskResponse({ ...task, type: 'retrospective' }, retrospective))).toBe('/profile/topic/system%2Fdesign')
     expect(getTaskNavigationTarget(applyTaskResponse(task, { status: 'done', type: 'extension_task', topic: 'unexpected' }))).toBe('/review/session%2Fid')

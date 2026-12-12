@@ -22,6 +22,6 @@ export const TaskDoneResponseSchema = z.union([ReviewTaskDoneResponseSchema, Cop
 // that payload on pending/error; the envelope itself is always validated.
 export const TaskStatusResponseSchema = z.union([
   z.object({ status: z.literal('pending'), type: z.string(), error }).passthrough(),
-  z.object({ status: z.literal('error'), type: z.string(), error }).passthrough(),
+  z.object({ status: z.literal('error'), type: z.string(), error, review_saved: z.boolean().optional() }).passthrough(),
   TaskDoneResponseSchema,
 ])

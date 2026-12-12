@@ -49,7 +49,8 @@ const STATUS_TONE_STYLE = {
 
 export default function History() {
   const navigate = useNavigate();
-  const { startTask } = useTaskStatus();
+  const { tasks, startTask } = useTaskStatus();
+  const pendingReviews = useRef(new Set());
   const [sessions, setSessions] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -68,6 +69,10 @@ export default function History() {
     getInterviewTopics().then(setTopics).catch(() => {});
   }, []);
 
+  const fetchPage = useCallback((offset) => getHistory(
+    PAGE_SIZE, offset, modeFilter === "all" ? null : modeFilter, topicFilter === "all" ? null : topicFilter,
+  ), [modeFilter, topicFilter]);
+
   const runHistoryQuery = useCallback(async ({ offset, reset }) => {
     const requestId = ++requestIdRef.current;
 
@@ -78,11 +83,8 @@ export default function History() {
       setLoadingMore(true);
     }
 
-    const mode = modeFilter === "all" ? null : modeFilter;
-    const topic = topicFilter === "all" ? null : topicFilter;
-
     try {
-      const data = await getHistory(PAGE_SIZE, offset, mode, topic);
+      const data = await fetchPage(offset);
       if (requestId !== requestIdRef.current) return;
       setSessions((prev) => (reset ? data.items : [...prev, ...data.items]));
       setTotal(data.total);
@@ -100,7 +102,7 @@ export default function History() {
         }
       }
     }
-  }, [modeFilter, topicFilter]);
+  }, [fetchPage]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -108,6 +110,28 @@ export default function History() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [runHistoryQuery]);
+
+  // Refresh the affected page once the worker has finished, including failed syncs.
+  useEffect(() => {
+    const offsets = new Set();
+    for (const task of tasks) {
+      if (task.status === "pending") pendingReviews.current.add(task.id);
+      else if (pendingReviews.current.delete(task.id)) {
+        const index = sessions.findIndex((s) => s.session_id === task.id);
+        if (index >= 0) offsets.add(Math.floor(index / PAGE_SIZE) * PAGE_SIZE);
+      }
+    }
+    const request = requestIdRef.current;
+    for (const offset of offsets) {
+      fetchPage(offset)
+        .then(({ items }) => {
+          if (request !== requestIdRef.current) return;
+          const updated = new Map(items.map((item) => [item.session_id, item]));
+          setSessions((prev) => prev.map((session) => updated.get(session.session_id) ?? session));
+        })
+        .catch((error) => alert("刷新历史记录失败，" + error.message));
+    }
+  }, [tasks, sessions, fetchPage]);
 
   const handleModeChange = (mode) => {
     if (mode !== "all" && mode !== "topic_drill") setTopicFilter("all");
@@ -142,15 +166,16 @@ export default function History() {
         ? "resume_review"
         : session.mode === "jd_prep" ? "jd_review"
           : session.mode === "recording" ? "recording" : "drill_review";
-      startTask(session.session_id, type, label);
-      // Optimistically reflect the new status so the row updates without a full refetch.
+      const syncOnly = session.meta?.profile_extract_failed;
+      startTask(session.session_id, type, syncOnly ? "画像与记忆同步" : label);
+      if (syncOnly) return;
       setSessions((prev) => prev.map((s) =>
         s.session_id === session.session_id
           ? { ...s, status: "reviewing", review_error: null }
           : s
       ));
     } catch (err) {
-      alert("重新生成失败: " + err.message);
+      alert((session.meta?.profile_extract_failed ? "重试同步失败，" : "重新生成失败，") + err.message);
     } finally {
       setRetrying((prev) => {
         const next = { ...prev };
@@ -359,7 +384,7 @@ export default function History() {
                   onOpen={() => openSession(session)}
                   onDelete={handleDeleteRequest}
                   onRetry={handleRetryReview}
-                  retrying={!!retrying[session.session_id]}
+                  retrying={!!retrying[session.session_id] || tasks.some((t) => t.id === session.session_id && t.status === "pending")}
                 />
               ))}
             </div>
@@ -416,9 +441,8 @@ function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
   const createdDate = session.created_at?.slice(0, 10);
   const compactSessionId = formatSessionId(session.session_id);
   const status = session.status || "reviewed";
-  // 复盘成功但画像提取失败的场次也允许补跑(后端 regenerate 端点对这种场次放行)
-  const extractFailed = Boolean(session.meta?.profile_extract_failed);
-  const canRetry = status === "review_failed" || extractFailed;
+  const syncFailed = Boolean(session.meta?.profile_extract_failed);
+  const canRetry = status === "review_failed" || syncFailed;
 
   return (
     <Card
@@ -482,9 +506,9 @@ function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
               </div>
             )}
 
-            {status !== "review_failed" && extractFailed && (
+            {status !== "review_failed" && syncFailed && (
               <div className="mt-2 text-[12px] leading-5 text-orange/90">
-                复盘已保存，但画像或记忆同步未完成——点右侧“重试同步”可补跑未完成步骤。
+                复盘已保存，{retrying ? "正在同步画像和记忆" : typeof session.meta.profile_sync_error === "string" ? session.meta.profile_sync_error : "画像或记忆同步未完成"}。
               </div>
             )}
           </div>
@@ -494,12 +518,12 @@ function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
               <button
                 type="button"
                 className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-60"
-                title={extractFailed ? "重试画像与记忆同步" : "重新生成复盘"}
+                title={syncFailed ? "重试画像与记忆同步" : "重新生成复盘"}
                 onClick={(event) => onRetry(event, session)}
                 disabled={retrying}
               >
                 <RotateCw size={13} className={retrying ? "animate-spin" : ""} />
-                {retrying ? "重试中" : extractFailed ? "重试同步" : "重新生成"}
+                {retrying ? "重试中" : syncFailed ? "重试同步" : "重新生成"}
               </button>
             )}
             <button

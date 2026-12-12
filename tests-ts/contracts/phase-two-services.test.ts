@@ -135,6 +135,20 @@ describe('real services through HTTP and SQLite', () => {
     expect<unknown>(await json(await h.request('/api/interview/review/retry-profile/generate', 'POST'))).toEqual({ session_id: 'retry-profile', mode: 'topic_drill', status: 'pending' })
   })
 
+  test('a saved review cannot mask a running or failed memory task', async () => {
+    const h = await setup()
+    const base = await sessionFixture()
+    for (const status of ['running', 'error', 'done'] as const) {
+      const id = 'sync-' + status
+      await h.seedSession({ ...base, session_id: id, meta: { profile_extract_failed: true, profile_sync_error: '记忆向量生成失败（HTTP 400）' } })
+      await h.seedTask('drill_review', status, {}, '', id)
+      const response = await json(await h.request('/api/tasks/' + id))
+      expect<unknown>(response).toEqual(status === 'running'
+        ? { status: 'pending', type: 'drill_review' }
+        : { status: 'error', type: 'drill_review', error: '记忆向量生成失败（HTTP 400）', review_saved: true })
+    }
+  })
+
   test('maps persisted task states and validates all completed handler payloads', async () => {
     const h = await setup()
     for (const status of ['pending', 'running', 'error'] as const) {

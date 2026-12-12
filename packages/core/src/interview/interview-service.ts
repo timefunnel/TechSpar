@@ -1,3 +1,4 @@
+import { syncReviewedSession } from '../profile/review-sync.ts'
 import type { InterviewStreamEvent } from './results.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import { AppError, AuthenticationError, ProviderResponseError } from '../kernel/errors.ts'
@@ -87,15 +88,6 @@ function answersFromTranscript(session: InterviewSession): InterviewAnswer[] {
     if (activeQuestion) output.push({ question_id: activeQuestion.id, answer: message.content })
     activeQuestion = undefined
   }
-  return output
-}
-
-function resumeOverall(value: unknown): Record<string, unknown> {
-  const source = objectOrEmpty(value)
-  const output: Record<string, unknown> = {}
-  if (typeof source.avg_score === 'number' && Number.isFinite(source.avg_score)) output.avg_score = source.avg_score
-  const dimensions = Object.fromEntries(Object.entries(objectOrEmpty(source.dimension_scores)).filter(([, score]) => typeof score === 'number' && Number.isFinite(score)))
-  if (Object.keys(dimensions).length) output.dimension_scores = dimensions
   return output
 }
 
@@ -368,7 +360,7 @@ export class InterviewService implements InterviewUseCases {
   }
 
   private async dispatch(session: InterviewSession, answersOverride?: InterviewAnswer[], profileOnly = false): Promise<InterviewReviewSubmissionResult> {
-    await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'reviewing', { clearError: true })
+    if (!profileOnly) await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'reviewing', { clearError: true })
     await this.deps.tasks.enqueue({ taskId: session.session_id, userId: session.user_id, type: this.taskType(session.mode), payload: { session_id: session.session_id, ...(answersOverride !== undefined ? { answers_override: answersOverride } : {}), ...(profileOnly ? { profile_only: true } : {}) } })
     return { session_id: session.session_id, mode: session.mode, status: 'pending' }
   }
@@ -410,27 +402,17 @@ export class InterviewService implements InterviewUseCases {
     return this.dispatch(session, undefined, session.review != null && Boolean(session.meta.profile_extract_failed))
   }
 
-  private async updateProfile(session: InterviewSession): Promise<void> {
-    if (!this.deps.profile.afterReview) return
-    try {
-      const extraction = await this.deps.profile.afterReview({ userId: session.user_id, session })
-      const metrics = session.mode === 'resume' ? resumeOverall(extraction) : {}
-      if (Object.keys(metrics).length) await this.deps.sessions.saveReview({ sessionId: session.session_id, userId: session.user_id, review: session.review || '', scores: session.scores, weakPoints: session.weak_points, overall: { ...session.overall, ...metrics } })
-      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: false })
-    } catch { await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true }) }
-  }
-
   async runReviewTask(task: TaskRecord): Promise<Record<string, unknown> | undefined> {
     const session = await this.deps.sessions.get(task.task_id, task.user_id)
     if (!session) throw new Error('Session not found.')
     const context: RequestContext = { requestId: `task:${task.task_id}`, userId: task.user_id, signal: new AbortController().signal }
+    if (task.payload.profile_only === true) {
+      if (session.review == null) throw new Error('No saved review to synchronize')
+      await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'reviewed', { clearError: true })
+      await syncReviewedSession(this.deps, { ...session, status: 'reviewed' })
+      return { session_id: session.session_id, status: 'done' }
+    }
     try {
-      if (task.payload.profile_only === true) {
-        if (session.review == null) throw new Error('No saved review to synchronize')
-        await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'reviewed', { clearError: true })
-        await this.updateProfile({ ...session, status: 'reviewed' })
-        return { session_id: session.session_id, status: 'done' }
-      }
       if (session.mode === 'resume') {
         const state = await this.deps.states.load(session.session_id, session.user_id)
         if (!state) throw new Error('会话状态已失效，无法恢复')
@@ -456,13 +438,14 @@ export class InterviewService implements InterviewUseCases {
       } else {
         throw new Error(`Unsupported review mode: ${session.mode}`)
       }
-      const reviewed = await this.deps.sessions.get(session.session_id, session.user_id)
-      if (reviewed) await this.updateProfile(reviewed)
-      return { session_id: session.session_id, status: 'done' }
     } catch (error) {
       await this.deps.sessions.updateStatus(session.session_id, session.user_id, 'review_failed', { reviewError: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500) })
       throw error
     }
+    const reviewed = await this.deps.sessions.get(session.session_id, session.user_id)
+    if (!reviewed) throw new Error('Session not found after saving review.')
+    await syncReviewedSession(this.deps, reviewed)
+    return { session_id: session.session_id, status: 'done' }
   }
 
   async referenceAnswer(context: RequestContext, sessionId: string, questionId: string | number) {
@@ -515,7 +498,14 @@ export class InterviewService implements InterviewUseCases {
     const id = userId(context)
     const [task, session] = await Promise.all([this.deps.tasks.get(taskId, id), this.deps.sessions.get(taskId, id)])
     if (!task && !session) throw new AppError('Task not found.', 404)
-    if (session?.status === 'reviewed') return { status: 'done', type: task?.type || this.taskType(session.mode) }
+    if (session?.status === 'reviewed') {
+      const type = task?.type || this.taskType(session.mode)
+      if (task?.status === 'pending' || task?.status === 'running') return { status: 'pending', type }
+      if (session.meta.profile_extract_failed || task?.status === 'error') {
+        return { status: 'error', type, review_saved: true, error: String(session.meta.profile_sync_error || '画像或记忆同步未完成') }
+      }
+      return { status: 'done', type }
+    }
     if (session?.status === 'review_failed') return { status: 'error', type: task?.type || this.taskType(session.mode), error: session.review_error }
     if (!task) return { status: 'pending', type: session ? this.taskType(session.mode) : 'review' }
     return { status: task.status === 'pending' || task.status === 'running' ? 'pending' : task.status, type: task.type, ...(task.error ? { error: task.error } : {}), ...(task.result || {}) }

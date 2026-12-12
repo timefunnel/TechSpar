@@ -1,4 +1,4 @@
-import { getTaskNavigationTarget } from "../lib/taskStatus";
+import { getTaskNavigationTarget, hasSavedReview } from "../lib/taskStatus";
 import { useNavigate } from "react-router-dom";
 import { X, Loader2, FileText, AlertCircle } from "lucide-react";
 import useTaskStatus from "../hooks/useTaskStatus";
@@ -41,7 +41,14 @@ export default function TaskNotification() {
           {task.status === "error" && (
             <>
               <AlertCircle size={18} className="text-destructive shrink-0" />
-              <span className="text-[14px] text-destructive">{task.label}失败</span>
+              {hasSavedReview(task) ? (
+                <button className="text-sm text-orange hover:underline" onClick={() => {
+                  navigate(getTaskNavigationTarget(task));
+                  dismissTask(task.id);
+                }}>
+                  复盘已保存，{task.result.error}。点击查看复盘
+                </button>
+              ) : <span className="text-[14px] text-destructive">{task.label}失败</span>}
             </>
           )}
 

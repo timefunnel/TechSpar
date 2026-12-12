@@ -7668,6 +7668,7 @@ export interface components {
             status: "error";
             type: string;
             error?: string | null;
+            review_saved?: boolean;
         } & {
             [key: string]: unknown;
         }) | {

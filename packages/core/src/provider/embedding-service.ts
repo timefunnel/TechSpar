@@ -2,7 +2,7 @@ import type { RequestContext } from '../kernel/context.ts'
 import { ProviderNotConfigured } from '../kernel/errors.ts'
 import { embeddingModeOf, embeddingTarget, resolveEmbeddingConfig } from './config.ts'
 import type { PlatformProviderConfig, ResolvedEmbeddingConfig } from './model.ts'
-import type { EmbeddingDriver, EmbeddingDriverFactory, EmbeddingUseCases, ProviderSettingsRepository } from './ports.ts'
+import type { EmbeddingDriver, EmbeddingDriverFactory, EmbeddingOptions, EmbeddingUseCases, ProviderSettingsRepository } from './ports.ts'
 
 function cacheSignature(config: ResolvedEmbeddingConfig): string {
   return [
@@ -32,7 +32,7 @@ export class EmbeddingService implements EmbeddingUseCases {
     return config
   }
 
-  async embed(context: RequestContext, texts: readonly string[]): Promise<readonly Float32Array[]> {
+  async embed(context: RequestContext, texts: readonly string[], options?: EmbeddingOptions): Promise<readonly Float32Array[]> {
     if (!texts.length) return []
     const config = await this.config(context)
     const key = context.userId || '__global__'
@@ -42,7 +42,7 @@ export class EmbeddingService implements EmbeddingUseCases {
       cached = { signature, driver: this.drivers.create(config) }
       this.cache.set(key, cached)
     }
-    return (await cached.driver).embed(texts, context.signal)
+    return (await cached.driver).embed(texts, context.signal, options)
   }
 
   async signature(context: RequestContext): Promise<string> {

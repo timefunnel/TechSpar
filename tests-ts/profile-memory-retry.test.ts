@@ -112,6 +112,35 @@ describe('retryable profile memory projection', () => {
     })
   }
 
+  test('a cached resume score is saved before embedding and provider secrets never enter the task error', async () => {
+    const f = await fixture()
+    const sessions = new BunInterviewSessionRepository(f.path); sessions.initialize()
+    cleanups.push(async () => sessions.close())
+    f.deps.sessions = sessions
+    const input = { sessionId: 'resume-1', userId: 'user-a' }
+    await sessions.create({ ...input, mode: 'resume' })
+    await sessions.saveReview({ ...input, review: 'saved' })
+    const profile = defaultProfile()
+    const content = '长'.repeat(989)
+    profile.session_extractions = { 'resume-1': { avg_score: 6.4, dimension_scores: { depth: 8 } } }
+    profile._pending_memory = { 'resume-1': { createdAt: '2026-12-11', entries: [{ chunkType: 'insight', content }] } }
+    await f.repository.save('user-a', profile)
+    const embed = f.deps.embeddings.embed
+    f.deps.embeddings.embed = async (_context, texts, options) => {
+      expect(texts).toEqual([content])
+      expect(options?.purpose).toBe('session_memory')
+      expect((await sessions.get('resume-1', 'user-a'))?.overall).toEqual({ avg_score: 6.4, dimension_scores: { depth: 8 } })
+      throw Object.assign(new Error('private provider response'), { status: 400 })
+    }
+    const session = (await sessions.get('resume-1', 'user-a'))!
+    await expect(f.service.afterReview({ userId: 'user-a', session })).rejects.toThrow(/^记忆向量生成失败（HTTP 400）$/)
+    expect((await f.repository.load('user-a'))._pending_memory).toEqual(profile._pending_memory)
+    f.deps.embeddings.embed = embed
+    await f.service.afterReview({ userId: 'user-a', session: (await sessions.get('resume-1', 'user-a'))! })
+    expect(f.calls()).toBe(0)
+    expect((await f.vectors.listProfileMemories({ userId: 'user-a' })).map(row => row.content)).toEqual([content])
+  })
+
   test('replays safely if vectors commit but clearing the pending marker fails', async () => {
     const f = await fixture()
     const repository: CandidateProfileRepository = {
@@ -125,7 +154,7 @@ describe('retryable profile memory projection', () => {
         })
       },
     }
-    await expect(new ProfileService({ ...f.deps, repository }).afterReview({ userId: 'user-a', session: session() })).rejects.toThrow('acknowledgement')
+    await expect(new ProfileService({ ...f.deps, repository }).afterReview({ userId: 'user-a', session: session() })).rejects.toThrow('记忆写入确认失败')
     const first = await f.vectors.listProfileMemories({ userId: 'user-a' })
     expect(first).toHaveLength(3)
     await f.service.afterReview({ userId: 'user-a', session: session() })
@@ -198,7 +227,8 @@ describe('retryable profile memory projection', () => {
       const f = await fixture()
       const sessions = new BunInterviewSessionRepository(f.path); sessions.initialize()
       cleanups.push(async () => sessions.close())
-      const saved = { ...session(), mode }
+      f.deps.sessions = sessions
+      const saved = { ...session(), mode, overall: mode === 'resume' ? {} : { avg_score: 7 } }
       await sessions.create({ sessionId: saved.session_id, userId: saved.user_id, mode, topic: saved.topic!, questions: saved.questions })
       await sessions.saveReview({ sessionId: saved.session_id, userId: saved.user_id, review: saved.review!, scores: saved.scores, overall: saved.overall })
       const queued: TaskRecord[] = []
@@ -218,8 +248,11 @@ describe('retryable profile memory projection', () => {
       const run = (task: TaskRecord) => mode === 'recording' ? recording.runAnalysisTask(task) : interview.runReviewTask(task)
       // First post-review attempt fails. The actual handler must expose the existing retry flag.
       f.fail('storage')
-      await run({ task_id: saved.session_id, user_id: saved.user_id, type: `${mode}_review`, payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' })
-      expect((await sessions.get(saved.session_id, saved.user_id))?.meta.profile_extract_failed).toBeTrue()
+      await expect(run({ task_id: saved.session_id, user_id: saved.user_id, type: `${mode}_review`, payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' })).rejects.toThrow('记忆写入失败')
+      expect(await sessions.get(saved.session_id, saved.user_id)).toMatchObject({
+        status: 'reviewed', review: saved.review, overall: { avg_score: 7 },
+        meta: { profile_extract_failed: true, profile_sync_error: '记忆写入失败' },
+      })
       const before = await f.repository.load(saved.user_id)
       const app = boundaryApp({ interview, profile: f.service })
       const url = `/api/interview/review/${saved.session_id}/generate`
@@ -232,7 +265,7 @@ describe('retryable profile memory projection', () => {
       expect(queued[0]!.payload.profile_only).toBeTrue()
       await run(queued[0]!)
       const after = await sessions.get(saved.session_id, saved.user_id)
-      expect(after).toMatchObject({ status: 'reviewed', review: saved.review, scores: saved.scores, meta: { profile_extract_failed: false } })
+      expect(after).toMatchObject({ status: 'reviewed', review: saved.review, scores: saved.scores, meta: { profile_extract_failed: false, profile_sync_error: null } })
       expect((await f.repository.load(saved.user_id)).stats).toEqual(before.stats)
       expect(await f.vectors.listProfileMemories({ userId: saved.user_id })).toHaveLength(3)
       expect(f.calls()).toBe(1)

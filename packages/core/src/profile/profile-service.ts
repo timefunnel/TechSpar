@@ -1,3 +1,4 @@
+import { ProfileSyncError, syncStep } from './review-sync.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { DrillProfileObservation } from '../interview/drill-model.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
@@ -172,11 +173,20 @@ function validateConsolidation(value: unknown, active: readonly WeakPoint[]): Ar
   })
 }
 
+function resumeOverall(value: unknown): Record<string, unknown> {
+  const source = object(value)
+  const output: Record<string, unknown> = {}
+  if (typeof source.avg_score === 'number' && Number.isFinite(source.avg_score)) output.avg_score = source.avg_score
+  const dimensions = Object.fromEntries(Object.entries(object(source.dimension_scores)).filter(([, score]) => typeof score === 'number' && Number.isFinite(score)))
+  if (Object.keys(dimensions).length) output.dimension_scores = dimensions
+  return output
+}
+
 function sessionMemory(extraction: Record<string, unknown>, session: InterviewSession, createdAt: string): PendingProfileMemory {
   const weak = (Array.isArray(extraction.weak_points) ? extraction.weak_points : []).map(object).filter(item => text(item.point))
   const strong = (Array.isArray(extraction.strong_points) ? extraction.strong_points : []).map(object).filter(item => text(item.point))
   const summary = text(extraction.session_summary)
-  const insight = [summary, weak.length ? `薄弱点：${weak.map(item => text(item.point)).join('、')}` : '', strong.length ? `强项：${strong.map(item => text(item.point)).join('、')}` : ''].filter(Boolean).join('\n').slice(0, 2000)
+  const insight = [summary, weak.length ? `薄弱点：${weak.map(item => text(item.point)).join('、')}` : '', strong.length ? `强项：${strong.map(item => text(item.point)).join('、')}` : ''].filter(Boolean).join('\n')
   const entries: PendingProfileMemory['entries'] = []
   if (summary) entries.push({ chunkType: 'session_summary', content: summary, topic: session.topic || undefined, metadata: { mode: session.mode } })
   if (insight) entries.push({ chunkType: 'insight', content: insight, topic: session.topic || undefined, metadata: { mode: session.mode } })
@@ -464,17 +474,22 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   private async projectSessionMemory(userId: string, sessionId: string, pending: PendingProfileMemory | undefined): Promise<void> {
     if (!pending) return
     // Unlike optional semantic matching, this write must succeed as a whole or remain retryable.
-    const vectors = pending.entries.length ? await this.deps.embeddings.embed(this.context(userId, 'memory-write'), pending.entries.map(entry => entry.content)) : []
-    const dimension = vectors[0]?.length || 0
-    if (vectors.length !== pending.entries.length || vectors.some(vector => !dimension || vector.length !== dimension || !vector.every(Number.isFinite))) {
-      throw new Error('Invalid memory embeddings')
-    }
-    await this.deps.vectors.replaceSessionMemories({
+    const vectors = await syncStep('embedding', async () => {
+      const result = pending.entries.length
+        ? await this.deps.embeddings.embed(this.context(userId, 'memory-write'), pending.entries.map(entry => entry.content), { purpose: 'session_memory' })
+        : []
+      const dimension = result[0]?.length || 0
+      if (result.length !== pending.entries.length || result.some(vector => !dimension || vector.length !== dimension || !vector.every(Number.isFinite))) {
+        throw new Error('Invalid memory embeddings')
+      }
+      return result
+    })
+    await syncStep('vectors', () => this.deps.vectors.replaceSessionMemories({
       userId, sessionId,
       entries: pending.entries.map((entry, index) => ({ ...entry, sessionId, embedding: vectors[index]!, createdAt: pending.createdAt })),
-    })
+    }))
     // A crash before this acknowledgement is safe: the next attempt replaces the same session.
-    await this.deps.repository.update(userId, profile => {
+    await syncStep('acknowledgement', () => this.deps.repository.update(userId, profile => {
       delete profile._pending_memory?.[sessionId]
       if (!Object.keys(profile._pending_memory || {}).length) delete profile._pending_memory
       // Keep a just-recovered session in the recent completed cache, even if it failed long ago.
@@ -485,7 +500,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         extractions[sessionId] = extraction
       }
       trimExtractions(profile)
-    })
+    }))
   }
 
   async get(context: RequestContext): Promise<CandidateProfile> {
@@ -703,11 +718,28 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     if (created.length) await this.appendMemories(userId, created.map((point) => ({ chunkType: 'weak_point', content: point.point, topic: point.topic, metadata: { source: 'consolidated' } })), now)
   }
 
+  private async syncExtraction(session: InterviewSession, extraction: Record<string, unknown>, pending?: PendingProfileMemory) {
+    if (session.mode === 'resume') {
+      const metrics = resumeOverall(extraction)
+      if (Object.keys(metrics).some(key => JSON.stringify(metrics[key]) !== JSON.stringify(session.overall[key]))) {
+        await syncStep('scores', async () => {
+          if (session.review == null) throw new Error('Missing resume review')
+          const saved = await this.deps.sessions.saveReview({
+            sessionId: session.session_id, userId: session.user_id, review: session.review, scores: session.scores,
+            weakPoints: session.weak_points, overall: { ...session.overall, ...metrics },
+          })
+          if (!saved) throw new Error('Session not found while saving scores')
+        })
+      }
+    }
+    await this.projectSessionMemory(session.user_id, session.session_id, pending)
+  }
+
   async afterReview(input: { userId: string; session: InterviewSession }): Promise<Record<string, unknown>> {
     const before = await this.profile(input.userId)
     const cached = object(object(before.session_extractions)[input.session.session_id])
     if (Object.hasOwn(object(before.session_extractions), input.session.session_id)) {
-      await this.projectSessionMemory(input.userId, input.session.session_id, before._pending_memory?.[input.session.session_id])
+      await this.syncExtraction(input.session, cached, before._pending_memory?.[input.session.session_id])
       return cached
     }
     const transcript = input.session.transcript.map((message) => `${message.role === 'user' ? '候选人' : '面试官'}: ${message.content}`).join('\n')
@@ -718,7 +750,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const parsed = parseJsonResponse(await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试分析引擎。只返回 JSON。' }, { role: 'user', content: fill(EXTRACT_PROMPT, { mode: input.session.mode, topic: input.session.topic || '综合', transcript, scores: JSON.stringify(input.session.scores), existing_behavior_signals: behaviorSummary(before), review: input.session.review || '' }) }], STRUCTURED_CHAT_OPTIONS))
         extraction = validateProfileExtraction(parsed)
       }
-      catch { /* retry once */ }
+      catch (cause) { if (attempt === 1) throw new ProfileSyncError('extraction', cause) }
     }
     if (!extraction) throw new Error('画像提取失败')
     const now = new Date().toISOString()
@@ -791,7 +823,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       return { extraction: extraction!, pending, fresh: true }
     })
 
-    await this.projectSessionMemory(input.userId, input.session.session_id, applied.pending)
+    await this.syncExtraction(input.session, applied.extraction, applied.pending)
     if (applied.fresh) await this.consolidate(input.userId, now)
     return applied.extraction
   }

@@ -116,8 +116,10 @@ export interface TextGenerationUseCases {
   stream(context: RequestContext, messages: readonly ChatMessage[], options?: ChatStreamOptions): AsyncIterable<string>
 }
 
+export type EmbeddingOptions = { purpose: 'session_memory' }
+
 export interface EmbeddingDriver {
-  embed(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>
+  embed(texts: readonly string[], signal: AbortSignal, options?: EmbeddingOptions): Promise<readonly Float32Array[]>
 }
 
 export interface EmbeddingDriverFactory {
@@ -125,7 +127,7 @@ export interface EmbeddingDriverFactory {
 }
 
 export interface EmbeddingUseCases {
-  embed(context: RequestContext, texts: readonly string[]): Promise<readonly Float32Array[]>
+  embed(context: RequestContext, texts: readonly string[], options?: EmbeddingOptions): Promise<readonly Float32Array[]>
   signature(context: RequestContext): Promise<string>
   reset(userId?: string): void
 }

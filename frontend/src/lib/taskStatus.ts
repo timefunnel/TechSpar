@@ -15,6 +15,10 @@ export function applyTaskResponse(task: TaskInfo, response: TaskStatusResponse):
   return { ...task, status: response.status, result: response };
 }
 
+export function hasSavedReview(task?: TaskInfo): boolean {
+  return task?.result?.status === "error" && task.result.review_saved === true;
+}
+
 export function getTaskNavigationTarget(task: TaskInfo): string {
   const response = task.result;
   if (

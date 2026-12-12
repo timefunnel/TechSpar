@@ -1,3 +1,4 @@
+import { hasSavedReview } from "../lib/taskStatus";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useLocation, useNavigate } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
@@ -195,7 +196,7 @@ export default function Interview() {
     // Allow retry when a prior evaluation errored — either a live error task or a
     // session reopened from history already in the review_failed state.
     const priorTask = tasks.find((t) => t.id === sessionId);
-    const isRetry = (submitted && priorTask?.status === "error") || sessionStatus === "review_failed";
+    const isRetry = (submitted && priorTask?.status === "error" && !hasSavedReview(priorTask)) || sessionStatus === "review_failed";
     if (submitted && !isRetry) return;
     setSubmitting(true);
     try {
@@ -389,7 +390,7 @@ export default function Interview() {
           </div>
           {(() => {
             const task = tasks.find((t) => t.id === sessionId);
-            const headerTaskError = task?.status === "error" || sessionStatus === "review_failed";
+            const headerTaskError = (task?.status === "error" && !hasSavedReview(task)) || sessionStatus === "review_failed";
             const headerDisabled = submitting || (submitted && !headerTaskError);
             return (
               <Button variant="destructive" size="sm" onClick={handleEndBatch} disabled={headerDisabled}>
@@ -422,8 +423,8 @@ export default function Interview() {
                   </div>
                   {(() => {
                     const task = tasks.find((t) => t.id === sessionId);
-                    const taskDone = task?.status === "done";
-                    const taskError = task?.status === "error" || sessionStatus === "review_failed";
+                    const taskDone = task?.status === "done" || hasSavedReview(task);
+                    const taskError = (task?.status === "error" && !hasSavedReview(task)) || sessionStatus === "review_failed";
                     const canRetry = (submitted || sessionStatus === "review_failed") && taskError;
                     return (
                       <>
@@ -613,8 +614,8 @@ export default function Interview() {
         </div>
         {(() => {
           const task = tasks.find((t) => t.id === sessionId);
-          const taskDone = task?.status === "done" || sessionStatus === "reviewed";
-          const taskError = task?.status === "error" || sessionStatus === "review_failed";
+          const taskDone = task?.status === "done" || hasSavedReview(task) || sessionStatus === "reviewed";
+          const taskError = (task?.status === "error" && !hasSavedReview(task)) || sessionStatus === "review_failed";
           // A review is genuinely running only while a task is being polled or the
           // server reports "reviewing". A finished chat without one means review was
           // never dispatched (e.g. auto-ended on max rounds) — offer to generate it

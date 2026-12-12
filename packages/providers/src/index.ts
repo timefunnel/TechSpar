@@ -168,8 +168,8 @@ export class ApiEmbeddingClient {
       } catch (error) {
         const status = (error as { status?: number; status_code?: number }).status ?? (error as { status_code?: number }).status_code
         if (status !== 400 && !(error instanceof OpenAI.BadRequestError)) throw error
-        this.scalarMode = true
         for (const text of batch) output.push(await this.embedOne(text, signal))
+        this.scalarMode = true
       }
     }
     return output
@@ -192,8 +192,11 @@ export class OpenAiEmbeddingDriverFactory implements EmbeddingDriverFactory {
         batchSize: config.api_batch_size,
       })
       return {
-        async embed(texts, signal) {
-          return (await client.embed(texts, signal)).map((vector) => Float32Array.from(vector))
+        async embed(texts, signal, options) {
+          const vectors = options?.purpose === 'session_memory' && config.api_model.toLowerCase() === 'baai/bge-large-zh-v1.5'
+            ? await (await import('./bge-memory.ts')).embedBgeMemory(texts, parts => client.embed(parts, signal))
+            : await client.embed(texts, signal)
+          return vectors.map(vector => Float32Array.from(vector))
         },
       }
     }
