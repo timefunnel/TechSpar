@@ -1,11 +1,8 @@
+import { dashScopeSocket, type DashScopeSocketOptions as Options } from './dashscope-socket.ts'
 import { randomUUID } from 'node:crypto'
 import type { RealtimeAsrFactory, RealtimeAsrSession } from '@techspar/core'
 
 type Input = Parameters<RealtimeAsrFactory['create']>[0]
-type Options = {
-  createWebSocket?: (url: string, options: { headers: Record<string, string> }) => WebSocket
-  handshakeTimeoutMs?: number
-}
 const MODEL = 'qwen-audio-3.1-asr-flash-streaming'
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
@@ -27,13 +24,7 @@ class QwenStreamingAsrSession implements RealtimeAsrSession {
   async start(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     if (this.socket || this.stopped) throw new Error('Qwen ASR session already started or stopped')
-    const workspace = this.input.workspaceId?.trim()
-    if (workspace && !/^[a-zA-Z0-9-]{1,100}$/.test(workspace)) throw new Error('Invalid DashScope workspace ID')
-    const host = workspace ? `${workspace}.cn-beijing.maas.aliyuncs.com` : 'dashscope.aliyuncs.com'
-    const NativeSocket = WebSocket as unknown as new (url: string, options: { headers: Record<string, string> }) => WebSocket
-    const socket = (this.options.createWebSocket || ((url, options) => new NativeSocket(url, options)))(
-      `wss://${host}/api-ws/v1/inference`, { headers: { Authorization: `Bearer ${this.input.apiKey}` } },
-    )
+    const socket = dashScopeSocket(this.input, this.options)
     this.socket = socket
     const onAbort = () => { this.settleStart?.(new Error('Qwen ASR startup cancelled')); void this.stop() }
     const onMessage = (event: MessageEvent) => {

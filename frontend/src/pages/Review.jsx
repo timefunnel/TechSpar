@@ -1,3 +1,4 @@
+import { TimingReview } from "../components/InterviewTiming";
 import { useParams, useLocation, useNavigate } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
@@ -548,7 +549,9 @@ export default function Review() {
           preview_data: m.preview,             // 复用已有分析,省掉一次 LLM 拆解
         });
       } else {
-        data = await startInterview(currentMode, topic || stateData.topic);
+        data = await startInterview(currentMode, topic || stateData.topic, {
+          durationMinutes: currentMode === "resume" ? meta.timing?.minutes : undefined,
+        });
       }
       if (currentMode === "jd_prep") {
         clearJobPrepRestart(window.sessionStorage, restartKey);
@@ -645,6 +648,7 @@ export default function Review() {
           <DrillReview scores={scores} overall={overall} questions={questions} answers={answers} topic={topic} sessionId={sessionId} initialRefAnswers={referenceAnswers} />
         ) : (
           <>
+            {currentMode === "resume" && meta.timing && <TimingReview timing={meta.timing} />}
             <DimensionScores
               dimensionScores={stateData.dimension_scores || overall?.dimension_scores}
               avgScore={stateData.avg_score ?? overall?.avg_score}

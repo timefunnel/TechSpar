@@ -1,10 +1,16 @@
 import { hasSavedReview } from "../lib/taskStatus";
-import { useState, useEffect, useRef, useCallback } from "react";
-import { useParams, useLocation, useNavigate } from "react-router-dom";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
+import { useParams, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
-import { Check, Minus, Star } from "lucide-react";
+import { AudioLines, Check, Minus, Star } from "lucide-react";
 import ChatBubble from "../components/ChatBubble";
-import { sendMessage, sendMessageStream, endInterview, retryReview, getResumableSession, saveDraftAnswers } from "../api/interview";
+import { TimeControls } from "../components/InterviewTiming";
+import { InterviewClock, restoredClock } from "../lib/interview-clock";
+import { getAuthToken } from "../lib/authSession";
+import InterviewCall from "../components/InterviewCall";
+import { InterviewConversation } from "../lib/interview-conversation";
+import { defaultSpeech, openAudio, takeVoice } from "../lib/interview-audio";
+import { sendMessageStream, endInterview, retryReview, getResumableSession, saveDraftAnswers, saveInterviewTime } from "../api/interview";
 import useTaskStatus from "../hooks/useTaskStatus";
 import useVoiceInput from "../hooks/useVoiceInput";
 import { buildInterviewAnswers } from "../lib/interviewAnswers";
@@ -14,17 +20,54 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
+const noClock = () => () => {};
+
+const MicButton = ({ voice }) => (
+  <button
+    type="button"
+    className={cn(
+      "w-9 h-9 rounded-full flex items-center justify-center transition-all shrink-0",
+      voice.isListening ? "bg-red text-white animate-pulse-dot" : voice.isTranscribing ? "bg-orange text-white animate-pulse-dot" : "bg-hover text-dim hover:text-text"
+    )}
+    onClick={voice.toggle}
+    disabled={voice.isTranscribing || voice.isRequesting}
+    title={voice.isListening ? "停止录音" : voice.isTranscribing ? "正在识别..." : "语音输入"}
+  >
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+      <line x1="12" y1="19" x2="12" y2="23"/>
+      <line x1="8" y1="23" x2="16" y2="23"/>
+    </svg>
+  </button>
+);
+
 export default function Interview() {
   const { sessionId } = useParams();
   const location = useLocation();
+  // On reload or history navigation the opening in history.state is stale.
+  const navigationType = useNavigationType();
+  const routeState = navigationType === "POP" && location.state?.mode === "resume" ? null : location.state;
+  const [launching, setLaunching] = useState(Boolean(routeState?.voiceLaunch));
   const navigate = useNavigate();
   const { tasks, startTask } = useTaskStatus();
   const chatEndRef = useRef(null);
   const textareaRef = useRef(null);
+  const callRef = useRef(null);
+  const submitRef = useRef(null);
+  const requestPending = useRef(false);
+  const voiceButton = useRef(null);
+  const [call, setCall] = useState(null);
+  const [clock, setClock] = useState(() => routeState?.mode === "resume" && routeState.duration_minutes != null
+    ? new InterviewClock(routeState.duration_minutes) : null);
+  const paused = useSyncExternalStore(clock?.subscribe ?? noClock, () => clock?.paused ?? false);
+  const [voiceIssue, setVoiceIssue] = useState("");
+  const [reviewIssue, setReviewIssue] = useState("");
+  const [speech, setSpeech] = useState(defaultSpeech);
 
   // Session bootstrap: populate either from router state (fresh start) or by
   // fetching /interview/session/:id/resume (opened via history).
-  const [initData, setInitData] = useState(() => location.state || null);
+  const [initData, setInitData] = useState(() => routeState || null);
   const [bootstrapError, setBootstrapError] = useState("");
   const [sessionStatus, setSessionStatus] = useState(location.state?.status || null);
   const [resumeError, setResumeError] = useState(location.state?.review_error || "");
@@ -33,7 +76,8 @@ export default function Interview() {
   const isJobPrep = initData?.mode === "jd_prep";
   const isDrill = initData?.mode === "topic_drill";
 
-  const [messages, setMessages] = useState([]);
+  const [messages, setMessages] = useState(() => !isBatchMode && routeState?.message
+    ? [{ role: "assistant", content: routeState.message }] : []);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [finished, setFinished] = useState(false);
@@ -54,19 +98,17 @@ export default function Interview() {
     onResult: useCallback((text) => setDrillInput((prev) => prev + text), []),
   });
   const chatVoice = useVoiceInput({
-    onResult: useCallback((text) => setInput((prev) => prev + text), []),
+    paused,
+    onError: setVoiceIssue,
+    onResult: useCallback((text) => {
+      setVoiceIssue("");
+      setInput((prev) => prev + text);
+    }, []),
   });
+  const voiceBusy = chatVoice.isListening || chatVoice.isRequesting || chatVoice.isTranscribing;
 
   useEffect(() => {
-    // Fresh start from a landing page → location.state carries everything.
-    const routeState = location.state;
-    if (routeState) {
-      const routeIsBatch = routeState.mode === "topic_drill" || routeState.mode === "jd_prep";
-      if (!routeIsBatch && routeState.message) {
-        setMessages([{ role: "assistant", content: routeState.message }]);
-      }
-      return;
-    }
+    if (routeState) return;
     // Resume-from-history: rebuild from server state.
     let cancelled = false;
     (async () => {
@@ -76,6 +118,9 @@ export default function Interview() {
         if (data.status === "prepared") {
           navigate(`/mock-interview?mode=targeted&session=${encodeURIComponent(sessionId)}`, { replace: true });
           return;
+        }
+        if (data.mode === "resume" && data.meta?.timing && data.can_continue && data.status === "ongoing") {
+          setClock(restoredClock(data.meta.timing));
         }
         setInitData({
           mode: data.mode,
@@ -107,13 +152,17 @@ export default function Interview() {
             if (q) saved[q.id] = entry.content;
           });
           setAnswers(saved);
+          setDrillInput(saved[data.questions?.[0]?.id] || "");
           if (data.status !== "ongoing") {
             setFinished(true);
             setSubmitted(true);
           } else {
             // Resume at the first still-unanswered question instead of restarting at Q1.
             const firstUnanswered = (data.questions || []).findIndex((q) => !saved[q.id]);
-            if (firstUnanswered > 0) setCurrentIndex(firstUnanswered);
+            if (firstUnanswered > 0) {
+              setDrillInput("");
+              setCurrentIndex(firstUnanswered);
+            }
           }
         }
         // If a review is already in flight server-side, subscribe to its status
@@ -129,7 +178,7 @@ export default function Interview() {
       }
     })();
     return () => { cancelled = true; };
-  }, [location.state, sessionId, startTask, navigate]);
+  }, [routeState, sessionId, startTask, navigate]);
 
   useEffect(() => {
     if (!isBatchMode) chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -143,13 +192,10 @@ export default function Interview() {
   const totalQ = questions.length;
   const answeredCount = Object.keys(answers).length;
 
-  // Mirror the saved answer into the textarea whenever the active question changes,
-  // so paging back to review and forward again shows each answer instead of a blank
-  // box. Keyed only on the index — never re-runs while typing.
-  useEffect(() => {
-    if (isBatchMode) setDrillInput(answers[currentQ?.id] || "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentIndex, isBatchMode]);
+  const showQuestion = (index) => {
+    setDrillInput(answers[questions[index]?.id] || "");
+    setCurrentIndex(index);
+  };
 
   // Best-effort autosave: persist answered questions so the session survives a
   // refresh/navigation. Fire-and-forget — a failed draft must not block answering.
@@ -167,9 +213,7 @@ export default function Interview() {
     const nextAnswers = { ...answers, [currentQ.id]: text };
     setAnswers(nextAnswers);
     persistDraft(nextAnswers);
-    // The index-change effect resets the textarea to the next answer; on the last
-    // question we stay put and hand off to the finished view.
-    if (currentIndex < totalQ - 1) setCurrentIndex((i) => i + 1);
+    if (currentIndex < totalQ - 1) showQuestion(currentIndex + 1);
     else setFinished(true);
   };
 
@@ -182,13 +226,13 @@ export default function Interview() {
 
   const handleSkip = () => {
     if (!currentQ) return;
-    if (currentIndex < totalQ - 1) setCurrentIndex((i) => i + 1);
+    if (currentIndex < totalQ - 1) showQuestion(currentIndex + 1);
     else setFinished(true);
   };
 
   const handlePrev = () => {
     if (currentIndex <= 0) return;
-    setCurrentIndex((i) => i - 1);
+    showQuestion(currentIndex - 1);
   };
 
   const handleEndBatch = async () => {
@@ -215,64 +259,70 @@ export default function Interview() {
     }
   };
 
-  const handleSend = async () => {
-    const text = input.trim();
-    if (!text || sending) return;
-    setMessages((prev) => [...prev, { role: "user", content: text }]);
+  useEffect(() => {
+    if (!clock || finished) return;
+    const owner = getAuthToken();
+    const detach = clock.attach(async sample => {
+      if (getAuthToken() !== owner) throw new Error("登录已变更，请重新进入面试");
+      await saveInterviewTime(sessionId, sample);
+    });
+    return detach;
+  }, [clock, sessionId, finished]);
+
+  useEffect(() => {
+    if (!clock || call || finished) return;
+    const waiting = launching || sending || reviewing || chatVoice.isRequesting || chatVoice.isTranscribing;
+    clock.setActivity(waiting ? "wait" : "answer");
+  }, [clock, call, finished, launching, sending, reviewing, chatVoice.isRequesting, chatVoice.isTranscribing]);
+
+  const enterCall = useCallback((setup, question, draft = "") => {
+    const next = new InterviewConversation(setup, sessionId, question, draft, text => submitRef.current(text), clock);
+    callRef.current = next;
+    setCall(next);
     setInput("");
-    setSending(true);
+    next.start();
+  }, [sessionId, clock]);
 
-    // Insert empty assistant message for streaming
-    setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const setup = takeVoice(sessionId);
+      if (setup) enterCall(setup, routeState?.message || "");
+      else if (routeState?.voiceLaunch) setVoiceIssue("语音启动已过期，请点击沉浸面试重新进入");
+      setLaunching(false);
+    }, 0);
+    return () => {
+      window.clearTimeout(id);
+      callRef.current?.dispose();
+      callRef.current = null;
+    };
+  }, [sessionId, enterCall, routeState]);
 
+  const leaveCall = () => {
+    const active = callRef.current;
+    if (!active) return;
+    setSpeech(active.setup.options);
+    setInput(active.draft);
+    active.dispose();
+    callRef.current = null;
+    setCall(null);
+  };
+
+  const startCall = async () => {
+    setVoiceIssue("");
     try {
-      await sendMessageStream(sessionId, text, {
-        onToken: (token) => {
-          setMessages((prev) => {
-            const updated = [...prev];
-            const last = updated[updated.length - 1];
-            updated[updated.length - 1] = { ...last, content: last.content + token };
-            return updated;
-          });
-        },
-        onDone: (data) => {
-          // Interview ended on its own (max rounds) — kick off review immediately
-          // so the user never lands on a finished chat with no review running.
-          if (data.is_finished) finishAndReview();
-        },
-        onError: (err) => {
-          setMessages((prev) => {
-            const updated = [...prev];
-            updated[updated.length - 1] = { role: "assistant", content: `[错误] ${err.message}` };
-            return updated;
-          });
-        },
-      });
-    } catch {
-      // SSE failed — fallback to non-streaming
-      try {
-        const data = await sendMessage(sessionId, text);
-        setMessages((prev) => {
-          const updated = [...prev];
-          updated[updated.length - 1] = { role: "assistant", content: data.message };
-          return updated;
-        });
-        if (data.is_finished) finishAndReview();
-      } catch (err) {
-        setMessages((prev) => {
-          const updated = [...prev];
-          updated[updated.length - 1] = { role: "assistant", content: `[错误] ${err.message}` };
-          return updated;
-        });
-      }
-    } finally {
-      setSending(false);
-      textareaRef.current?.focus();
-    }
+      const context = await openAudio();
+      if (!voiceButton.current || voiceButton.current.disabled || document.hidden) { void context.close(); return; }
+      const last = messages[messages.length - 1];
+      const question = last?.role === "assistant" && !last.content.startsWith("[错误]") ? last.content : "";
+      enterCall({ context, options: speech, captions: false }, question, input);
+    } catch (error) { setVoiceIssue(error.message || "无法打开面试语音"); }
   };
 
   const startResumeReview = async () => {
-    await endInterview(sessionId);
+    setReviewIssue("");
+    clock?.setActivity("wait");
+    await endInterview(sessionId, null, clock?.checkpoint());
+    clock?.stop();
     setFinished(true);
     setSessionStatus("reviewing");
     setResumeError("");
@@ -280,10 +330,12 @@ export default function Interview() {
   };
 
   const handleEndResume = async () => {
+    leaveCall();
     setReviewing(true);
     try {
       await startResumeReview();
     } catch (err) {
+      clock?.setActivity("answer");
       alert("结束面试失败: " + err.message);
     } finally {
       setReviewing(false);
@@ -293,16 +345,66 @@ export default function Interview() {
   // Auto-end path: interview finished on its own. Lock the chat regardless, then
   // dispatch the review; on failure the "生成复盘" button lets the user retry.
   const finishAndReview = async () => {
+    leaveCall();
     setFinished(true);
     setReviewing(true);
     try {
       await startResumeReview();
-    } catch {
-      // Surfaced via the manual "生成复盘" button.
+    } catch (error) {
+      setReviewIssue(error.message || "复盘启动失败，请重新生成复盘");
     } finally {
       setReviewing(false);
     }
   };
+
+  const handleSend = async (answer = input) => {
+    const text = answer.trim();
+    if (!text || requestPending.current || finished || reviewing || clock?.paused || voiceBusy) return;
+    const activeCall = callRef.current;
+    let ended = false;
+    const timing = clock?.submit();
+    requestPending.current = true;
+    activeCall?.beginTurn();
+    setMessages((prev) => [...prev, { role: "user", content: text }, { role: "assistant", content: "" }]);
+    setInput("");
+    setSending(true);
+    try {
+      await sendMessageStream(sessionId, text, {
+        onToken: (token) => {
+          activeCall?.token(token);
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            return [...prev.slice(0, -1), { ...last, content: last.content + token }];
+          });
+        },
+        onDone: (data) => {
+          ended = data.is_finished;
+          clock?.accepted();
+          if (!ended) {
+            activeCall?.completeTurn();
+            if (!callRef.current) clock?.setActivity("answer");
+          }
+        },
+      }, activeCall ? true : undefined, timing);
+      if (ended) {
+        await activeCall?.closeInterview();
+        await finishAndReview();
+      }
+    } catch (error) {
+      // The server may already have persisted this answer when the stream broke.
+      // Retrying automatically can create an extra interview turn.
+      const message = "面试回复中断，请核对面试记录后继续。" + error.message;
+      clock?.failed();
+      activeCall?.failTurn(message);
+      setMessages((prev) => [...prev.slice(0, -1), { role: "assistant", content: "[错误] " + message }]);
+    } finally {
+      requestPending.current = false;
+      setSending(false);
+      textareaRef.current?.focus();
+    }
+  };
+
+  useEffect(() => { submitRef.current = handleSend; });
 
   const handleRetryResumeReview = async () => {
     setReviewing(true);
@@ -331,29 +433,9 @@ export default function Interview() {
       ? { text: "专项训练", variant: "success" }
       : { text: "简历面试", variant: "default" };
 
-  const MicButton = ({ voice }) => (
-    <button
-      type="button"
-      className={cn(
-        "w-9 h-9 rounded-full flex items-center justify-center transition-all shrink-0",
-        voice.isListening ? "bg-red text-white animate-pulse-dot" : voice.isTranscribing ? "bg-orange text-white animate-pulse-dot" : "bg-hover text-dim hover:text-text"
-      )}
-      onClick={voice.toggle}
-      disabled={voice.isTranscribing}
-      title={voice.isListening ? "停止录音" : voice.isTranscribing ? "正在识别..." : "语音输入"}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-        <line x1="12" y1="19" x2="12" y2="23"/>
-        <line x1="8" y1="23" x2="16" y2="23"/>
-      </svg>
-    </button>
-  );
-
   // Bootstrap gate: show a skeleton while the resume payload is in flight, or
   // an error view if the session doesn't exist / can't be loaded.
-  if (!initData) {
+  if (!initData || launching) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-4 p-8">
         {bootstrapError ? (
@@ -370,6 +452,10 @@ export default function Interview() {
         )}
       </div>
     );
+  }
+
+  if (call && !finished && call.sessionId === sessionId) {
+    return <InterviewCall call={call} paused={paused} role={initData.target_role} onEnd={handleEndResume} onLeave={leaveCall} />;
   }
 
   if (isBatchMode) {
@@ -605,6 +691,16 @@ export default function Interview() {
         <div className="flex items-center gap-2 md:gap-3 flex-wrap">
           <Badge variant={modeBadge.variant}>{modeBadge.text}</Badge>
           {initData?.topic && <span className="text-sm text-dim">{initData.topic}</span>}
+          {clock && !finished && (
+            <TimeControls clock={clock} locked={sending || reviewing} />
+          )}
+          {initData.mode === "resume" && !finished && (
+            <Button ref={voiceButton} variant="outline" size="sm" onClick={startCall}
+              disabled={paused || sending || reviewing || voiceBusy}
+              title="持续收音并自动提交回答，提问和语音由阿里云百炼处理">
+              <AudioLines />沉浸面试
+            </Button>
+          )}
           {progress && (
             <span className="text-[13px] text-dim flex items-center gap-1.5">
               <span className="text-border">|</span>
@@ -646,7 +742,7 @@ export default function Interview() {
               variant="destructive"
               size="sm"
               onClick={handler}
-              disabled={reviewing || (!handler && !taskDone)}
+              disabled={reviewing || sending || voiceBusy || (reviewInFlight && !taskError && !taskDone)}
             >
               {label}
             </Button>
@@ -655,6 +751,7 @@ export default function Interview() {
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6 md:py-8 flex flex-col gap-7 max-w-3xl w-full mx-auto">
+        {(voiceIssue || reviewIssue) && <div role="alert" className="text-sm text-red">{reviewIssue || voiceIssue}</div>}
         {sessionStatus === "review_failed" && (
           <div className="rounded-xl border border-red/20 bg-red/5 px-4 py-3 text-[13px] leading-6 text-red/90">
             <div className="font-medium">复盘生成失败</div>
@@ -684,11 +781,11 @@ export default function Interview() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={chatVoice.isListening ? "正在录音..." : finished ? "面试已结束" : "输入你的回答... (Enter 发送)"}
-              disabled={finished || sending}
+              placeholder={paused ? "面试已暂停，点击继续后回答" : chatVoice.isListening ? "正在录音..." : finished ? "面试已结束" : "输入你的回答... (Enter 发送)"}
+              disabled={paused || finished || sending || reviewing}
               rows={3}
             />
-            {chatVoice.isSupported && !finished && (
+            {chatVoice.isSupported && !paused && !finished && !reviewing && !sending && (
               <div className="absolute bottom-4 right-3">
                 <MicButton voice={chatVoice} />
               </div>

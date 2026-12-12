@@ -511,3 +511,4 @@ class TencentVoiceprintDriver implements VoiceprintDriver {
 }
 
 export class TencentVoiceprintDriverFactory implements VoiceprintDriverFactory { create(credentials: VoiceprintCredentials): VoiceprintDriver { return new TencentVoiceprintDriver(credentials) } }
+export { QwenStreamingSpeechFactory } from './qwen-streaming-tts.ts'

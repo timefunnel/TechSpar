@@ -1,3 +1,4 @@
+import { defaultInterviewMinutes, type InterviewCheckpoint } from "@techspar/contracts/events";
 import { consumeInterviewStream, consumeIndexRebuildStream, type ChatStreamCallbacks, type RebuildIndexCallbacks } from './events';
 import {
   API_BASE,
@@ -113,6 +114,8 @@ type DraftInterviewBody = ApiRequestBody<
 type InterviewAnswers = NonNullable<EndInterviewBody["answers"]>;
 
 interface StartInterviewOptions {
+  durationMinutes?: StartInterviewBody["duration_minutes"];
+  immersive?: boolean;
   numQuestions?: StartInterviewBody["num_questions"];
   divergence?: StartInterviewBody["divergence"];
   targetRole?: StartInterviewBody["target_role"];
@@ -122,9 +125,11 @@ interface StartInterviewOptions {
 export async function startInterview(
   mode: InterviewMode,
   topic: StartInterviewBody["topic"] = null,
-  { numQuestions, divergence, targetRole, jobDescription }: StartInterviewOptions = {}
+  { numQuestions, divergence, targetRole, jobDescription, immersive, durationMinutes }: StartInterviewOptions = {}
 ): Promise<ApiResponse<"/api/interview/start", "post">> {
   const body: StartInterviewBody = { mode, topic };
+  if (mode === "resume") body.duration_minutes = durationMinutes ?? defaultInterviewMinutes;
+  if (immersive) body.immersive = true;
   if (numQuestions != null) body.num_questions = numQuestions;
   if (divergence != null) body.divergence = divergence;
   if (targetRole != null) body.target_role = targetRole;
@@ -188,12 +193,14 @@ export async function sendMessage(
 export async function sendMessageStream(
   sessionId: string,
   message: string,
-  { onToken, onDone, onError }: ChatStreamCallbacks
+  { onToken, onDone, onError }: ChatStreamCallbacks,
+  immersive?: boolean,
+  timing?: InterviewCheckpoint
 ): Promise<void> {
   const res = await authFetch(`${API_BASE}/interview/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, message }),
+    body: JSON.stringify({ session_id: sessionId, message, immersive, timing }),
   });
   if (!res.ok) throw new Error(await res.text());
 
@@ -202,16 +209,29 @@ export async function sendMessageStream(
 
 export async function endInterview(
   sessionId: string,
-  answers: InterviewAnswers | null = null
+  answers: InterviewAnswers | null = null,
+  timing?: InterviewCheckpoint
 ): Promise<ApiResponse<"/api/interview/end/{session_id}", "post">> {
   const options: RequestInit = { method: "POST" };
-  if (answers) {
+  if (answers || timing) {
     options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify({ answers });
+    options.body = JSON.stringify({ answers: answers ?? [], timing });
   }
   const res = await authFetch(`${API_BASE}/interview/end/${sessionId}`, options);
   if (!res.ok) throw new Error(await res.text());
   return res.json();
+}
+
+export async function saveInterviewTime(sessionId: string, timing: InterviewCheckpoint) {
+  const res = await authFetch(`${API_BASE}/interview/draft/${sessionId}`, {
+    method: "POST",
+    keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ timing }),
+  });
+  if (!res.ok) throw new Error(res.status === 409 ? "面试进度已更新，请重新进入本场面试" : "面试计时同步失败，请检查网络");
+  const result: ApiResponse<"/api/interview/draft/{session_id}", "post"> = await res.json();
+  if (!result.saved) throw new Error("面试已结束，请刷新页面");
 }
 
 export async function saveDraftAnswers(

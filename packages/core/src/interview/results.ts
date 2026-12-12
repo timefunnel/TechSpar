@@ -1,3 +1,4 @@
+import type { InterviewMinutes } from '@techspar/contracts/events'
 import type { InterviewMessage, InterviewMode, InterviewQuestion, SessionStatus } from './model.ts'
 
 export type InterviewStreamEvent = { token: string } | { done: true; is_finished: boolean }
@@ -31,7 +32,7 @@ export type JobPrepStartResult = {
 }
 export type InterviewStartResult =
   | { session_id: string; mode: 'topic_drill'; topic: string; questions: InterviewQuestion[] }
-  | { session_id: string; mode: 'resume'; topic?: string | null; target_role: string; job_description: string; message: string }
+  | { session_id: string; mode: 'resume'; duration_minutes?: InterviewMinutes; topic?: string | null; target_role: string; job_description: string; message: string }
 export type InterviewReviewSubmissionResult = { session_id: string; mode: InterviewMode; status: 'pending' | 'done' }
 export type InterviewDraftResult =
   | { session_id: string; status: 'ongoing'; saved: true }

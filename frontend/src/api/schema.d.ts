@@ -2162,6 +2162,8 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        duration_minutes?: 15 | 30 | 45 | 60 | 0;
+                        immersive?: boolean;
                         /** @enum {string} */
                         mode: "resume" | "topic_drill" | "jd_prep" | "recording";
                         topic?: string | null;
@@ -2220,6 +2222,14 @@ export interface paths {
                     "application/json": {
                         session_id: string;
                         message: string;
+                        timing?: {
+                            elapsed_ms: number;
+                            candidate_ms: number;
+                            interviewer_ms: number;
+                            turn: number;
+                            revision: number;
+                            paused: boolean;
+                        };
                     };
                 };
             };
@@ -2271,6 +2281,15 @@ export interface paths {
                     "application/json": {
                         session_id: string;
                         message: string;
+                        timing?: {
+                            elapsed_ms: number;
+                            candidate_ms: number;
+                            interviewer_ms: number;
+                            turn: number;
+                            revision: number;
+                            paused: boolean;
+                        };
+                        immersive?: boolean;
                     };
                 };
             };
@@ -2322,6 +2341,14 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        timing?: {
+                            elapsed_ms: number;
+                            candidate_ms: number;
+                            interviewer_ms: number;
+                            turn: number;
+                            revision: number;
+                            paused: boolean;
+                        };
                         /** @default [] */
                         answers?: ({
                             question_id: string | number;
@@ -2381,6 +2408,14 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        timing?: {
+                            elapsed_ms: number;
+                            candidate_ms: number;
+                            interviewer_ms: number;
+                            turn: number;
+                            revision: number;
+                            paused: boolean;
+                        };
                         /** @default [] */
                         answers?: ({
                             question_id: string | number;
@@ -3146,9 +3181,7 @@ export interface paths {
                                             selection: string;
                                             anchor?: {
                                                 /** @enum {string} */
-                                                source: "explanation" | "attempt" | "recall" | "learner";
-                                                element_id?: string;
-                                                step?: number;
+                                                source: "explanation" | "attempt" | "recall";
                                             };
                                             turns: {
                                                 id: string;
@@ -3175,45 +3208,6 @@ export interface paths {
                                                 assumptions: string[];
                                                 /** @enum {string} */
                                                 mode: "text";
-                                            } | {
-                                                /** @enum {number} */
-                                                version: 1;
-                                                terms: {
-                                                    name: string;
-                                                    meaning: string;
-                                                }[];
-                                                assumptions: string[];
-                                                /** @enum {string} */
-                                                mode: "diagram";
-                                                diagram: {
-                                                    /** @enum {string} */
-                                                    kind: "sequence" | "flow" | "state" | "structure";
-                                                    title: string;
-                                                    svg: string;
-                                                    nodes: {
-                                                        id: string;
-                                                        label: string;
-                                                        description: string;
-                                                        step: number;
-                                                        parent_id?: string;
-                                                    }[];
-                                                    edges: {
-                                                        id: string;
-                                                        from: string;
-                                                        to: string;
-                                                        label: string;
-                                                        step: number;
-                                                    }[];
-                                                    steps: {
-                                                        title: string;
-                                                        explanation: string;
-                                                        focus: string[];
-                                                        prediction?: {
-                                                            question: string;
-                                                            answer: string;
-                                                        };
-                                                    }[];
-                                                };
                                             };
                                         };
                                         attempt?: {
@@ -3243,45 +3237,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -3291,38 +3246,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -3353,45 +3278,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -3401,38 +3287,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -3463,45 +3319,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -3511,38 +3328,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         }[];
@@ -3734,9 +3521,7 @@ export interface paths {
                                             selection: string;
                                             anchor?: {
                                                 /** @enum {string} */
-                                                source: "explanation" | "attempt" | "recall" | "learner";
-                                                element_id?: string;
-                                                step?: number;
+                                                source: "explanation" | "attempt" | "recall";
                                             };
                                             turns: {
                                                 id: string;
@@ -3763,45 +3548,6 @@ export interface paths {
                                                 assumptions: string[];
                                                 /** @enum {string} */
                                                 mode: "text";
-                                            } | {
-                                                /** @enum {number} */
-                                                version: 1;
-                                                terms: {
-                                                    name: string;
-                                                    meaning: string;
-                                                }[];
-                                                assumptions: string[];
-                                                /** @enum {string} */
-                                                mode: "diagram";
-                                                diagram: {
-                                                    /** @enum {string} */
-                                                    kind: "sequence" | "flow" | "state" | "structure";
-                                                    title: string;
-                                                    svg: string;
-                                                    nodes: {
-                                                        id: string;
-                                                        label: string;
-                                                        description: string;
-                                                        step: number;
-                                                        parent_id?: string;
-                                                    }[];
-                                                    edges: {
-                                                        id: string;
-                                                        from: string;
-                                                        to: string;
-                                                        label: string;
-                                                        step: number;
-                                                    }[];
-                                                    steps: {
-                                                        title: string;
-                                                        explanation: string;
-                                                        focus: string[];
-                                                        prediction?: {
-                                                            question: string;
-                                                            answer: string;
-                                                        };
-                                                    }[];
-                                                };
                                             };
                                         };
                                         attempt?: {
@@ -3831,45 +3577,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -3879,38 +3586,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -3941,45 +3618,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -3989,38 +3627,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -4051,45 +3659,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -4099,38 +3668,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         }[];
@@ -4229,9 +3768,7 @@ export interface paths {
                                             selection: string;
                                             anchor?: {
                                                 /** @enum {string} */
-                                                source: "explanation" | "attempt" | "recall" | "learner";
-                                                element_id?: string;
-                                                step?: number;
+                                                source: "explanation" | "attempt" | "recall";
                                             };
                                             turns: {
                                                 id: string;
@@ -4258,45 +3795,6 @@ export interface paths {
                                                 assumptions: string[];
                                                 /** @enum {string} */
                                                 mode: "text";
-                                            } | {
-                                                /** @enum {number} */
-                                                version: 1;
-                                                terms: {
-                                                    name: string;
-                                                    meaning: string;
-                                                }[];
-                                                assumptions: string[];
-                                                /** @enum {string} */
-                                                mode: "diagram";
-                                                diagram: {
-                                                    /** @enum {string} */
-                                                    kind: "sequence" | "flow" | "state" | "structure";
-                                                    title: string;
-                                                    svg: string;
-                                                    nodes: {
-                                                        id: string;
-                                                        label: string;
-                                                        description: string;
-                                                        step: number;
-                                                        parent_id?: string;
-                                                    }[];
-                                                    edges: {
-                                                        id: string;
-                                                        from: string;
-                                                        to: string;
-                                                        label: string;
-                                                        step: number;
-                                                    }[];
-                                                    steps: {
-                                                        title: string;
-                                                        explanation: string;
-                                                        focus: string[];
-                                                        prediction?: {
-                                                            question: string;
-                                                            answer: string;
-                                                        };
-                                                    }[];
-                                                };
                                             };
                                         };
                                         attempt?: {
@@ -4326,45 +3824,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -4374,38 +3833,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -4436,45 +3865,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -4484,38 +3874,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -4546,45 +3906,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -4594,38 +3915,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         }[];
@@ -4678,7 +3969,7 @@ export interface paths {
                         revision: number;
                         question_id: string;
                         /** @enum {string} */
-                        action: "hint" | "explain" | "diagram" | "redraw" | "expose" | "answer" | "recall" | "variant";
+                        action: "hint" | "explain" | "expose" | "answer" | "recall" | "variant";
                         answer?: string;
                         /** @enum {string|null} */
                         reason?: "forgot" | "unclear" | "expression" | null;
@@ -4740,9 +4031,7 @@ export interface paths {
                                             selection: string;
                                             anchor?: {
                                                 /** @enum {string} */
-                                                source: "explanation" | "attempt" | "recall" | "learner";
-                                                element_id?: string;
-                                                step?: number;
+                                                source: "explanation" | "attempt" | "recall";
                                             };
                                             turns: {
                                                 id: string;
@@ -4769,45 +4058,6 @@ export interface paths {
                                                 assumptions: string[];
                                                 /** @enum {string} */
                                                 mode: "text";
-                                            } | {
-                                                /** @enum {number} */
-                                                version: 1;
-                                                terms: {
-                                                    name: string;
-                                                    meaning: string;
-                                                }[];
-                                                assumptions: string[];
-                                                /** @enum {string} */
-                                                mode: "diagram";
-                                                diagram: {
-                                                    /** @enum {string} */
-                                                    kind: "sequence" | "flow" | "state" | "structure";
-                                                    title: string;
-                                                    svg: string;
-                                                    nodes: {
-                                                        id: string;
-                                                        label: string;
-                                                        description: string;
-                                                        step: number;
-                                                        parent_id?: string;
-                                                    }[];
-                                                    edges: {
-                                                        id: string;
-                                                        from: string;
-                                                        to: string;
-                                                        label: string;
-                                                        step: number;
-                                                    }[];
-                                                    steps: {
-                                                        title: string;
-                                                        explanation: string;
-                                                        focus: string[];
-                                                        prediction?: {
-                                                            question: string;
-                                                            answer: string;
-                                                        };
-                                                    }[];
-                                                };
                                             };
                                         };
                                         attempt?: {
@@ -4837,45 +4087,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -4885,38 +4096,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -4947,45 +4128,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -4995,38 +4137,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -5057,45 +4169,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -5105,38 +4178,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         }[];
@@ -5194,9 +4237,7 @@ export interface paths {
                         request_id?: string;
                         anchor?: {
                             /** @enum {string} */
-                            source: "explanation" | "attempt" | "recall" | "learner";
-                            element_id?: string;
-                            step?: number;
+                            source: "explanation" | "attempt" | "recall";
                         };
                     };
                 };
@@ -5262,9 +4303,7 @@ export interface paths {
                                                 selection: string;
                                                 anchor?: {
                                                     /** @enum {string} */
-                                                    source: "explanation" | "attempt" | "recall" | "learner";
-                                                    element_id?: string;
-                                                    step?: number;
+                                                    source: "explanation" | "attempt" | "recall";
                                                 };
                                                 turns: {
                                                     id: string;
@@ -5291,45 +4330,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                             };
                                             attempt?: {
@@ -5359,45 +4359,6 @@ export interface paths {
                                                         assumptions: string[];
                                                         /** @enum {string} */
                                                         mode: "text";
-                                                    } | {
-                                                        /** @enum {number} */
-                                                        version: 1;
-                                                        terms: {
-                                                            name: string;
-                                                            meaning: string;
-                                                        }[];
-                                                        assumptions: string[];
-                                                        /** @enum {string} */
-                                                        mode: "diagram";
-                                                        diagram: {
-                                                            /** @enum {string} */
-                                                            kind: "sequence" | "flow" | "state" | "structure";
-                                                            title: string;
-                                                            svg: string;
-                                                            nodes: {
-                                                                id: string;
-                                                                label: string;
-                                                                description: string;
-                                                                step: number;
-                                                                parent_id?: string;
-                                                            }[];
-                                                            edges: {
-                                                                id: string;
-                                                                from: string;
-                                                                to: string;
-                                                                label: string;
-                                                                step: number;
-                                                            }[];
-                                                            steps: {
-                                                                title: string;
-                                                                explanation: string;
-                                                                focus: string[];
-                                                                prediction?: {
-                                                                    question: string;
-                                                                    answer: string;
-                                                                };
-                                                            }[];
-                                                        };
                                                     };
                                                     recall_review?: {
                                                         /** @enum {number} */
@@ -5407,38 +4368,8 @@ export interface paths {
                                                             /** @enum {string} */
                                                             verdict: "correct" | "incorrect" | "unclear";
                                                             explanation: string;
-                                                            model_ids: string[];
                                                         }[];
                                                         clarification: string | null;
-                                                        learner_diagram: {
-                                                            /** @enum {string} */
-                                                            kind: "sequence" | "flow" | "state" | "structure";
-                                                            title: string;
-                                                            svg: string;
-                                                            nodes: {
-                                                                id: string;
-                                                                label: string;
-                                                                description: string;
-                                                                step: number;
-                                                                parent_id?: string;
-                                                            }[];
-                                                            edges: {
-                                                                id: string;
-                                                                from: string;
-                                                                to: string;
-                                                                label: string;
-                                                                step: number;
-                                                            }[];
-                                                            steps: {
-                                                                title: string;
-                                                                explanation: string;
-                                                                focus: string[];
-                                                                prediction?: {
-                                                                    question: string;
-                                                                    answer: string;
-                                                                };
-                                                            }[];
-                                                        } | null;
                                                     };
                                                 };
                                             };
@@ -5469,45 +4400,6 @@ export interface paths {
                                                         assumptions: string[];
                                                         /** @enum {string} */
                                                         mode: "text";
-                                                    } | {
-                                                        /** @enum {number} */
-                                                        version: 1;
-                                                        terms: {
-                                                            name: string;
-                                                            meaning: string;
-                                                        }[];
-                                                        assumptions: string[];
-                                                        /** @enum {string} */
-                                                        mode: "diagram";
-                                                        diagram: {
-                                                            /** @enum {string} */
-                                                            kind: "sequence" | "flow" | "state" | "structure";
-                                                            title: string;
-                                                            svg: string;
-                                                            nodes: {
-                                                                id: string;
-                                                                label: string;
-                                                                description: string;
-                                                                step: number;
-                                                                parent_id?: string;
-                                                            }[];
-                                                            edges: {
-                                                                id: string;
-                                                                from: string;
-                                                                to: string;
-                                                                label: string;
-                                                                step: number;
-                                                            }[];
-                                                            steps: {
-                                                                title: string;
-                                                                explanation: string;
-                                                                focus: string[];
-                                                                prediction?: {
-                                                                    question: string;
-                                                                    answer: string;
-                                                                };
-                                                            }[];
-                                                        };
                                                     };
                                                     recall_review?: {
                                                         /** @enum {number} */
@@ -5517,38 +4409,8 @@ export interface paths {
                                                             /** @enum {string} */
                                                             verdict: "correct" | "incorrect" | "unclear";
                                                             explanation: string;
-                                                            model_ids: string[];
                                                         }[];
                                                         clarification: string | null;
-                                                        learner_diagram: {
-                                                            /** @enum {string} */
-                                                            kind: "sequence" | "flow" | "state" | "structure";
-                                                            title: string;
-                                                            svg: string;
-                                                            nodes: {
-                                                                id: string;
-                                                                label: string;
-                                                                description: string;
-                                                                step: number;
-                                                                parent_id?: string;
-                                                            }[];
-                                                            edges: {
-                                                                id: string;
-                                                                from: string;
-                                                                to: string;
-                                                                label: string;
-                                                                step: number;
-                                                            }[];
-                                                            steps: {
-                                                                title: string;
-                                                                explanation: string;
-                                                                focus: string[];
-                                                                prediction?: {
-                                                                    question: string;
-                                                                    answer: string;
-                                                                };
-                                                            }[];
-                                                        } | null;
                                                     };
                                                 };
                                             };
@@ -5579,45 +4441,6 @@ export interface paths {
                                                         assumptions: string[];
                                                         /** @enum {string} */
                                                         mode: "text";
-                                                    } | {
-                                                        /** @enum {number} */
-                                                        version: 1;
-                                                        terms: {
-                                                            name: string;
-                                                            meaning: string;
-                                                        }[];
-                                                        assumptions: string[];
-                                                        /** @enum {string} */
-                                                        mode: "diagram";
-                                                        diagram: {
-                                                            /** @enum {string} */
-                                                            kind: "sequence" | "flow" | "state" | "structure";
-                                                            title: string;
-                                                            svg: string;
-                                                            nodes: {
-                                                                id: string;
-                                                                label: string;
-                                                                description: string;
-                                                                step: number;
-                                                                parent_id?: string;
-                                                            }[];
-                                                            edges: {
-                                                                id: string;
-                                                                from: string;
-                                                                to: string;
-                                                                label: string;
-                                                                step: number;
-                                                            }[];
-                                                            steps: {
-                                                                title: string;
-                                                                explanation: string;
-                                                                focus: string[];
-                                                                prediction?: {
-                                                                    question: string;
-                                                                    answer: string;
-                                                                };
-                                                            }[];
-                                                        };
                                                     };
                                                     recall_review?: {
                                                         /** @enum {number} */
@@ -5627,38 +4450,8 @@ export interface paths {
                                                             /** @enum {string} */
                                                             verdict: "correct" | "incorrect" | "unclear";
                                                             explanation: string;
-                                                            model_ids: string[];
                                                         }[];
                                                         clarification: string | null;
-                                                        learner_diagram: {
-                                                            /** @enum {string} */
-                                                            kind: "sequence" | "flow" | "state" | "structure";
-                                                            title: string;
-                                                            svg: string;
-                                                            nodes: {
-                                                                id: string;
-                                                                label: string;
-                                                                description: string;
-                                                                step: number;
-                                                                parent_id?: string;
-                                                            }[];
-                                                            edges: {
-                                                                id: string;
-                                                                from: string;
-                                                                to: string;
-                                                                label: string;
-                                                                step: number;
-                                                            }[];
-                                                            steps: {
-                                                                title: string;
-                                                                explanation: string;
-                                                                focus: string[];
-                                                                prediction?: {
-                                                                    question: string;
-                                                                    answer: string;
-                                                                };
-                                                            }[];
-                                                        } | null;
                                                     };
                                                 };
                                             }[];
@@ -5766,9 +4559,7 @@ export interface paths {
                                             selection: string;
                                             anchor?: {
                                                 /** @enum {string} */
-                                                source: "explanation" | "attempt" | "recall" | "learner";
-                                                element_id?: string;
-                                                step?: number;
+                                                source: "explanation" | "attempt" | "recall";
                                             };
                                             turns: {
                                                 id: string;
@@ -5795,45 +4586,6 @@ export interface paths {
                                                 assumptions: string[];
                                                 /** @enum {string} */
                                                 mode: "text";
-                                            } | {
-                                                /** @enum {number} */
-                                                version: 1;
-                                                terms: {
-                                                    name: string;
-                                                    meaning: string;
-                                                }[];
-                                                assumptions: string[];
-                                                /** @enum {string} */
-                                                mode: "diagram";
-                                                diagram: {
-                                                    /** @enum {string} */
-                                                    kind: "sequence" | "flow" | "state" | "structure";
-                                                    title: string;
-                                                    svg: string;
-                                                    nodes: {
-                                                        id: string;
-                                                        label: string;
-                                                        description: string;
-                                                        step: number;
-                                                        parent_id?: string;
-                                                    }[];
-                                                    edges: {
-                                                        id: string;
-                                                        from: string;
-                                                        to: string;
-                                                        label: string;
-                                                        step: number;
-                                                    }[];
-                                                    steps: {
-                                                        title: string;
-                                                        explanation: string;
-                                                        focus: string[];
-                                                        prediction?: {
-                                                            question: string;
-                                                            answer: string;
-                                                        };
-                                                    }[];
-                                                };
                                             };
                                         };
                                         attempt?: {
@@ -5863,45 +4615,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -5911,38 +4624,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -5973,45 +4656,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -6021,38 +4665,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         };
@@ -6083,45 +4697,6 @@ export interface paths {
                                                     assumptions: string[];
                                                     /** @enum {string} */
                                                     mode: "text";
-                                                } | {
-                                                    /** @enum {number} */
-                                                    version: 1;
-                                                    terms: {
-                                                        name: string;
-                                                        meaning: string;
-                                                    }[];
-                                                    assumptions: string[];
-                                                    /** @enum {string} */
-                                                    mode: "diagram";
-                                                    diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    };
                                                 };
                                                 recall_review?: {
                                                     /** @enum {number} */
@@ -6131,38 +4706,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         verdict: "correct" | "incorrect" | "unclear";
                                                         explanation: string;
-                                                        model_ids: string[];
                                                     }[];
                                                     clarification: string | null;
-                                                    learner_diagram: {
-                                                        /** @enum {string} */
-                                                        kind: "sequence" | "flow" | "state" | "structure";
-                                                        title: string;
-                                                        svg: string;
-                                                        nodes: {
-                                                            id: string;
-                                                            label: string;
-                                                            description: string;
-                                                            step: number;
-                                                            parent_id?: string;
-                                                        }[];
-                                                        edges: {
-                                                            id: string;
-                                                            from: string;
-                                                            to: string;
-                                                            label: string;
-                                                            step: number;
-                                                        }[];
-                                                        steps: {
-                                                            title: string;
-                                                            explanation: string;
-                                                            focus: string[];
-                                                            prediction?: {
-                                                                question: string;
-                                                                answer: string;
-                                                            };
-                                                        }[];
-                                                    } | null;
                                                 };
                                             };
                                         }[];
@@ -7548,6 +6093,7 @@ export interface components {
             target_role: string;
             job_description: string;
             message: string;
+            duration_minutes?: 15 | 30 | 45 | 60 | 0;
         };
         InterviewChatResponse: {
             session_id: string;
@@ -8029,6 +6575,61 @@ export interface components {
             created_at: string;
             updated_at: string;
         }[];
+        InterviewVoiceEvent: {
+            /** @constant */
+            type: "ready";
+        } | {
+            /** @constant */
+            type: "interim";
+            text: string;
+        } | {
+            /** @constant */
+            type: "final";
+            text: string;
+        } | {
+            /** @constant */
+            type: "done";
+        } | {
+            /** @constant */
+            type: "error";
+            message: string;
+        };
+        InterviewVoiceCommand: {
+            /** @constant */
+            type: "preview";
+            token: string;
+            options: {
+                /** @enum {string} */
+                voice: "xunanchuan_v3.1" | "longanlingxin_v3.1" | "longanhuan_v3.1" | "longanfengyue_v3.1";
+                /** @enum {string} */
+                tone: "professional" | "friendly" | "direct";
+                rate: number;
+            };
+        } | {
+            /** @constant */
+            type: "speak";
+            token: string;
+            sessionId: string;
+            options: {
+                /** @enum {string} */
+                voice: "xunanchuan_v3.1" | "longanlingxin_v3.1" | "longanhuan_v3.1" | "longanfengyue_v3.1";
+                /** @enum {string} */
+                tone: "professional" | "friendly" | "direct";
+                rate: number;
+            };
+        } | {
+            /** @constant */
+            type: "listen";
+            token: string;
+            sessionId: string;
+        } | {
+            /** @constant */
+            type: "text";
+            text: string;
+        } | {
+            /** @constant */
+            type: "finish";
+        };
         CopilotServerEvent: {
             /** @constant */
             type: "started";

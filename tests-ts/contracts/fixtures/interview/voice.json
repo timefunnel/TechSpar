@@ -1,0 +1,7 @@
+[
+  { "type": "ready" },
+  { "type": "interim", "text": "我负责" },
+  { "type": "final", "text": "我负责订单服务。" },
+  { "type": "done" },
+  { "type": "error", "message": "语音连接超时，请重新连接" }
+]

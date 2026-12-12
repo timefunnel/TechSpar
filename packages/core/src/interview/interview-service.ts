@@ -1,3 +1,5 @@
+import type { InterviewCheckpoint } from '@techspar/contracts/events'
+import { recordAnswerTime, timingMetadata } from './pacing.ts'
 import { syncReviewedSession } from '../profile/review-sync.ts'
 import type { InterviewStreamEvent } from './results.ts'
 import type { RequestContext } from '../kernel/context.ts'
@@ -313,7 +315,7 @@ export class InterviewService implements InterviewUseCases {
       const targetRole = (input.target_role || await this.deps.profile.targetRole(id)).trim()
       if (!targetRole) throw new AppError('请先填写目标岗位', 400)
       await this.deps.profile.updateTargetRole(id, targetRole)
-      const started = await this.resumeEngine.start(context, { sessionId, targetRole, jobDescription: (input.job_description || '').trim(), resumeContext: await this.deps.resume.text(context) })
+      const started = await this.resumeEngine.start(context, { sessionId, targetRole, immersive: input.immersive, minutes: input.duration_minutes, jobDescription: (input.job_description || '').trim(), resumeContext: await this.deps.resume.text(context) })
       await this.deps.sessions.create({ sessionId, userId: id, mode: 'resume', topic: input.topic, meta: { target_role: targetRole, job_description: (input.job_description || '').trim() } })
       try {
         await this.deps.states.save(sessionId, id, started.state)
@@ -322,31 +324,33 @@ export class InterviewService implements InterviewUseCases {
         await this.deps.sessions.delete(sessionId, id)
         throw error
       }
-      return { session_id: sessionId, mode: 'resume', topic: input.topic, target_role: targetRole, job_description: (input.job_description || '').trim(), message: started.opening }
+      return { ...(input.duration_minutes === undefined ? {} : { duration_minutes: input.duration_minutes }), session_id: sessionId, mode: 'resume', topic: input.topic, target_role: targetRole, job_description: (input.job_description || '').trim(), message: started.opening }
     }
     throw new AppError(`Unsupported mode for this endpoint: ${input.mode}`, 400)
   }
 
-  async chat(context: RequestContext, sessionId: string, message: string) {
+  async chat(context: RequestContext, sessionId: string, message: string, timing?: InterviewCheckpoint) {
     const id = userId(context)
     const state = await this.deps.states.load(sessionId, id)
     if (!state) throw new AppError('Session not found or no recoverable state.', 404)
     if (state.is_finished) return { session_id: sessionId, message: '', is_finished: true }
+    recordAnswerTime(state, timing)
     await this.deps.sessions.appendMessage(sessionId, id, 'user', message)
     const reply = await this.resumeEngine.turn(context, sessionId, state, message)
     if (reply.message) await this.deps.sessions.appendMessage(sessionId, id, 'assistant', reply.message)
     return { session_id: sessionId, message: reply.message, is_finished: reply.isFinished }
   }
 
-  async *chatStream(context: RequestContext, sessionId: string, message: string): AsyncIterable<InterviewStreamEvent> {
+  async *chatStream(context: RequestContext, sessionId: string, message: string, immersive?: boolean, timing?: InterviewCheckpoint): AsyncIterable<InterviewStreamEvent> {
     const id = userId(context)
     const state = await this.deps.states.load(sessionId, id)
     if (!state) throw new AppError('Session not found or no recoverable state.', 404)
     if (state.is_finished) { yield { done: true, is_finished: true }; return }
+    recordAnswerTime(state, timing)
     await this.deps.sessions.appendMessage(sessionId, id, 'user', message)
     let full = ''
     let completion: Extract<InterviewStreamEvent, { done: true }> | undefined
-    for await (const event of this.resumeEngine.stream(context, sessionId, state, message)) {
+    for await (const event of this.resumeEngine.stream(context, sessionId, state, message, immersive)) {
       if ('token' in event) { full += event.token; yield event }
       else completion = event
     }
@@ -365,7 +369,14 @@ export class InterviewService implements InterviewUseCases {
     return { session_id: session.session_id, mode: session.mode, status: 'pending' }
   }
 
-  async end(context: RequestContext, sessionId: string, answers: InterviewAnswer[]): Promise<InterviewReviewSubmissionResult> {
+  private async checkpoint(session: InterviewSession, data: InterviewCheckpoint, answers: InterviewAnswer[]) {
+    if (session.mode !== 'resume' || answers.length) throw new AppError('计时进度只适用于实时模拟面试', 400)
+    if (!await this.deps.states.checkpoint(session.session_id, session.user_id, data)) {
+      throw new AppError('面试进度已变化，请重新进入本场面试', 409)
+    }
+  }
+
+  async end(context: RequestContext, sessionId: string, answers: InterviewAnswer[], timing?: InterviewCheckpoint): Promise<InterviewReviewSubmissionResult> {
     const id = userId(context)
     const session = await this.deps.sessions.get(sessionId, id)
     if (!session) throw new AppError('Session not found.', 404)
@@ -373,16 +384,22 @@ export class InterviewService implements InterviewUseCases {
     if (session.meta.drill_learning || session.meta.resume_drill_plan) throw new AppError('带教训练请使用带教页面结束并查看回顾。', 409)
     if (session.status === 'reviewed') return { session_id: sessionId, mode: session.mode, status: 'done' }
     if (session.status === 'reviewing') return { session_id: sessionId, mode: session.mode, status: 'pending' }
+    if (timing && session.status === 'ongoing') await this.checkpoint(session, timing, answers)
     const batchMode = session.mode === 'topic_drill' || session.mode === 'jd_prep'
     if (batchMode) await this.deps.sessions.saveAnswers(sessionId, id, answers)
     if (session.status === 'ongoing') { await this.deps.sessions.updateStatus(sessionId, id, 'ended'); session.status = 'ended' }
     return this.dispatch(session, batchMode ? answers : undefined)
   }
 
-  async draft(context: RequestContext, sessionId: string, answers: InterviewAnswer[]): Promise<InterviewDraftResult> {
+  async draft(context: RequestContext, sessionId: string, answers: InterviewAnswer[], timing?: InterviewCheckpoint): Promise<InterviewDraftResult> {
     const id = userId(context)
     const session = await this.deps.sessions.get(sessionId, id)
     if (!session) throw new AppError('Session not found.', 404)
+    if (timing) {
+      if (session.status !== 'ongoing') return { session_id: sessionId, status: session.status, saved: false }
+      await this.checkpoint(session, timing, answers)
+      return { session_id: sessionId, status: 'ongoing', saved: true }
+    }
     if (session.mode !== 'topic_drill' && session.mode !== 'jd_prep') throw new AppError('Only batch-mode sessions support drafts.', 400)
     if (session.meta.drill_learning || session.meta.resume_drill_plan) throw new AppError('带教训练的回答只能通过逐题评估保存。', 409)
     if (session.status !== 'ongoing') return { session_id: sessionId, status: session.status, saved: false }
@@ -471,13 +488,17 @@ export class InterviewService implements InterviewUseCases {
     const session = await this.deps.sessions.get(sessionId, id)
     if (!session) throw new AppError('Session not found.', 404)
     const state = session.mode === 'resume' ? await this.deps.states.load(sessionId, id) : undefined
-    return { session_id: sessionId, mode: session.mode, topic: session.topic, status: session.status, review_error: session.review_error, transcript: session.transcript, questions: session.questions, target_role: String(session.meta.target_role || ''), job_description: String(session.meta.job_description || ''), meta: session.meta, can_continue: Boolean(state && !state.is_finished), is_finished: Boolean(state?.is_finished), has_review: Boolean(session.review) }
+    return { session_id: sessionId, mode: session.mode, topic: session.topic, status: session.status, review_error: session.review_error, transcript: session.transcript, questions: session.questions, target_role: String(session.meta.target_role || ''), job_description: String(session.meta.job_description || ''), meta: { ...session.meta, ...timingMetadata(state) }, can_continue: Boolean(state && !state.is_finished), is_finished: Boolean(state?.is_finished), has_review: Boolean(session.review) }
   }
 
   async review(context: RequestContext, sessionId: string): Promise<InterviewSession> {
     const session = await this.deps.sessions.get(sessionId, userId(context))
     if (!session) throw new AppError('Session not found.', 404)
     if (!session.review) throw new AppError('Interview not yet reviewed.', 400)
+    if (session.mode === 'resume') {
+      const state = await this.deps.states.load(sessionId, session.user_id)
+      return { ...session, meta: { ...session.meta, ...timingMetadata(state) } }
+    }
     return session
   }
 

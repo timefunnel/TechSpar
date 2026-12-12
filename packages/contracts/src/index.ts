@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { InterviewCheckpointSchema, InterviewMinutesSchema } from './interview-timing.ts'
 import { InterviewModeSchema } from './interview-shared.ts'
 export * from './interview-shared.ts'
 export * from './interview-responses.ts'
@@ -174,6 +175,8 @@ export const InterviewAnswerSchema = z.object({
   confidence: z.number().optional(),
 }).passthrough()
 export const StartInterviewSchema = z.object({
+  duration_minutes: InterviewMinutesSchema.optional(),
+  immersive: z.boolean().optional(),
   mode: InterviewModeSchema,
   topic: z.string().nullable().optional(),
   num_questions: z.number().int().positive().optional(),
@@ -187,8 +190,9 @@ export const JobPrepStartSchema = z.union([
   JobPrepStartFieldsSchema.extend({ session_id: z.string().min(1).max(200) }),
   JobPrepStartFieldsSchema.extend({ request_id: z.uuid() }),
 ])
-export const InterviewChatSchema = z.object({ session_id: z.string(), message: z.string() })
-export const EndInterviewSchema = z.object({ answers: z.array(InterviewAnswerSchema).default([]) })
+export const InterviewChatSchema = z.object({ session_id: z.string(), message: z.string(), timing: InterviewCheckpointSchema.optional() })
+export const InterviewStreamRequestSchema = InterviewChatSchema.extend({ immersive: z.boolean().optional() })
+export const EndInterviewSchema = z.object({ timing: InterviewCheckpointSchema.optional(), answers: z.array(InterviewAnswerSchema).default([]) })
 export const ReferenceAnswerRequestSchema = z.object({ session_id: z.string(), question_id: z.union([z.string(), z.number()]) })
 export const ReferenceAnswerResponseSchema = z.object({ reference_answer: z.string(), cached: z.boolean() })
 /** @deprecated Phase-two HTTP routes use named response schemas; remove in phase five. */
@@ -234,9 +238,6 @@ export const CopilotClientMessageSchema = z.discriminatedUnion('type', [
 ])
 
 export * from './events.ts'
-export * from './teaching-svg.ts'
-export * from './teaching-layout.ts'
-export * from './learner-evidence.ts'
 
 export type LoginRequest = z.infer<typeof LoginRequestSchema>
 export type RegisterRequest = z.infer<typeof RegisterRequestSchema>

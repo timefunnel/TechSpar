@@ -1,9 +1,11 @@
+import { newCheckpoint, type InterviewMinutes } from '@techspar/contracts/events'
+import { pacingPrompt, timedPhase } from './pacing.ts'
 import type { InterviewStreamEvent } from './results.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import type { TextGenerationUseCases } from '../provider/ports.ts'
 import type { CandidateProfilePort, ResumeInterviewStateRepository } from './ports.ts'
 import { INTERVIEW_PHASES, type InlineEvaluation, type ResumeInterviewState } from './model.ts'
-import { fill, RESUME_INTERVIEWER_SYSTEM } from './prompts.ts'
+import { fill, IMMERSIVE_STYLE, RESUME_INTERVIEWER_SYSTEM } from './prompts.ts'
 import { finiteNumber, isRecord, optionalText, StructuredOutputError } from '../kernel/structured-output.ts'
 
 const SCORED_PHASES = new Set(['technical', 'project_deep_dive', 'behavioral'])
@@ -60,7 +62,7 @@ export class ResumeInterviewEngine {
     private readonly maxQuestionsPerPhase = 4,
   ) {}
 
-  private async system(state: ResumeInterviewState, userId: string): Promise<string> {
+  private async system(state: ResumeInterviewState, userId: string, immersive?: boolean): Promise<string> {
     return fill(RESUME_INTERVIEWER_SYSTEM, {
       target_role: state.target_role || '候选人应聘岗位',
       job_description: state.job_description || '未提供岗位 JD，请结合目标岗位和简历面试。',
@@ -68,25 +70,41 @@ export class ResumeInterviewEngine {
       phase: state.phase,
       asked_questions: state.questions_asked.length ? state.questions_asked.map((value) => `- ${value}`).join('\n') : '无',
       user_profile: await this.profile.summary(userId),
-    })
+    }) + (immersive ? IMMERSIVE_STYLE : '') + pacingPrompt(state)
   }
 
-  async start(context: RequestContext, input: { sessionId: string; targetRole: string; jobDescription: string; resumeContext: string }): Promise<{ opening: string; state: ResumeInterviewState }> {
+  async start(context: RequestContext, input: { sessionId: string; immersive?: boolean; minutes?: InterviewMinutes; targetRole: string; jobDescription: string; resumeContext: string }): Promise<{ opening: string; state: ResumeInterviewState }> {
     const state: ResumeInterviewState = {
-      messages: [], phase: 'greeting', target_role: input.targetRole.trim() || '候选人应聘岗位',
+      ...(input.minutes === undefined ? {} : { timing: { minutes: input.minutes, turns: [], current: newCheckpoint(0) } }),
+      messages: [], phase: input.minutes === undefined ? 'greeting' : 'self_intro', target_role: input.targetRole.trim() || '候选人应聘岗位',
       job_description: input.jobDescription.trim(), resume_context: input.resumeContext,
       questions_asked: [], phase_question_count: 0, is_finished: false, last_eval: {}, eval_history: [],
     }
-    const opening = await this.ai.complete(context, [
-      { role: 'system', content: await this.system(state, context.userId!) },
+    const raw = await this.ai.complete(context, [
+      { role: 'system', content: await this.system(state, context.userId!, input.immersive) },
       { role: 'user', content: '面试开始，请开场并让候选人做自我介绍。' },
     ])
+    const opening = parseInlineEvaluation(raw).content
     state.messages.push({ role: 'assistant', content: opening })
     return { opening, state }
   }
 
   private applyAnswer(state: ResumeInterviewState, message: string): boolean {
     state.messages.push({ role: 'user', content: message })
+    if (state.timing?.minutes || (state.timing && state.phase === 'reverse_qa')) {
+      const next = timedPhase(state, state.timing, message)
+      if (next === 'end' || next === 'answer_and_end') {
+        state.is_finished = true
+        return next === 'answer_and_end'
+      }
+      if (next !== state.phase) {
+        state.phase = next
+        state.phase_question_count = 0
+        state.last_eval = {}
+      }
+      return true
+    }
+    if (state.timing && state.phase === 'self_intro') { advance(state); return true }
     const decision = routeAfterAnswer(state, this.maxQuestionsPerPhase)
     if (decision === 'end') { state.is_finished = true; return false }
     if (decision === 'advance') { advance(state); if (state.is_finished) return false }
@@ -116,15 +134,20 @@ export class ResumeInterviewEngine {
     return { message: clean, isFinished: state.is_finished }
   }
 
-  async *stream(context: RequestContext, sessionId: string, state: ResumeInterviewState, message: string): AsyncIterable<InterviewStreamEvent> {
+  async *stream(context: RequestContext, sessionId: string, state: ResumeInterviewState, message: string, immersive?: boolean): AsyncIterable<InterviewStreamEvent> {
     if (!this.applyAnswer(state, message)) {
+      if (immersive || state.timing) {
+        const closing = '好的，今天的面试就到这里。谢谢你抽时间和我交流，再见。'
+        state.messages.push({ role: 'assistant', content: closing })
+        yield { token: closing }
+      }
       await this.states.save(sessionId, context.userId!, state)
       yield { done: true, is_finished: true }
       return
     }
     let raw = ''
     let visible = ''
-    for await (const token of this.ai.stream(context, [{ role: 'system', content: await this.system(state, context.userId!) }, ...state.messages])) {
+    for await (const token of this.ai.stream(context, [{ role: 'system', content: await this.system(state, context.userId!, immersive) }, ...state.messages])) {
       raw += token
       const marker = raw.indexOf('<!--EVAL:')
       const safe = marker >= 0 ? raw.slice(0, marker) : raw.slice(0, Math.max(0, raw.length - 9))

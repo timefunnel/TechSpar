@@ -2,9 +2,15 @@
 // Level calculation adapted from Meetily audio/level_monitor.rs (MIT).
 // Copyright (c) 2024 Zackriya Solutions. See docs/third-party/meetily.md.
 class CopilotPcmProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor({ processorOptions } = {}) {
     super();
-    this.samples = new Float32Array(1600); // 100 ms at the context's 16 kHz.
+    // The interview shares a native-rate context with playback. Integrate
+    // each output sample across input frames, retaining fractional boundaries.
+    this.ratio = processorOptions ? processorOptions.inputRate / processorOptions.outputRate : 1;
+    if (!Number.isFinite(this.ratio) || this.ratio < 1) throw new Error('无效的音频采样率');
+    this.remaining = this.ratio;
+    this.sum = 0;
+    this.samples = new Float32Array(1600); // 100 ms of 16 kHz output.
     this.offset = 0;
   }
 
@@ -14,7 +20,15 @@ class CopilotPcmProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < channels[0].length; i++) {
       let sample = 0;
       for (const channel of channels) sample += channel[i] || 0;
-      this.samples[this.offset++] = sample / channels.length;
+      sample /= channels.length;
+      if (this.remaining > 1) {
+        this.sum += sample;
+        this.remaining--;
+        continue;
+      }
+      this.samples[this.offset++] = (this.sum + sample * this.remaining) / this.ratio;
+      this.sum = sample * (1 - this.remaining);
+      this.remaining += this.ratio - 1;
       if (this.offset !== this.samples.length) continue;
       const pcm = new ArrayBuffer(this.samples.length * 2);
       const view = new DataView(pcm);

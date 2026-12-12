@@ -157,6 +157,25 @@ describe('resume interview state machine', () => {
     })
   }
 
+  test('only spoken turns use the voice prompt and internal notes never reach the opening or transcript', async () => {
+    const states = new BunResumeInterviewStateRepository(await databasePath())
+    states.initialize()
+    try {
+      const ai = new FakeAi(['欢迎。<!--EVAL:{"score":3}-->', '如何定位的？<!--EVAL:{"score":7}-->', '请继续。'])
+      const engine = new ResumeInterviewEngine(ai, states, profile)
+      const { state, opening } = await engine.start(context, { sessionId: 'voice', immersive: true, targetRole: '后端', jobDescription: '', resumeContext: '' })
+      expect(opening).toBe('欢迎。')
+      expect(ai.calls[0][0].content).toContain('现场语音面试')
+      let response = ''
+      for await (const event of engine.stream(context, 'voice', state, '做过压测', true)) if ('token' in event) response += event.token
+      expect(response).toBe('如何定位的？')
+      expect(ai.calls[1][0].content).toContain('现场语音面试')
+      expect(state.eval_history[0]?.score).toBe(7)
+      for await (const _ of engine.stream(context, 'voice', state, '看了慢查询')) { /* drain the text turn */ }
+      expect(ai.calls[2][0].content).not.toContain('现场语音面试')
+    } finally { states.close() }
+  })
+
   test('injects target role and JD and persists them in state', async () => {
     const path = await databasePath()
     const states = new BunResumeInterviewStateRepository(path)
@@ -170,6 +189,23 @@ describe('resume interview state machine', () => {
     expect(prompt).toContain('负责高并发 API')
     expect(await states.load('resume-1', 'user-a')).toMatchObject({ target_role: '后端开发工程师', job_description: '负责高并发 API，要求 PostgreSQL 和系统设计。' })
     states.close()
+  })
+
+  test('closes a spoken interview with a saved sign-off and no extra model call', async () => {
+    const states = new BunResumeInterviewStateRepository(await databasePath())
+    states.initialize()
+    try {
+      const engine = new ResumeInterviewEngine(new FakeAi([]), states, profile)
+      const state = {
+        messages: [], phase: 'reverse_qa' as const, target_role: '后端', job_description: '', resume_context: '', questions_asked: [], phase_question_count: 2, is_finished: false, last_eval: {}, eval_history: [],
+      }
+      const events = []
+      for await (const event of engine.stream(context, 'close', state, '没有别的问题了', true)) events.push(event)
+      const saved = await states.load('close', 'user-a')
+      const closing = saved!.messages.at(-1)!.content
+      expect(closing).toContain('再见')
+      expect(events).toEqual([{ token: closing }, { done: true, is_finished: true }])
+    } finally { states.close() }
   })
 
   test('finishes reverse QA without another model call', async () => {

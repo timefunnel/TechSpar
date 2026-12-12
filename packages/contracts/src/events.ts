@@ -2,3 +2,5 @@
 export * from './copilot-events.ts'
 export * from './interview-stream-events.ts'
 export * from './index-rebuild-events.ts'
+export * from './interview-voice.ts'
+export * from './interview-timing.ts'

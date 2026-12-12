@@ -1,18 +1,12 @@
+import type { InterviewMinutes, InterviewPhase, InterviewTiming } from '@techspar/contracts/events'
+
 export const INTERVIEW_MODES = ['resume', 'topic_drill', 'jd_prep', 'recording'] as const
 export type InterviewMode = (typeof INTERVIEW_MODES)[number]
 
 export const SESSION_STATUSES = ['prepared', 'ongoing', 'ended', 'reviewing', 'reviewed', 'review_failed'] as const
 export type SessionStatus = (typeof SESSION_STATUSES)[number]
 
-export const INTERVIEW_PHASES = [
-  'greeting',
-  'self_intro',
-  'technical',
-  'project_deep_dive',
-  'behavioral',
-  'reverse_qa',
-] as const
-export type InterviewPhase = (typeof INTERVIEW_PHASES)[number]
+export { INTERVIEW_PHASES, type InterviewPhase } from '@techspar/contracts/events'
 
 export type InterviewMessage = {
   role: 'user' | 'assistant'
@@ -48,6 +42,7 @@ export type InlineEvaluation = {
 }
 
 export type ResumeInterviewState = {
+  timing?: InterviewTiming
   messages: InterviewMessage[]
   phase: InterviewPhase
   target_role: string
@@ -108,6 +103,8 @@ export type TaskRecord = {
 }
 
 export type StartInterviewInput = {
+  duration_minutes?: InterviewMinutes
+  immersive?: boolean
   mode: InterviewMode
   topic?: string
   num_questions?: number

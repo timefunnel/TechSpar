@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { InterviewMinutesSchema } from './interview-timing.ts'
 import { InterviewModeSchema, InterviewQuestionSchema, SessionStatusSchema } from './interview-shared.ts'
 
 // Persisted/provider-owned JSON slots retain their wire contents. New LLM output
@@ -34,7 +35,7 @@ export const InterviewStartResponseSchema = z.discriminatedUnion('mode', [
   z.strictObject({ session_id: z.string(), mode: z.literal('topic_drill'), topic: z.string(), questions: z.array(InterviewQuestionSchema) }),
   z.strictObject({
     session_id: z.string(), mode: z.literal('resume'), topic: z.string().nullish(),
-    target_role: z.string(), job_description: z.string(), message: z.string(),
+    target_role: z.string(), job_description: z.string(), message: z.string(), duration_minutes: InterviewMinutesSchema.optional(),
   }),
 ])
 export const InterviewChatResponseSchema = z.strictObject({ session_id: z.string(), message: z.string(), is_finished: z.boolean() })

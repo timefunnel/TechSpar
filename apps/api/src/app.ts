@@ -27,6 +27,7 @@ import { registerAuthRoutes } from './routes/auth.ts'
 import { registerSettingsRoutes } from './routes/settings.ts'
 import { registerKnowledgeRoutes } from './routes/knowledge.ts'
 import { registerResumeRoutes } from './routes/resume.ts'
+import { registerInterviewVoice, type InterviewVoiceDependencies } from './routes/interview-voice.ts'
 import { registerInterviewRoutes } from './routes/interview.ts'
 import { registerDrillRoutes } from './routes/drill.ts'
 import { registerProfileRoutes } from './routes/profile.ts'
@@ -49,6 +50,7 @@ export type AppDependencies = {
   knowledge: KnowledgeUseCases
   resume: ResumeUseCases
   interview?: InterviewUseCases
+  interviewVoice?: InterviewVoiceDependencies
   drill?: DrillUseCases
   profile?: ProfileUseCases
   personalAgent?: PersonalAgentUseCases
@@ -91,6 +93,7 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
   registerKnowledgeRoutes(app, deps)
   registerResumeRoutes(app, deps)
   if (deps.interview) registerInterviewRoutes(app, { interview: deps.interview, tokens: deps.tokens })
+  if (deps.interviewVoice && deps.websocketUpgrade) registerInterviewVoice(app, { ...deps.interviewVoice, tokens: deps.tokens, upgrade: deps.websocketUpgrade })
   if (deps.drill) registerDrillRoutes(app, { drill: deps.drill, tokens: deps.tokens })
   if (deps.profile) registerProfileRoutes(app, { profile: deps.profile, tokens: deps.tokens })
   if (deps.personalAgent) registerPersonalAgentRoutes(app, { personalAgent: deps.personalAgent, tokens: deps.tokens })

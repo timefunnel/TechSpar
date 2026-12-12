@@ -353,6 +353,21 @@ export class BunResumeInterviewStateRepository implements ResumeInterviewStateRe
     if (owner && owner.user_id !== userId) throw new Error('Resume interview state belongs to another user')
     this.sqlite.query(`INSERT INTO resume_interview_state (session_id, user_id, state, updated_at) VALUES ($id, $userId, $state, CURRENT_TIMESTAMP) ON CONFLICT(session_id) DO UPDATE SET state = excluded.state, updated_at = CURRENT_TIMESTAMP`).run({ $id: sessionId, $userId: userId, $state: JSON.stringify(state) })
   }
+  async checkpoint(sessionId: string, userId: string, sample: Parameters<ResumeInterviewStateRepository['checkpoint']>[2]): Promise<boolean> {
+    // A delayed keepalive must never overwrite an accepted answer or a later pause.
+    const result = this.sqlite.query(`UPDATE resume_interview_state
+      SET state = json_set(state, '$.timing.current', json($sample)), updated_at = CURRENT_TIMESTAMP
+      WHERE session_id = $id AND user_id = $user
+        AND json_extract(state, '$.timing.current.turn') = $turn
+        AND json_extract(state, '$.timing.current.revision') <= $revision
+        AND json_extract(state, '$.timing.current.elapsed_ms') <= $elapsed
+        AND json_extract(state, '$.timing.current.candidate_ms') <= $candidate
+        AND json_extract(state, '$.timing.current.interviewer_ms') <= $interviewer
+        AND EXISTS (SELECT 1 FROM sessions WHERE session_id = $id AND user_id = $user AND status = 'ongoing')`)
+      .run({ $id: sessionId, $user: userId, $sample: JSON.stringify(sample), $turn: sample.turn, $revision: sample.revision,
+        $elapsed: sample.elapsed_ms, $candidate: sample.candidate_ms, $interviewer: sample.interviewer_ms })
+    return result.changes === 1
+  }
   async delete(sessionId: string, userId: string): Promise<void> { this.sqlite.query('DELETE FROM resume_interview_state WHERE session_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId }) }
   close(): void { this.sqlite.close() }
 }

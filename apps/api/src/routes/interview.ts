@@ -7,6 +7,7 @@ import { z } from 'zod'
 import {
   EndInterviewSchema,
   InterviewChatSchema,
+  InterviewStreamRequestSchema,
   InterviewModeSchema,
   InterviewTopicsSchema,
   JobPrepPreviewSchema,
@@ -35,29 +36,29 @@ export function registerInterviewRoutes(app: OpenAPIHono, deps: { interview: Int
     async (c) => { const body = c.req.valid('json'); return c.json(validateResponse(InterviewStartResponseSchema, await deps.interview.start(await authenticatedContext(c, deps.tokens), { ...body, topic: body.topic ?? undefined }), 'POST /api/interview/start', c.get('requestId'))) })
 
   app.openapi(createRoute({ method: 'post', path: '/api/interview/chat', request: { body: { content: { 'application/json': { schema: InterviewChatSchema } } } }, responses: { 200: { content: { 'application/json': { schema: InterviewChatResponseSchema.meta({ id: 'InterviewChatResponse' }) } }, description: 'Interview turn' } } }),
-    async (c) => { const body = c.req.valid('json'); return c.json(validateResponse(InterviewChatResponseSchema, await deps.interview.chat(await authenticatedContext(c, deps.tokens), body.session_id, body.message), 'POST /api/interview/chat', c.get('requestId'))) })
+    async (c) => { const body = c.req.valid('json'); return c.json(validateResponse(InterviewChatResponseSchema, await deps.interview.chat(await authenticatedContext(c, deps.tokens), body.session_id, body.message, body.timing), 'POST /api/interview/chat', c.get('requestId'))) })
 
   app.openapi(createRoute({
     method: 'post', path: '/api/interview/chat/stream',
-    request: { body: { content: { 'application/json': { schema: InterviewChatSchema } } } },
+    request: { body: { content: { 'application/json': { schema: InterviewStreamRequestSchema } } } },
     responses: { 200: { content: { 'text/event-stream': { schema: z.string(), 'x-event-schema': { $ref: '#/components/schemas/InterviewStreamEvent' } } }, description: 'JSON data frames: token, done/is_finished, or error. See InterviewStreamEvent.' } },
   }), async (c) => {
-    const parsed = InterviewChatSchema.safeParse(await c.req.json())
+    const parsed = InterviewStreamRequestSchema.safeParse(await c.req.json())
     if (!parsed.success) return c.json({ detail: parsed.error.message }, 422)
     const context = await authenticatedContext(c, deps.tokens)
     return validatedSse(c, {
       context, operation: 'POST /api/interview/chat/stream', schema: InterviewStreamEventSchema,
-      events: (streamContext) => deps.interview.chatStream(streamContext, parsed.data.session_id, parsed.data.message),
+      events: (streamContext) => deps.interview.chatStream(streamContext, parsed.data.session_id, parsed.data.message, parsed.data.immersive, parsed.data.timing),
       terminal: (event) => 'done' in event || 'error' in event,
       failure: (message) => ({ error: message }),
     })
   })
 
   app.openapi(createRoute({ method: 'post', path: '/api/interview/end/{session_id}', request: { params: SessionPath, body: { required: false, content: { 'application/json': { schema: EndInterviewSchema } } } }, responses: { 200: { content: { 'application/json': { schema: InterviewReviewSubmissionResponseSchema.meta({ id: 'InterviewReviewSubmissionResponse' }) } }, description: 'End interview' } } }),
-    async (c) => c.json(validateResponse(InterviewReviewSubmissionResponseSchema, await deps.interview.end(await authenticatedContext(c, deps.tokens), c.req.valid('param').session_id, c.req.valid('json')?.answers || []), 'POST /api/interview/end/{session_id}', c.get('requestId'))))
+    async (c) => c.json(validateResponse(InterviewReviewSubmissionResponseSchema, await deps.interview.end(await authenticatedContext(c, deps.tokens), c.req.valid('param').session_id, c.req.valid('json')?.answers || [], c.req.valid('json')?.timing), 'POST /api/interview/end/{session_id}', c.get('requestId'))))
 
   app.openapi(createRoute({ method: 'post', path: '/api/interview/draft/{session_id}', request: { params: SessionPath, body: { content: { 'application/json': { schema: EndInterviewSchema } } } }, responses: { 200: { content: { 'application/json': { schema: InterviewDraftResponseSchema.meta({ id: 'InterviewDraftResponse' }) } }, description: 'Save draft' } } }),
-    async (c) => c.json(validateResponse(InterviewDraftResponseSchema, await deps.interview.draft(await authenticatedContext(c, deps.tokens), c.req.valid('param').session_id, c.req.valid('json').answers), 'POST /api/interview/draft/{session_id}', c.get('requestId'))))
+    async (c) => c.json(validateResponse(InterviewDraftResponseSchema, await deps.interview.draft(await authenticatedContext(c, deps.tokens), c.req.valid('param').session_id, c.req.valid('json').answers, c.req.valid('json').timing), 'POST /api/interview/draft/{session_id}', c.get('requestId'))))
 
   app.openapi(createRoute({ method: 'post', path: '/api/interview/review/{session_id}/generate', request: { params: SessionPath }, responses: { 200: { content: { 'application/json': { schema: InterviewReviewSubmissionResponseSchema.meta({ id: 'InterviewReviewSubmissionResponse' }) } }, description: 'Generate review' } } }),
     async (c) => c.json(validateResponse(InterviewReviewSubmissionResponseSchema, await deps.interview.generateReview(await authenticatedContext(c, deps.tokens), c.req.valid('param').session_id), 'POST /api/interview/review/{session_id}/generate', c.get('requestId'))))

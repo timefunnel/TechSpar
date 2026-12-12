@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowUpRight,
+  AudioLines,
+  Square,
+  Volume2,
   Briefcase,
   CheckCircle2,
   ChevronRight,
@@ -13,6 +16,8 @@ import {
   Play,
   Sparkles,
 } from "lucide-react";
+import { interviewVoices, interviewTones, defaultInterviewMinutes, interviewMinutes, type InterviewMinutes, type InterviewSpeechOptions } from "@techspar/contracts/events";
+import { defaultSpeech, openAudio, QuestionAudio, handoffVoice } from "../lib/interview-audio";
 import { getHistory, getProfile, getResumeStatus, inferTargetRole, startInterview } from "../api/interview";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -23,12 +28,22 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import useTaskStatus from "../hooks/useTaskStatus";
 
+const DURATION_HINTS: Record<InterviewMinutes, string> = {
+  15: "快速练习，聚焦核心技术和一个项目。",
+  30: "日常模拟，兼顾基础和项目实践。",
+  45: "标准面试，覆盖技术、项目和协作。",
+  60: "深入面试，侧重系统设计和复杂决策。",
+  0: "根据回答深度推进，不设时间上限。",
+};
+
 const INTERVIEW_STEPS = [
   { title: "自我介绍", desc: "建立候选人画像" },
   { title: "项目深挖", desc: "围绕真实经历动态追问" },
   { title: "能力考察", desc: "结合岗位要求探测边界" },
   { title: "总结反馈", desc: "生成评分与改进建议" },
 ];
+
+type Preview = { player?: QuestionAudio; context?: AudioContext };
 
 interface ResumeInterviewProps {
   embedded?: boolean;
@@ -109,6 +124,15 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
   const [targetRoleInferring, setTargetRoleInferring] = useState(false);
   const { creatingSessionMode, setCreatingSessionMode } = useTaskStatus();
   const loading = creatingSessionMode === "resume";
+  const [durationMinutes, setDurationMinutes] = useState<InterviewMinutes>(defaultInterviewMinutes);
+  const [immersive, setImmersive] = useState(false);
+  const [options, setOptions] = useState<InterviewSpeechOptions>(defaultSpeech);
+  const [captions, setCaptions] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const preview = useRef<Preview | null>(null);
+  const starting = useRef<AudioContext | null>(null);
+  const mounted = useRef(false);
   const ready = Boolean(resumeFile && resumeSelected && targetRole.trim() && !targetRoleInferring);
 
   const autoInferRole = async () => {
@@ -151,17 +175,77 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
       .finally(() => setHistoryLoading(false));
   }, []);
 
+  function stopPreview() {
+    preview.current?.player?.stop();
+    void preview.current?.context?.close();
+    preview.current = null;
+    setPreviewing(false);
+  }
+
+  useEffect(() => {
+    mounted.current = true;
+    const hide = () => { if (document.hidden) stopPreview(); };
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      mounted.current = false;
+      document.removeEventListener("visibilitychange", hide);
+      stopPreview();
+      void starting.current?.close();
+      starting.current = null;
+    };
+  }, []);
+
+  async function togglePreview() {
+    if (preview.current) return stopPreview();
+    const current: Preview = {};
+    preview.current = current;
+    setPreviewing(true);
+    setVoiceError("");
+    try {
+      const context = await openAudio();
+      if (current !== preview.current) { void context.close(); return; }
+      current.context = context;
+      current.player = new QuestionAudio({ context, options, captions }, {
+        speaking() {},
+        done: stopPreview,
+        error(message) { stopPreview(); setVoiceError(message); },
+      });
+      current.player.preview();
+    } catch (error) {
+      if (current !== preview.current) return;
+      stopPreview();
+      setVoiceError(errorMessage(error));
+    }
+  }
+
   const handleStart = async () => {
-    if (!ready) return;
+    if (!ready || loading) return;
+    stopPreview();
+    setVoiceError("");
     setCreatingSessionMode("resume");
     try {
+      if (immersive) {
+        const context = await openAudio();
+        if (!mounted.current) { void context.close(); return; }
+        starting.current = context;
+      }
       const data = (await startInterview("resume", null, {
+        immersive,
+        durationMinutes,
         targetRole: targetRole.trim(),
         jobDescription: jobDescription.trim() || undefined,
       })) as StartInterviewResponse;
-      navigate(`/interview/${data.session_id}`, { state: data });
+      if (!mounted.current) return;
+      if (immersive && starting.current) {
+        handoffVoice(data.session_id, { context: starting.current, options, captions });
+        starting.current = null;
+      }
+      navigate(`/interview/${data.session_id}`, { state: { ...data, voiceLaunch: immersive } });
     } catch (error) {
-      alert("启动失败: " + errorMessage(error));
+      void starting.current?.close();
+      starting.current = null;
+      if (immersive) setVoiceError(errorMessage(error));
+      else alert("启动失败: " + errorMessage(error));
     } finally {
       setCreatingSessionMode(null);
     }
@@ -302,13 +386,79 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-dim/70">实时模拟</div>
-                  <h2 className="mt-1 text-lg font-semibold text-text">本轮面试流程</h2>
+                  <h2 className="mt-1 text-lg font-semibold text-text">本轮面试安排</h2>
                 </div>
                 <Badge variant={ready ? "success" : "secondary"} className="rounded-full">
                   {ready ? "可以开始" : "待完善"}
                 </Badge>
               </div>
 
+              <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl border border-border/70 bg-hover/60 p-1">
+                {[false, true].map(voice => (
+                  <button key={String(voice)} type="button" disabled={loading} aria-pressed={immersive === voice}
+                    className={cn("flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-2.5 text-[13px] font-medium",
+                      immersive === voice ? "bg-card text-text shadow-sm" : "text-dim hover:text-text")}
+                    onClick={() => { stopPreview(); setVoiceError(""); setImmersive(voice); }}>
+                    {voice ? <AudioLines size={16} className="text-primary" /> : <MessageCircle size={15} />}
+                    {voice ? "沉浸面试" : "文字面试"}
+                  </button>
+                ))}
+              </div>
+
+              <fieldset className="mt-5 border-b border-border/65 pb-4" disabled={loading}>
+                <legend className="text-[13px] font-medium">预计时长</legend>
+                <div className="mt-2 grid grid-cols-5 gap-1.5">
+                  {interviewMinutes.map(minutes => (
+                    <button key={minutes} type="button" aria-label={minutes ? minutes + " 分钟" : "不限时"}
+                      aria-pressed={durationMinutes === minutes} onClick={() => setDurationMinutes(minutes)}
+                      className={cn("cursor-pointer rounded-lg border py-2 text-xs font-medium tabular-nums", minutes === durationMinutes
+                        ? "border-primary/60 bg-primary/10 text-text" : "border-border text-dim hover:text-text")}>
+                      {minutes ? minutes + " 分" : "不限"}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs leading-5 text-dim">
+                  {DURATION_HINTS[durationMinutes]}{durationMinutes > 0 && "面试官会根据回答调整节奏，到点也可以继续说完。"}
+                </p>
+              </fieldset>
+
+              {immersive ? (
+                <fieldset disabled={loading} className="mt-5 space-y-4 text-[13px]">
+                  <div className="flex gap-2">
+                    <select className="min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-text" aria-label="面试官音色"
+                      value={options.voice} onChange={event => {
+                        stopPreview();
+                        setOptions({ ...options, voice: event.target.value as InterviewSpeechOptions["voice"] });
+                      }}>
+                      {Object.entries(interviewVoices).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                    </select>
+                    <Button variant="outline" type="button" className="h-10" onClick={togglePreview}>
+                      {previewing ? <><Square />停止</> : <><Volume2 />试听</>}
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {Object.entries(interviewTones).map(([tone, label]) => (
+                      <button key={tone} type="button" aria-pressed={options.tone === tone}
+                        onClick={() => { stopPreview(); setOptions({ ...options, tone: tone as InterviewSpeechOptions["tone"] }); }}
+                        className={cn("cursor-pointer rounded-lg border py-2 text-xs", options.tone === tone ?
+                          "border-primary/50 bg-primary/10 font-medium text-text" : "border-border text-dim hover:text-text")}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-3">语速
+                    <input type="range" min="0.75" max="1.5" step="0.05" className="min-w-0 flex-1 accent-primary"
+                      value={options.rate} onChange={event => { stopPreview(); setOptions({ ...options, rate: Number(event.target.value) }); }} />
+                    <span className="w-10 text-right tabular-nums">{options.rate}×</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input type="checkbox" className="h-4 w-4 accent-primary" checked={captions} onChange={event => setCaptions(event.target.checked)} />
+                    显示实时字幕
+                  </label>
+                  <p className="text-xs leading-5 text-dim">开始后将持续使用麦克风，可直接开口打断。提问和收音由阿里云百炼处理，使用你的 API Key 计费。建议佩戴耳机。</p>
+                  {voiceError && <div role="alert" className="text-xs leading-5 text-red">{voiceError}</div>}
+                </fieldset>
+              ) : (
               <div className="mt-5 space-y-2.5">
                 {INTERVIEW_STEPS.map((step, index) => (
                   <div key={step.title} className="flex items-start gap-3 rounded-xl border border-border/65 bg-card/55 px-3.5 py-3">
@@ -322,6 +472,7 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
                   </div>
                 ))}
               </div>
+              )}
 
               <div className="mt-5 border-t border-border/65 pt-5">
                 <Button
@@ -334,7 +485,7 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
                   {loading ? (
                     <><Loader2 size={17} className="animate-spin" /> 正在创建面试...</>
                   ) : (
-                    <><Play size={17} className="fill-current" /> 开始实时模拟</>
+                    <><Play size={17} className="fill-current" /> {immersive ? "开始沉浸面试" : "开始实时模拟"}</>
                   )}
                 </Button>
                 <p className="mt-2.5 text-center text-[11px] leading-5 text-dim">

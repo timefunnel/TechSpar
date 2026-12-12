@@ -1,3 +1,4 @@
+import type { InterviewCheckpoint } from '@techspar/contracts/events'
 import type { InterviewStreamEvent } from './results.ts'
 import type { DrillState, ResumeDrillPlan } from './drill-model.ts'
 import type { IdGenerator } from '../account/ports.ts'
@@ -51,6 +52,7 @@ export interface ResumeInterviewStateRepository {
   initialize(): void
   load(sessionId: string, userId: string): Promise<ResumeInterviewState | undefined>
   save(sessionId: string, userId: string, state: ResumeInterviewState): Promise<void>
+  checkpoint(sessionId: string, userId: string, timing: InterviewCheckpoint): Promise<boolean>
   delete(sessionId: string, userId: string): Promise<void>
 }
 
@@ -84,10 +86,10 @@ export interface InterviewUseCases {
   previewJob(context: RequestContext, input: JobPrepInput): Promise<{ session_id: string; preview: JobPrepPreview }>
   startJob(context: RequestContext, input: JobPrepInput): Promise<JobPrepStartResult>
   start(context: RequestContext, input: StartInterviewInput): Promise<InterviewStartResult>
-  chat(context: RequestContext, sessionId: string, message: string): Promise<{ session_id: string; message: string; is_finished: boolean }>
-  chatStream(context: RequestContext, sessionId: string, message: string): AsyncIterable<InterviewStreamEvent>
-  end(context: RequestContext, sessionId: string, answers: InterviewAnswer[]): Promise<InterviewReviewSubmissionResult>
-  draft(context: RequestContext, sessionId: string, answers: InterviewAnswer[]): Promise<InterviewDraftResult>
+  chat(context: RequestContext, sessionId: string, message: string, timing?: InterviewCheckpoint): Promise<{ session_id: string; message: string; is_finished: boolean }>
+  chatStream(context: RequestContext, sessionId: string, message: string, immersive?: boolean, timing?: InterviewCheckpoint): AsyncIterable<InterviewStreamEvent>
+  end(context: RequestContext, sessionId: string, answers: InterviewAnswer[], timing?: InterviewCheckpoint): Promise<InterviewReviewSubmissionResult>
+  draft(context: RequestContext, sessionId: string, answers: InterviewAnswer[], timing?: InterviewCheckpoint): Promise<InterviewDraftResult>
   generateReview(context: RequestContext, sessionId: string): Promise<InterviewReviewSubmissionResult>
   referenceAnswer(context: RequestContext, sessionId: string, questionId: string | number): Promise<{ reference_answer: string; cached: boolean }>
   resume(context: RequestContext, sessionId: string): Promise<InterviewResumeResult>
