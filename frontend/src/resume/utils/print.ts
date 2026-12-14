@@ -43,9 +43,10 @@ export const exportResumeToBrowserPrint = async (
     clonedContent.style.setProperty("font-family", selectedFontFamily, "important");
     const fontFaceStyles = await getFontFaceCss(selectedFontFamily);
 
+    // 打印文档也要指定中文。WebKit 否则会选用没有正确 PDF 字符映射的 Noto 数字字形。
     const htmlContent = `
       <!DOCTYPE html>
-      <html>
+      <html lang="zh-CN">
         <head>
           <title>Print Resume</title>
           <style>

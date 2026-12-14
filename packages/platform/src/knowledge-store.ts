@@ -193,15 +193,8 @@ export class PortableDocumentTextExtractor implements DocumentTextExtractor {
       )
     }
     if (suffix === '.pdf') {
-      const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
-      const document = await getDocument({ data: bytes }).promise
-      const pages: string[] = []
-      for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
-        const page = await document.getPage(pageNumber)
-        const text = await page.getTextContent()
-        pages.push(text.items.map((item) => 'str' in item ? item.str : '').join(' '))
-      }
-      return pages.join('\n')
+      const { extractPdfText } = await import('./pdf-text.ts')
+      return extractPdfText(bytes)
     }
     return ''
   }

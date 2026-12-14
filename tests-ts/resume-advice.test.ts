@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { ResumeService, ProviderNotConfigured, QuotaExceeded, type ChatMessage, type ResumeDependencies } from '@techspar/core'
 import { ResumeEvaluateResponseSchema, ResumeOptimizeResponseSchema, type ResumeOptimizeInput } from '@techspar/contracts'
+import { PortableDocumentTextExtractor } from '@techspar/platform'
 import { boundaryApp, jsonHeaders } from './contracts/test-app.ts'
 
 const context = { requestId: 'resume-advice', userId: 'user-a', signal: new AbortController().signal }
+const quartzSample = Bun.file(new URL('./fixtures/quartz-noto-digits.pdf', import.meta.url))
 const input: ResumeOptimizeInput = { source: 'editor', resume_text: '项目：通过事件机制同步状态，效率提升30%。',
   target_role: '', jd_text: '', fields: [{ id: 'projects:one', label: '项目一', text: '通过事件机制同步状态，效率提升30%。' }] }
 const report = {
@@ -52,6 +54,28 @@ describe('resume assessment and optimization', () => {
     await service.evaluate(context, { source: 'uploaded_pdf', target_role: '', jd_text: '' })
     expect(reads).toEqual(['user-a'])
     expect(calls[0]!.messages[1]!.content).toContain('仅属于当前账号')
+  })
+  test('sends the visible digits, punctuation and line breaks of a legacy WebKit PDF to assessment', async () => {
+    // Synthetic WebKit export without html[lang]. The first five lines use the five bundled font weights.
+    deps.store.read = async () => ({ filename: 'resume.pdf', bytes: await quartzSample.bytes() })
+    deps.extractor = new PortableDocumentTextExtractor()
+    await service.evaluate(context, { source: 'uploaded_pdf', target_role: '', jd_text: '' })
+    const row = '0123456789 23.56% 11,000 + C++ & A/B 20s 30+ 2025/05'
+    expect(JSON.parse(calls[0]!.messages[1]!.content).resume_text).toBe(
+      [...Array(5).fill(row), '一月ABC一日+12,345.00'].join('\n'),
+    )
+  })
+  test('rejects unaligned PDF glyphs before calling the model', async () => {
+    // Crop the page without changing the drawing commands or the cross-reference offsets.
+    const bytes = await quartzSample.bytes()
+    const width = Buffer.from(bytes).indexOf('1000 1300')
+    expect(width).toBeGreaterThan(0)
+    bytes.set(new TextEncoder().encode('0100'), width)
+    deps.store.read = async () => ({ filename: 'cropped.pdf', bytes })
+    deps.extractor = new PortableDocumentTextExtractor()
+    await expect(service.evaluate(context, { source: 'uploaded_pdf', target_role: '', jd_text: '' }))
+      .rejects.toMatchObject({ code: 'pdf_text_mismatch', status: 400 })
+    expect(calls).toEqual([])
   })
   test('rejects unauthenticated calls before any extraction or generation', async () => {
     await expect(service.evaluate({ ...context, userId: undefined }, { source: 'uploaded_pdf', target_role: '', jd_text: '' })).rejects.toThrow('token')
