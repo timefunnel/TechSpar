@@ -1448,6 +1448,17 @@ export interface paths {
                             text: string;
                             can_optimize: boolean;
                         }[];
+                        previous_issues?: {
+                            /** @enum {string} */
+                            severity: "high" | "medium" | "low";
+                            location: string;
+                            evidence: string;
+                            suggestion: string;
+                            field_id: string | null;
+                            /** @enum {string} */
+                            evidence_kind: "quote" | "missing";
+                            issue_id: string;
+                        }[];
                     } | {
                         /** @enum {string} */
                         source: "uploaded_pdf";
@@ -1503,8 +1514,16 @@ export interface paths {
                                     /** @enum {string} */
                                     evidence_kind?: "quote" | "missing";
                                 }[];
+                                issue_review?: {
+                                    issue_id: string;
+                                    /** @enum {string} */
+                                    status: "resolved" | "unresolved" | "uncertain";
+                                    reason: string;
+                                    quote: string | null;
+                                }[];
                                 missing_information: string[];
                                 follow_up_questions?: {
+                                    issue_id?: string;
                                     field_id: string;
                                     question: string;
                                     purpose: string;
@@ -1584,7 +1603,19 @@ export interface paths {
                             label: string;
                             text: string;
                         }[];
+                        issues?: {
+                            /** @enum {string} */
+                            severity: "high" | "medium" | "low";
+                            location: string;
+                            evidence: string;
+                            suggestion: string;
+                            field_id: string;
+                            /** @enum {string} */
+                            evidence_kind: "quote" | "missing";
+                            issue_id: string;
+                        }[];
                         clarifications?: {
+                            issue_id: string;
                             field_id: string;
                             question: string;
                             answer: string;
@@ -1603,9 +1634,14 @@ export interface paths {
                             /** @enum {boolean} */
                             ok: true;
                             optimization: {
+                                unresolved_issues?: {
+                                    issue_id: string;
+                                    reason: string;
+                                }[];
                                 summary: string;
                                 missing_information: string[];
                                 changes: {
+                                    issue_ids?: string[];
                                     field_id: string;
                                     label: string;
                                     before: string;

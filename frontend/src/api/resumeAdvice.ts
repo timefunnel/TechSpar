@@ -1,4 +1,6 @@
 import {
+  modificationIssueError,
+  reviewIssueError,
   ResumeEvaluateResponseSchema,
   ResumeEvaluateRequestSchema,
   ResumeOptimizeResponseSchema,
@@ -29,6 +31,8 @@ export async function evaluateResume(input: ApiRequestBody<'/api/resume/evaluate
   if (!request.success) throw new Error(request.error.issues.map((issue) => issue.message).join('；'));
   const result = ResumeEvaluateResponseSchema.safeParse(await requestAdvice('evaluate', request.data, signal));
   if (!result.success) throw new Error('服务器返回的简历评估格式无效');
+  const reviewError = reviewIssueError(request.data, result.data.assessment);
+  if (reviewError) throw new Error(reviewError);
   return result.data;
 }
 
@@ -37,5 +41,15 @@ export async function optimizeResume(input: ApiRequestBody<'/api/resume/optimize
   if (!request.success) throw new Error(request.error.issues.map((issue) => issue.message).join('；'));
   const result = ResumeOptimizeResponseSchema.safeParse(await requestAdvice('optimize', request.data, signal));
   if (!result.success) throw new Error('服务器返回的简历优化格式无效，原稿未修改');
+  const linkError = modificationIssueError(request.data, result.data.optimization);
+  if (linkError) throw new Error(linkError);
+  const seen = new Set<string>();
+  for (const change of result.data.optimization.changes) {
+    const field = request.data.fields.find(item => item.id === change.field_id);
+    if (!field || seen.has(field.id) || field.text !== change.before || change.after === change.before) {
+      throw new Error('修改与所选正文不一致，原稿未修改');
+    }
+    seen.add(field.id);
+  }
   return result.data;
 }

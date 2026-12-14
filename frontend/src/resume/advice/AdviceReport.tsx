@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { ResumeAssessment, ResumeDiagnosticField } from '@techspar/contracts';
 import { RESUME_SCORE_DIMENSIONS } from '@techspar/contracts';
 
@@ -17,7 +18,7 @@ export function SourceLocator({ fieldId, quote, fields }: { fieldId?: string | n
   if (!field) return null;
   const start = quote ? field.text.indexOf(quote) : -1;
   return <details className="rounded-md border bg-muted/20 text-sm">
-    <summary className="cursor-pointer rounded-md px-3 py-2 text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">定位原文 · {field.label}</summary>
+    <summary className="cursor-pointer rounded-md px-3 py-2 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">定位原文 · {field.label}</summary>
     <div className="border-t px-3 py-3">
       <p className="mb-2 text-xs text-muted-foreground">{field.label}</p>
       <p className="whitespace-pre-wrap break-words leading-relaxed">{start >= 0 && quote
@@ -27,25 +28,32 @@ export function SourceLocator({ fieldId, quote, fields }: { fieldId?: string | n
   </details>;
 }
 
-export function AssessmentReport({ assessment, fields }: { assessment: ResumeAssessment; fields: ResumeDiagnosticField[] }) {
+export function AssessmentReport({ assessment, fields, issueActions, comparison }: {
+  assessment: ResumeAssessment;
+  fields: ResumeDiagnosticField[];
+  issueActions?: (index: number) => ReactNode;
+  comparison?: ReactNode;
+}) {
   return <div className="space-y-5" aria-label="简历评估报告">
     <div className="rounded-lg border bg-muted/30 p-4">
       <div className="mb-2 flex items-baseline gap-2"><span className="text-3xl font-semibold">{assessment.overall_score}</span><span className="text-sm text-muted-foreground">/ 100 · 简历质量参考分</span></div>
       <p className="text-sm leading-relaxed">{assessment.summary}</p>
-      <p className="mt-2 text-xs text-muted-foreground">五维等权平均，仅反映文本质量；不是录用概率或事实真实性认证。</p>
+      <p className="mt-2 text-xs text-muted-foreground">五维等权平均，仅反映文本质量。</p>
     </div>
+    {comparison}
     <details className="rounded-lg border p-3"><summary className="cursor-pointer text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">查看五维评分依据</summary>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">{RESUME_SCORE_DIMENSIONS.map((key) => <div key={key} className="rounded-lg bg-muted/30 p-3">
         <div className="mb-2 flex items-center justify-between text-sm font-medium"><span>{DIMENSION_LABELS[key]}</span><span>{assessment.dimensions[key].score} / 100</span></div>
         <p className="text-sm text-muted-foreground">{assessment.dimensions[key].rationale}</p>
       </div>)}</div>
     </details>
-    <TextList title="已有优势" items={assessment.strengths} />
     {assessment.issues.length > 0 && <section className="space-y-3"><h3 className="font-medium">问题与修改建议</h3>{assessment.issues.map((issue, index) => <article key={index} className="space-y-2 rounded-lg border p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2"><span className="rounded bg-muted px-2 py-0.5 text-xs">{SEVERITY_LABELS[issue.severity]}</span><span className="font-medium">{issue.location}</span></div>
-      <p className="break-words text-muted-foreground">原文依据：{issue.evidence}</p><p>建议：{issue.suggestion}</p>
+      <p className="break-words text-muted-foreground">原文依据 · {issue.evidence}</p><p>建议 · {issue.suggestion}</p>
       <SourceLocator fieldId={issue.field_id} quote={issue.evidence_kind === 'quote' ? issue.evidence : undefined} fields={fields} />
+      {issueActions?.(index)}
     </article>)}</section>}
+    <TextList title="已有优势" items={assessment.strengths} />
     {assessment.role_match && <section className="space-y-3 rounded-lg border p-4" aria-label="岗位匹配分析">
       <h3 className="font-medium">岗位匹配 · {assessment.role_match.score} / 100</h3><p className="text-sm">{assessment.role_match.rationale}</p>
       {assessment.role_match.requirements?.length ? assessment.role_match.requirements.map((item, index) => <article key={index} className="space-y-2 border-t pt-3 text-sm">

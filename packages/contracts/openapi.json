@@ -4917,6 +4917,66 @@
                           "additionalProperties": false
                         },
                         "maxItems": 200
+                      },
+                      "previous_issues": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "severity": {
+                              "type": "string",
+                              "enum": [
+                                "high",
+                                "medium",
+                                "low"
+                              ]
+                            },
+                            "location": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 4000
+                            },
+                            "evidence": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 4000
+                            },
+                            "suggestion": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 4000
+                            },
+                            "field_id": {
+                              "type": "string",
+                              "nullable": true,
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "evidence_kind": {
+                              "type": "string",
+                              "enum": [
+                                "quote",
+                                "missing"
+                              ]
+                            },
+                            "issue_id": {
+                              "type": "string",
+                              "pattern": "^issue-(?:[1-9]|[12][0-9]|30)$"
+                            }
+                          },
+                          "required": [
+                            "severity",
+                            "location",
+                            "evidence",
+                            "suggestion",
+                            "field_id",
+                            "evidence_kind",
+                            "issue_id"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "minItems": 1,
+                        "maxItems": 30
                       }
                     },
                     "required": [
@@ -5152,6 +5212,45 @@
                           },
                           "maxItems": 30
                         },
+                        "issue_review": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "issue_id": {
+                                "type": "string",
+                                "pattern": "^issue-(?:[1-9]|[12][0-9]|30)$"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "resolved",
+                                  "unresolved",
+                                  "uncertain"
+                                ]
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4000
+                              },
+                              "quote": {
+                                "type": "string",
+                                "nullable": true,
+                                "minLength": 1,
+                                "maxLength": 4000
+                              }
+                            },
+                            "required": [
+                              "issue_id",
+                              "status",
+                              "reason",
+                              "quote"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 30
+                        },
                         "missing_information": {
                           "type": "array",
                           "items": {
@@ -5166,6 +5265,10 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "issue_id": {
+                                "type": "string",
+                                "pattern": "^issue-(?:[1-9]|[12][0-9]|30)$"
+                              },
                               "field_id": {
                                 "type": "string",
                                 "minLength": 1,
@@ -5429,11 +5532,74 @@
                     "minItems": 1,
                     "maxItems": 100
                   },
+                  "issues": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "high",
+                            "medium",
+                            "low"
+                          ]
+                        },
+                        "location": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        },
+                        "evidence": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        },
+                        "suggestion": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        },
+                        "field_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "evidence_kind": {
+                          "type": "string",
+                          "enum": [
+                            "quote",
+                            "missing"
+                          ]
+                        },
+                        "issue_id": {
+                          "type": "string",
+                          "pattern": "^issue-(?:[1-9]|[12][0-9]|30)$"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "location",
+                        "evidence",
+                        "suggestion",
+                        "field_id",
+                        "evidence_kind",
+                        "issue_id"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 30
+                  },
                   "clarifications": {
                     "type": "array",
                     "items": {
                       "type": "object",
                       "properties": {
+                        "issue_id": {
+                          "type": "string",
+                          "pattern": "^issue-(?:[1-9]|[12][0-9]|30)$"
+                        },
                         "field_id": {
                           "type": "string",
                           "minLength": 1,
@@ -5451,6 +5617,7 @@
                         }
                       },
                       "required": [
+                        "issue_id",
                         "field_id",
                         "question",
                         "answer"
@@ -5488,6 +5655,29 @@
                     "optimization": {
                       "type": "object",
                       "properties": {
+                        "unresolved_issues": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "issue_id": {
+                                "type": "string",
+                                "pattern": "^issue-(?:[1-9]|[12][0-9]|30)$"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4000
+                              }
+                            },
+                            "required": [
+                              "issue_id",
+                              "reason"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 30
+                        },
                         "summary": {
                           "type": "string",
                           "minLength": 1,
@@ -5507,6 +5697,15 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "issue_ids": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^issue-(?:[1-9]|[12][0-9]|30)$"
+                                },
+                                "minItems": 1,
+                                "maxItems": 30
+                              },
                               "field_id": {
                                 "type": "string",
                                 "minLength": 1,

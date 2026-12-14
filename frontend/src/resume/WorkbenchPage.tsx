@@ -6,7 +6,7 @@ import { SidePanel } from "@/resume/editor/SidePanel";
 import { EditPanel } from "@/resume/editor/EditPanel";
 import PreviewPanel from "@/resume/preview";
 import PreviewDock from "@/resume/preview/PreviewDock";
-import { MobileWorkbench } from "@/resume/mobile/MobileWorkbench";
+import { MobileWorkbench, type TabType } from "@/resume/mobile/MobileWorkbench";
 import { PanelResizeHandle } from "react-resizable-panels";
 import {
   ResizableHandle,
@@ -160,6 +160,7 @@ LayoutControls.displayName = "LayoutControls";
 
 export default function ResumeWorkbenchPage() {
   const [sidePanelCollapsed, setSidePanelCollapsed] = useState(false);
+  const [mobileTab, setMobileTab] = useState<TabType>("content");
   const [editPanelCollapsed, setEditPanelCollapsed] = useState(false);
   const [previewPanelCollapsed, setPreviewPanelCollapsed] = useState(false);
   const [panelSizes, setPanelSizes] = useState<number[]>(LAYOUT_CONFIG.DEFAULT);
@@ -282,7 +283,7 @@ export default function ResumeWorkbenchPage() {
         "bg-background text-foreground"
       )}
     >
-      <EditorHeader />
+      <EditorHeader onEditSection={() => { setEditPanelCollapsed(false); setMobileTab("content"); }} />
       {/* 桌面端布局 */}
       <div className="hidden md:block h-[calc(100vh-64px)] relative flex w-full">
         <div className={cn(
@@ -369,7 +370,7 @@ export default function ResumeWorkbenchPage() {
 
       {/* 移动端布局 */}
       <div className="md:hidden h-[calc(100vh-64px)]">
-        <MobileWorkbench />
+        <MobileWorkbench activeTab={mobileTab} setActiveTab={setMobileTab} />
       </div>
     </main>
   );

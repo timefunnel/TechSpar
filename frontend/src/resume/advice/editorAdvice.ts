@@ -1,4 +1,4 @@
-import type { ResumeDiagnosticField, ResumeOptimization, ResumeOptimizeInput } from '@techspar/contracts';
+import type { ResumeDiagnosticField, ResumeOptimization, ResumeEvaluateInput } from '@techspar/contracts';
 import type { ResumeData } from '../types/resume';
 import { generateResumeMarkdown, markdownFromText } from '../utils/markdown';
 import { generateUUID } from '../utils/uuid';
@@ -63,22 +63,22 @@ export function buildDiagnosticFields(resume: ResumeData): ResumeDiagnosticField
   return fields;
 }
 
-export function buildEditorAdviceInput(resume: ResumeData, targetRole = '', jdText = ''): ResumeOptimizeInput {
-  const fields = editableFields(resume).map(({ id, label, text }) => ({ id, label, text }));
+export function buildEditorAdviceInput(resume: ResumeData, targetRole = '', jdText = ''): Extract<ResumeEvaluateInput, { source: 'editor' }> {
+  const fields = buildDiagnosticFields(resume);
   const enabled = new Set(resume.menuSections.filter((section) => section.enabled).map((section) => section.id));
-  if (!(enabled.has('basic') && resume.basic.name.trim()) && !fields.length &&
+  if (!(enabled.has('basic') && resume.basic.name.trim()) && !fields.some(field => field.can_optimize) &&
     !(enabled.has('experience') && resume.experience.some((item) => item.visible && item.company.trim())) &&
     !(enabled.has('projects') && resume.projects.some((item) => item.visible && item.name.trim())) &&
     !(enabled.has('education') && resume.education.some((item) => item.visible && item.school.trim()))) {
     throw new Error('请先填写简历内容');
   }
-  return { source: 'editor', resume_text: generateResumeMarkdown(resume, { strictSections: true }), fields,
-    diagnostic_fields: buildDiagnosticFields(resume), target_role: targetRole.trim(), jd_text: jdText.trim() };
+  return { source: 'editor', resume_text: generateResumeMarkdown(resume, { strictSections: true }),
+    diagnostic_fields: fields, target_role: targetRole.trim(), jd_text: jdText.trim() };
 }
 
 export function adviceFingerprint(resume: ResumeData): string {
   return JSON.stringify({ resume_text: generateResumeMarkdown(resume, { strictSections: true }),
-    fields: editableFields(resume).map(({ id, label, text }) => ({ id, label, text })) });
+    fields: buildDiagnosticFields(resume) });
 }
 
 function safeTextHtml(text: string): string {
@@ -103,7 +103,7 @@ export function buildOptimizedCopy(source: ResumeData, optimization: ResumeOptim
   for (const id of selected) {
     const field = fields.get(id);
     const change = changes.get(id);
-    if (!field || !change || field.text !== change.before) throw new Error('简历内容已变化，请重新生成优化建议');
+    if (!field || !change || field.text !== change.before) throw new Error('简历内容已变化，请重新诊断');
     field.apply(copy, safeTextHtml(change.after));
   }
   const now = new Date().toISOString();
@@ -115,17 +115,17 @@ export function buildOptimizedCopy(source: ResumeData, optimization: ResumeOptim
 }
 
 export async function saveOptimizedCopy(account: string, sourceId: string, fingerprint: string, optimization: ResumeOptimization, selected: readonly string[]): Promise<string> {
-  if (getResumeAccount() !== account) throw new Error('登录账号已变化，请重新生成优化建议');
+  if (getResumeAccount() !== account) throw new Error('登录账号已变化，请重新诊断');
   const state = useResumeStore.getState();
   const source = state.resumes[sourceId];
-  if (!source || state.activeResumeId !== sourceId || adviceFingerprint(source) !== fingerprint) throw new Error('简历内容已变化，请重新生成优化建议');
+  if (!source || state.activeResumeId !== sourceId || adviceFingerprint(source) !== fingerprint) throw new Error('简历内容已变化，请重新诊断');
   await flushResumePersistence();
-  if (getResumeAccount() !== account) throw new Error('登录账号已变化，请重新生成优化建议');
+  if (getResumeAccount() !== account) throw new Error('登录账号已变化，请重新诊断');
   const currentState = useResumeStore.getState();
   const currentSource = currentState.resumes[sourceId];
-  if (!currentSource || currentState.activeResumeId !== sourceId || adviceFingerprint(currentSource) !== fingerprint) throw new Error('简历内容已变化，请重新生成优化建议');
+  if (!currentSource || currentState.activeResumeId !== sourceId || adviceFingerprint(currentSource) !== fingerprint) throw new Error('简历内容已变化，请重新诊断');
   const savedSource = getServerResume(sourceId) as ResumeData | undefined;
-  if (!savedSource || adviceFingerprint(savedSource) !== fingerprint) throw new Error('服务器上的简历版本已变化，请刷新后重新生成优化建议');
+  if (!savedSource || adviceFingerprint(savedSource) !== fingerprint) throw new Error('服务器上的简历版本已变化，请刷新后重新诊断');
   const copy = buildOptimizedCopy(currentSource, optimization, selected);
   const resumes = { ...currentState.resumes, [copy.id]: copy };
   await commitResumeSnapshot(resumes, copy.id);

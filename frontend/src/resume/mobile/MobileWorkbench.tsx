@@ -1,5 +1,4 @@
 
-import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { FileText, Palette, Eye } from "lucide-react";
 import { cn } from "@/resume/lib/utils";
@@ -9,10 +8,9 @@ import { SidePanel } from "@/resume/editor/SidePanel";
 import PreviewPanel from "@/resume/preview";
 import { ScrollArea, ScrollBar } from "@/resume/ui/scroll-area";
 
-type TabType = "content" | "style" | "preview";
+export type TabType = "content" | "style" | "preview";
 
-export function MobileWorkbench() {
-  const [activeTab, setActiveTab] = useState<TabType>("content");
+export function MobileWorkbench({ activeTab, setActiveTab }: { activeTab: TabType; setActiveTab: (tab: TabType) => void }) {
   const { activeResume, setActiveSection } = useResumeStore();
   const { activeSection, menuSections } = activeResume || {};
 

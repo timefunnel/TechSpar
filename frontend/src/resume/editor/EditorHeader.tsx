@@ -17,10 +17,10 @@ import ResumeAdviceDialog from "../advice/ResumeAdviceDialog";
 import ResumePersistenceStatus from "../shared/ResumePersistenceStatus";
 
 interface EditorHeaderProps {
-  isMobile?: boolean;
+  onEditSection: () => void;
 }
 
-export function EditorHeader(_props: EditorHeaderProps) {
+export function EditorHeader({ onEditSection }: EditorHeaderProps) {
   const { activeResume, updateResumeTitle, undo, redo, canUndo, canRedo } =
     useResumeStore();
   const router = useRouter();
@@ -105,7 +105,7 @@ export function EditorHeader(_props: EditorHeaderProps) {
 
         <div className="flex items-center space-x-3">
           <div className="hidden lg:block"><ResumePersistenceStatus compact /></div>
-          {activeResume && <ResumeAdviceDialog key={activeResume.id} resumeId={activeResume.id} />}
+          {activeResume && <ResumeAdviceDialog key={activeResume.id} resumeId={activeResume.id} onEditSection={onEditSection} />}
           <div className="hidden md:flex items-center gap-1">
             <TooltipProvider delayDuration={100}>
               <Tooltip>

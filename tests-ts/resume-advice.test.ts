@@ -170,6 +170,8 @@ describe('resume assessment and optimization', () => {
       { ...valid, issues: [{ ...valid.issues[0], field_id: 'projects:other' }] },
       { ...valid, issues: [{ ...valid.issues[1], evidence: '未统计到100%提升' }] },
       { ...valid, follow_up_questions: undefined },
+      { ...valid, follow_up_questions: [{ ...valid.follow_up_questions[0], issue_id: 'issue-2' }] },
+      { ...valid, issues: [valid.issues[0], valid.issues[0]] },
       { ...valid, follow_up_questions: [{ ...valid.follow_up_questions[0], field_id: 'projects:one:date' }] },
       { ...valid, follow_up_questions: [...valid.follow_up_questions, ...valid.follow_up_questions] },
     ]
@@ -190,21 +192,96 @@ describe('resume assessment and optimization', () => {
       await expect(service.evaluate(context, evaluation)).rejects.toThrow()
     }
   })
+  const issue = { severity: 'high' as const, location: '项目', field_id: 'projects:one', issue_id: 'issue-1',
+    evidence_kind: 'quote' as const, evidence: '效率提升30%', suggestion: '明确技术方法' }
+  const other = { ...issue, field_id: 'projects:two', issue_id: 'issue-2', evidence: '维护接口', suggestion: '明确接口职责' }
+  const fields = [...input.fields, { id: 'projects:two', label: '其他项目', text: '维护接口' }]
+  const batch = { ...input, fields, diagnostic_fields: fields.map(field => ({ ...field, can_optimize: true })), issues: [issue, other] }
+  const targeted = { ...optimization.changes[0]!, issue_ids: [issue.issue_id] }
+  const pending = { issue_id: other.issue_id, reason: '缺少职责细节' }
+
+  test('only sends targeted text and suggestions, returns one combined draft and accounts for remaining issues', async () => {
+    const extra = { ...issue, issue_id: 'issue-3', suggestion: '删去重复措辞' }
+    response = JSON.stringify({ ...optimization, changes: [{ ...targeted, issue_ids: ['issue-1', 'issue-3'] }], unresolved_issues: [pending] })
+    const result = await service.optimize(context, { ...batch, resume_text: '无关文本', issues: [...batch.issues, extra] })
+    expect(result.optimization.changes[0]?.issue_ids).toEqual(['issue-1', 'issue-3'])
+    expect(result.optimization.unresolved_issues).toEqual([pending])
+    expect(JSON.parse(calls[0]!.messages[1]!.content)).toEqual({ fields, target_role: '', jd_text: '', issues: [...batch.issues, extra] })
+    expect(calls[0]!.messages[0]!.content).toContain('同一字段的多个问题合并')
+  })
+  test('rejects missing, repeated, unrelated and cross-field model links, including unresolved items', async () => {
+    for (const value of [
+      { changes: [targeted] },
+      { changes: [targeted], unresolved_issues: [pending, pending] },
+      { changes: [targeted], unresolved_issues: [{ ...pending, issue_id: 'issue-1' }] },
+      { changes: [targeted], unresolved_issues: [{ ...pending, issue_id: 'issue-9' }] },
+      { changes: [{ ...targeted, issue_ids: ['issue-2', 'issue-1'] }] },
+      { changes: optimization.changes, unresolved_issues: [pending] },
+    ]) {
+      response = JSON.stringify({ ...optimization, ...value })
+      await expect(service.optimize(context, batch)).rejects.toThrow('诊断问题')
+    }
+    response = JSON.stringify({ ...optimization, changes: [targeted] })
+    await expect(service.optimize(context, input)).rejects.toThrow('诊断问题')
+  })
+  test('rejects tampered targets, absent facts and unsourced bulk rewriting before generation', async () => {
+    const missing = { ...issue, evidence_kind: 'missing' as const, evidence: '原文未提供' }
+    const answer = { field_id: issue.field_id, issue_id: issue.issue_id, question: '你承担了什么？', answer: '设计事件处理逻辑' }
+    for (const invalid of [
+      { ...batch, issues: undefined },
+      { ...input, fields: [{ ...input.fields[0]!, text: '第一段\n第二段' }] },
+      { ...input, clarifications: [answer] },
+      { ...batch, issues: [issue, issue] },
+      { ...batch, issues: [issue] },
+      { ...batch, issues: [{ ...issue, evidence: '并不存在的引文' }, other] },
+      { ...batch, issues: [missing, other] },
+      { ...batch, issues: [missing, other], clarifications: [{ ...answer, field_id: other.field_id }] },
+      { ...batch, diagnostic_fields: diagnosticFields },
+      { ...input, fields: [{ ...input.fields[0]!, id: 'basic:name' }] },
+      { ...input, fields: [{ ...input.fields[0]!, id: 'projects:one:date' }] },
+    ]) await expect(service.optimize(context, invalid)).rejects.toThrow('输入无效')
+    expect(calls).toEqual([])
+    response = JSON.stringify({ ...optimization, changes: [targeted], unresolved_issues: [pending] })
+    await service.optimize(context, { ...batch, issues: [missing, other], clarifications: [answer] })
+    expect(JSON.parse(calls[0]!.messages[1]!.content).clarifications).toEqual([answer])
+  })
+  test('reviews every previous issue once and requires a quote from the current field for resolved issues', async () => {
+    const evaluation = { source: 'editor' as const, target_role: '', jd_text: '', resume_text: input.resume_text,
+      diagnostic_fields: diagnosticFields, previous_issues: [issue] }
+    const item = { issue_id: issue.issue_id, status: 'resolved' as const, reason: '已描述事件同步方式', quote: '事件机制同步状态' }
+    response = JSON.stringify({ ...enhancedReport(), issue_review: [item] })
+    expect((await service.evaluate(context, evaluation)).assessment.issue_review).toEqual([item])
+    expect(JSON.parse(calls[0]!.messages[1]!.content).previous_issues).toEqual([issue])
+    await expect(service.evaluate(context, { ...evaluation, previous_issues: undefined })).rejects.toThrow('复查')
+    for (const review of [undefined, [], [item, item], [{ ...item, issue_id: 'issue-9' }], [{ ...item, quote: null }], [{ ...item, quote: '不存在的原文' }]]) {
+      response = JSON.stringify({ ...enhancedReport(), issue_review: review })
+      await expect(service.evaluate(context, evaluation)).rejects.toThrow('复查')
+    }
+  })
+  test('limits polishing to the supplied passage and does not return a multi-paragraph rewrite', async () => {
+    response = JSON.stringify(optimization)
+    await service.optimize(context, { ...input, resume_text: '整篇隐私内容', jd_text: '岗位要求' })
+    expect(JSON.parse(calls[0]!.messages[1]!.content)).toEqual({ fields: input.fields })
+    response = JSON.stringify({ ...optimization, changes: [{ ...targeted, issue_ids: undefined, after: '正文一\n正文二' }] })
+    await expect(service.optimize(context, input)).rejects.toThrow('跨越多段')
+  })
   test('accepts new numeric evidence only from an answer for the same field', async () => {
-    const changes = [{ ...optimization.changes[0]!, after: '采用事件机制同步业务状态，平均耗时从50毫秒降至30毫秒。' }]
+    const changes = [{ ...targeted, after: '采用事件机制同步业务状态，平均耗时从50毫秒降至30毫秒。' }]
     response = JSON.stringify({ ...optimization, changes })
-    const answer = { field_id: 'projects:one', question: '耗时如何变化？', answer: '平均耗时从50毫秒降至30毫秒' }
-    const result = await service.optimize(context, { ...input, clarifications: [answer] })
+    const single = { ...input, issues: [issue], diagnostic_fields: diagnosticFields }
+    const answer = { field_id: 'projects:one', issue_id: 'issue-1', question: '耗时如何变化？', answer: '平均耗时从50毫秒降至30毫秒' }
+    const result = await service.optimize(context, { ...single, clarifications: [answer] })
     expect(result.optimization.changes[0]?.after).toContain('50毫秒')
     expect(JSON.parse(calls[0]!.messages[1]!.content).clarifications).toEqual([answer])
-    await expect(service.optimize(context, input)).rejects.toThrow('本人回答')
-    await expect(service.optimize(context, { ...input, fields: [...input.fields, { id: 'projects:two', label: '其他项目', text: '维护接口' }],
-      clarifications: [{ ...answer, field_id: 'projects:two' }] })).rejects.toThrow('本人回答')
+    await expect(service.optimize(context, single)).rejects.toThrow('本人回答')
+    response = JSON.stringify({ ...optimization, changes: [{ ...changes[0]!, issue_ids: ['issue-1'] }], unresolved_issues: [pending] })
+    await expect(service.optimize(context, { ...batch,
+      clarifications: [{ ...answer, field_id: other.field_id, issue_id: other.issue_id }] })).rejects.toThrow('本人回答')
   })
   test('rejects duplicate, oversized or unrelated clarifications and diagnostic fields before generation', async () => {
-    const answer = { field_id: 'projects:one', question: '个人贡献？', answer: '负责方案设计' }
+    const answer = { field_id: 'projects:one', issue_id: 'issue-1', question: '个人贡献？', answer: '负责方案设计' }
     for (const clarifications of [[answer, answer], [{ ...answer, field_id: 'unknown' }], [{ ...answer, answer: '字'.repeat(4001) }]]) {
-      await expect(service.optimize(context, { ...input, clarifications })).rejects.toThrow('输入无效')
+      await expect(service.optimize(context, { ...input, issues: [issue], diagnostic_fields: diagnosticFields, clarifications })).rejects.toThrow('输入无效')
     }
     await expect(service.evaluate(context, { source: 'editor', resume_text: input.resume_text, target_role: '', jd_text: '', diagnostic_fields: [...diagnosticFields, ...diagnosticFields] })).rejects.toThrow('不得重复')
     expect(calls).toEqual([])

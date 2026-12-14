@@ -48,8 +48,9 @@ test('serializes visible content and reuses Markdown without sending images or h
   const input = buildEditorAdviceInput(resume, 'Java', '真实岗位描述');
   expect(input.resume_text).toContain('示例公司'); expect(input.resume_text).toContain('时间：待补');
   expect(input.resume_text).not.toContain('private-photo'); expect(input.resume_text).not.toContain('隐藏项目');
-  expect(input.fields.map((field) => field.id)).not.toContain('skills');
-  expect(input.fields.find((field) => field.id === 'experience:job-a')?.text).toBe('负责接口开发');
+  expect(input).not.toHaveProperty('fields');
+  expect(input.diagnostic_fields!.map((field) => field.id)).not.toContain('skills');
+  expect(input.diagnostic_fields!.find((field) => field.id === 'experience:job-a')?.text).toBe('负责接口开发');
 });
 test('applies only selected fields to a new copy and preserves source, metadata, layout and unselected content', () => {
   const resume = source(); const before = structuredClone(resume);
