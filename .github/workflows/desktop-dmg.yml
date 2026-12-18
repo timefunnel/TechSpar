@@ -65,7 +65,7 @@ jobs:
           ls "$mountpoint"/TechSpar.app/Contents/Resources/backend/onnxruntime/libonnxruntime.*.dylib >/dev/null
           app="$mountpoint/TechSpar.app/Contents"
           for binary in "$app/MacOS/TechSpar" "$app/Resources/backend/techspar-api" "$app/Resources/backend/onnxruntime/onnxruntime_binding.node" "$app"/Resources/backend/onnxruntime/libonnxruntime.*.dylib; do
-            lipo -verify_arch arm64 "$binary"
+            lipo "$binary" -verify_arch arm64
           done
           hdiutil detach "$mountpoint" >/dev/null
           shasum -a 256 "$dmg" | tee dist/desktop/SHA256SUMS.txt
