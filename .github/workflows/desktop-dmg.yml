@@ -14,8 +14,8 @@ permissions:
 jobs:
   dmg:
     name: macOS arm64 dmg
-    # macos-latest 是 GitHub 当前提供的 arm64 镜像；旧的 macos-14 标签已不可用。
-    runs-on: macos-latest
+    # 本次桌面标签使用 GitHub Intel Mac 交叉构建，安装包仍为 Apple Silicon arm64。
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +63,10 @@ jobs:
           test -f "$mountpoint/TechSpar.app/Contents/Resources/web/index.html"
           test -x "$mountpoint/TechSpar.app/Contents/Resources/backend/techspar-api"
           ls "$mountpoint"/TechSpar.app/Contents/Resources/backend/onnxruntime/libonnxruntime.*.dylib >/dev/null
+          app="$mountpoint/TechSpar.app/Contents"
+          for binary in "$app/MacOS/TechSpar" "$app/Resources/backend/techspar-api" "$app/Resources/backend/onnxruntime/onnxruntime_binding.node" "$app"/Resources/backend/onnxruntime/libonnxruntime.*.dylib; do
+            lipo -verify_arch arm64 "$binary"
+          done
           hdiutil detach "$mountpoint" >/dev/null
           shasum -a 256 "$dmg" | tee dist/desktop/SHA256SUMS.txt
           ls -l dist/desktop
