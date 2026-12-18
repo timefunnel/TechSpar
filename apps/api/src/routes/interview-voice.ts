@@ -3,14 +3,14 @@ import type { UpgradeWebSocket, WSContext } from 'hono/ws'
 import { interviewPreview, VoiceCommandSchema, VoiceEventSchema, type VoiceEvent } from '@techspar/contracts/events'
 import type {
   InterviewSessionRepository, InterviewSpeaker, InterviewSpeechFactory, ProviderSettingsRepository,
-  RealtimeAsrFactory, RealtimeAsrSession, TokenService,
+  InterviewRecognition, InterviewRecognitionFactory, TokenService,
 } from '@techspar/core'
 
 export type InterviewVoiceDependencies = {
   sessions: Pick<InterviewSessionRepository, 'get'>
   settings: Pick<ProviderSettingsRepository, 'loadProvider'>
   speech: InterviewSpeechFactory
-  asr: RealtimeAsrFactory
+  asr: InterviewRecognitionFactory
 }
 
 export function registerInterviewVoice(app: OpenAPIHono, deps: InterviewVoiceDependencies & { tokens: TokenService; upgrade: UpgradeWebSocket }) {
@@ -20,7 +20,7 @@ export function registerInterviewVoice(app: OpenAPIHono, deps: InterviewVoiceDep
     const { signal } = controller
     let ws: WSContext
     let state: 'new' | 'starting' | 'listening' | 'speaking' | 'finishing' = 'new'
-    let asr: RealtimeAsrSession | undefined
+    let asr: InterviewRecognition | undefined
     let speaker: InterviewSpeaker | undefined
     let timer: ReturnType<typeof setTimeout>
     let characters = 0
@@ -66,6 +66,17 @@ export function registerInterviewVoice(app: OpenAPIHono, deps: InterviewVoiceDep
           const result = VoiceCommandSchema.safeParse(value)
           if (!result.success) return fail('无效的语音参数')
           const cmd = result.data
+          if (cmd.type === 'finish' && state === 'listening' && asr) {
+            state = 'finishing'
+            timeout(6000)
+            try { await asr.finish() }
+            catch { return fail('未能确认最后一句识别结果，请核对字幕后提交') }
+            if (signal.aborted) return
+            send({ type: 'done' })
+            cleanup()
+            ws.close(1000)
+            return
+          }
           if (cmd.type === 'text' || cmd.type === 'finish') {
             if (state !== 'speaking' || !speaker) return fail('语音合成尚未就绪')
             if (cmd.type === 'text') {

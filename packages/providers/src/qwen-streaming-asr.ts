@@ -1,18 +1,21 @@
 import { dashScopeSocket, type DashScopeSocketOptions as Options } from './dashscope-socket.ts'
 import { randomUUID } from 'node:crypto'
-import type { RealtimeAsrFactory, RealtimeAsrSession } from '@techspar/core'
+import type { InterviewRecognitionFactory, InterviewRecognition } from '@techspar/core'
 
-type Input = Parameters<RealtimeAsrFactory['create']>[0]
+type Input = Parameters<InterviewRecognitionFactory['create']>[0]
 const MODEL = 'qwen-audio-3.1-asr-flash-streaming'
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
 
-class QwenStreamingAsrSession implements RealtimeAsrSession {
+class QwenStreamingAsrSession implements InterviewRecognition {
   private socket?: WebSocket
   private ready = false
   private stopped = false
   private stopping?: Promise<void>
+  private finishSent = false
+  private settleFinish?: (error?: Error) => void
+  private readonly notifications = new Set<Promise<void>>()
   private settleStart?: (error?: Error) => void
   private cleanup?: () => void
   private readonly taskId = randomUUID().replaceAll('-', '')
@@ -88,10 +91,24 @@ class QwenStreamingAsrSession implements RealtimeAsrSession {
       this.fail(`Qwen ASR task failed (${code}); check model access and account balance`)
       return
     }
-    if (header.event === 'task-finished') { this.fail('Qwen ASR task ended unexpectedly'); return }
+    if (header.event === 'task-finished') {
+      if (!this.finishSent) return this.fail('Qwen ASR task ended unexpectedly')
+      this.ready = false
+      this.cleanup?.()
+      await Promise.all(this.notifications)
+      this.settleFinish?.()
+      return
+    }
     if (header.event !== 'result-generated' || !this.ready) return
     const output = record(record(data.payload).output)
-    const sentence = record(output.sentence || record(output.output).sentence)
+    // Copilot can still be generating a reply to the previous sentence.
+    // Only finish waits for callbacks, never subsequent live captions.
+    const notification = this.notify(record(output.sentence || record(output.output).sentence))
+    this.notifications.add(notification)
+    try { await notification } finally { this.notifications.delete(notification) }
+  }
+
+  private async notify(sentence: Record<string, unknown>): Promise<void> {
     const text = typeof sentence.text === 'string' ? sentence.text.trim() : ''
     if (sentence.sentence_end === true) {
       const id = sentence.sentence_id
@@ -105,7 +122,7 @@ class QwenStreamingAsrSession implements RealtimeAsrSession {
 
   sendAudio(bytes: Uint8Array): boolean {
     const socket = this.socket
-    if (this.stopped || !this.ready || !socket || socket.readyState !== WebSocket.OPEN || !bytes.length || bytes.length % 2) return false
+    if (this.stopped || this.finishSent || !this.ready || !socket || socket.readyState !== WebSocket.OPEN || !bytes.length || bytes.length % 2) return false
     if (socket.bufferedAmount > 32000 * 2) return false
     try {
       for (let offset = 0; offset < bytes.length; offset += 3200) socket.send(bytes.slice(offset, offset + 3200))
@@ -113,11 +130,34 @@ class QwenStreamingAsrSession implements RealtimeAsrSession {
     } catch { this.fail('Qwen ASR audio send failed'); return false }
   }
 
+  // Unlike cancellation, finish keeps listening for the provider's last sentence.
+  finish(): Promise<void> {
+    const socket = this.socket
+    if (this.stopped || this.finishSent || !this.ready || !socket || socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('Qwen ASR is not listening'))
+    }
+    this.finishSent = true
+    return new Promise<void>((resolve, reject) => {
+      this.settleFinish = error => {
+        this.settleFinish = undefined
+        if (error) reject(error)
+        else resolve()
+      }
+      try { this.sendFinish(socket) }
+      catch { this.settleFinish(new Error('Qwen ASR finish failed')) }
+    })
+  }
+
+  private sendFinish(socket: WebSocket) {
+    socket.send(JSON.stringify({ header: { action: 'finish-task', task_id: this.taskId, streaming: 'duplex' }, payload: { input: {} } }))
+  }
+
   stop(): Promise<void> { return this.stopping ||= this.stopSocket() }
 
   private async stopSocket(): Promise<void> {
     this.stopped = true
     this.settleStart?.(new Error('Qwen ASR session stopped'))
+    this.settleFinish?.(new Error('Qwen ASR finalization cancelled'))
     this.cleanup?.()
     this.cleanup = undefined
     const socket = this.socket
@@ -127,7 +167,7 @@ class QwenStreamingAsrSession implements RealtimeAsrSession {
     this.finalSentences.clear()
     if (!socket || socket.readyState === WebSocket.CLOSED) return
     // Let the provider close out billing, but suppress transcripts after the user stops.
-    if (wasReady && socket.readyState === WebSocket.OPEN) {
+    if (wasReady && !this.finishSent && socket.readyState === WebSocket.OPEN) {
       await new Promise<void>((resolve) => {
         const finish = () => { clearTimeout(timer); socket.removeEventListener('message', onMessage); socket.removeEventListener('close', finish); resolve() }
         const onMessage = (event: MessageEvent) => {
@@ -136,14 +176,14 @@ class QwenStreamingAsrSession implements RealtimeAsrSession {
         const timer = setTimeout(finish, 500)
         socket.addEventListener('message', onMessage)
         socket.addEventListener('close', finish)
-        try { socket.send(JSON.stringify({ header: { action: 'finish-task', task_id: this.taskId, streaming: 'duplex' }, payload: { input: {} } })) } catch { finish() }
+        try { this.sendFinish(socket) } catch { finish() }
       })
     }
     try { socket.close() } catch {}
   }
 }
 
-export class QwenStreamingAsrFactory implements RealtimeAsrFactory {
+export class QwenStreamingAsrFactory implements InterviewRecognitionFactory {
   constructor(private readonly options: Options = {}) {}
-  create(input: Input): RealtimeAsrSession { return new QwenStreamingAsrSession(input, this.options) }
+  create(input: Input): InterviewRecognition { return new QwenStreamingAsrSession(input, this.options) }
 }

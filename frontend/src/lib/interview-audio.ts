@@ -250,9 +250,11 @@ export class InterviewMic {
   private source?: MediaStreamAudioSourceNode;
   private stopped = false;
   private timer?: number;
+  private listening = false;
+  private finishing = false;
 
   constructor(private context: AudioContext, private sessionId: string, private callbacks: {
-    ready(): void; level(rms: number): void; transcript(text: string, final: boolean): void; error(message: string): void;
+    ready(): void; finished(): void; level(rms: number): void; transcript(text: string, final: boolean): void; error(message: string): void;
   }) {}
 
   private fail = (message: string) => {
@@ -287,27 +289,53 @@ export class InterviewMic {
         processorOptions: { inputRate: context.sampleRate, outputRate: speechFormat.inputRate },
       });
       processor.onprocessorerror = () => this.fail('麦克风音频处理失败，请重新开麦');
-      this.channel = new VoiceChannel({ type: 'listen', sessionId: this.sessionId }, event => {
-        if (event instanceof ArrayBuffer) return this.fail('语音识别响应异常');
-        if (event.type === 'interim' || event.type === 'final') this.callbacks.transcript(event.text, event.type === 'final');
-        if (event.type !== 'ready') return;
-        let last = Date.now();
-        this.timer = window.setInterval(() => {
-          if (Date.now() - last > 4000 || track.muted) this.fail('麦克风收音中断，请检查设备后重新开麦');
-        }, 1000);
-        processor.port.onmessage = ({ data }: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
-          if (this.stopped) return;
-          last = Date.now();
-          this.channel?.send(data.pcm);
-          this.callbacks.level(data.rms);
-        };
-        source.connect(processor).connect(context.destination);
-        this.callbacks.ready();
-      }, this.fail);
+      let last = Date.now();
+      this.timer = window.setInterval(() => {
+        if (Date.now() - last > 4000 || track.muted) this.fail('麦克风收音中断，请检查设备后重新开麦');
+      }, 1000);
+      processor.port.onmessage = ({ data }: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
+        if (this.stopped) return;
+        last = Date.now();
+        if (!this.listening) return;
+        this.channel?.send(data.pcm);
+        this.callbacks.level(data.rms);
+      };
+      source.connect(processor).connect(context.destination);
+      this.listen();
     } catch (error) {
       this.fail(error instanceof Error && error.name === 'NotAllowedError' ? '未获麦克风授权，请允许访问后重新开麦' :
         '无法启动收音，请检查麦克风和浏览器权限。' + (error instanceof Error ? error.message : ''));
     }
+  }
+
+  // Keep the device open, but scope recognition to one answer. A finished
+  // socket cannot inject late captions into the following question.
+  listen() {
+    if (this.stopped || this.channel || !this.processor) return;
+    try {
+      this.channel = new VoiceChannel({ type: 'listen', sessionId: this.sessionId }, event => {
+        if (event instanceof ArrayBuffer) return this.fail('语音识别响应异常');
+        if (event.type === 'ready') {
+          this.listening = true;
+          this.callbacks.ready();
+        } else if (event.type === 'done') {
+          if (!this.finishing) return this.fail('语音识别意外结束，请重新开麦');
+          this.finishing = false;
+          this.channel = undefined;
+          this.callbacks.finished();
+        } else if (event.type === 'interim' || event.type === 'final') {
+          this.callbacks.transcript(event.text, event.type === 'final');
+        }
+      }, this.fail);
+    } catch (error) { this.fail(error instanceof Error ? error.message : '语音识别连接失败'); }
+  }
+
+  finish() {
+    if (this.stopped || this.finishing) return;
+    if (!this.listening || !this.channel) return this.fail('语音识别尚未就绪，请重新开麦');
+    this.listening = false;
+    this.finishing = true;
+    this.channel.send({ type: 'finish' });
   }
 
   stop() {

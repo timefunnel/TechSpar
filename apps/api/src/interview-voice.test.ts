@@ -47,6 +47,7 @@ async function harness(key = 'user-secret') {
           void input.onFinal('我负责订单服务。')
           return true
         },
+        async finish() { await input.onFinal('最后一句。') },
         async stop() { stopped = true },
       }
     } },
@@ -136,4 +137,14 @@ test.each([speak, listen])('disconnect cancels the active provider %#', async re
   h.socket.close()
   await h.until(() => h.stopped)
   expect(h.started).toBe(1)
+})
+
+test('finishing recognition delivers the last sentence before done and releases the task', async () => {
+  const h = await harness()
+  h.send(listen)
+  await h.until(() => h.received.length === 1)
+  h.send({ type: 'finish' })
+  await h.until(() => h.received.length === 3)
+  expect(h.received).toEqual([{ type: 'ready' }, { type: 'final', text: '最后一句。' }, { type: 'done' }])
+  expect(h.stopped).toBeTrue()
 })

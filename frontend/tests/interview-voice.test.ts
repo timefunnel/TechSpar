@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { defaultSpeech, handoffVoice, InterviewMic, QuestionAudio, spokenText, takeVoice } from "../src/lib/interview-audio";
-import { isPlaybackEcho, pauseDuration } from "../src/lib/interview-conversation";
+import { InterviewConversation, isPlaybackEcho, pauseDuration } from "../src/lib/interview-conversation";
 import { SESSION_KEY } from "../src/lib/authSession";
 
 const restore: Array<() => void> = [];
@@ -67,7 +67,7 @@ test("audio handoff is session-specific and one use only", () => {
 
 test("denied permission is visible and late permission cannot revive a stopped mic", async () => {
   const errors: string[] = [];
-  const callbacks = { ready() { throw Error("should not start"); }, transcript() {}, level() {}, error(message: string) { errors.push(message); } };
+  const callbacks = { ready() { throw Error("should not start"); }, finished() {}, transcript() {}, level() {}, error(message: string) { errors.push(message); } };
   const context = { audioWorklet: {} } as AudioContext;
   replace(navigator, "mediaDevices", { getUserMedia: async () => { throw Object.assign(new Error(), { name: "NotAllowedError" }); } });
   await new InterviewMic(context, "s", callbacks).start();
@@ -163,4 +163,274 @@ test("an interrupted connection is an error and never a successful completion", 
   h.player.finish();
   expect(h.events).toHaveLength(1);
   expect(h.events[0]).toContain("语音连接中断");
+});
+
+// Drive the real mic, player and conversation with independently scheduled ASR,
+// SSE and Web Audio events. No physical device, network, or wall-clock sleeps.
+async function conversationHarness(question = "") {
+  let now = 10000;
+  const intervals = new Map<number, () => void>();
+  let seq = 0;
+  replace(Date, "now", () => now);
+  replace(window, "setInterval", (fn: () => void) => { intervals.set(++seq, fn); return seq; });
+  replace(window, "clearInterval", (id: number) => intervals.delete(id));
+  replace(document, "hidden", false);
+  replace(globalThis, "localStorage", { getItem: key => key === SESSION_KEY ? JSON.stringify({ token: "test", user: { id: "u" } }) : null });
+  const sockets: FakeSocket[] = [];
+  class FakeSocket {
+    sent: string[] = [];
+    onopen?: () => void;
+    onmessage?: (event: { data: string | ArrayBuffer }) => void;
+    constructor() { sockets.push(this); }
+    send(data: string | ArrayBuffer) { if (typeof data === "string") this.sent.push(JSON.parse(data).type); }
+    close() {}
+    event(type: string, text?: string) {
+      this.onmessage?.({ data: JSON.stringify(type === "error" ? { type, message: text } : { type, text }) });
+    }
+    pcm() { this.onmessage?.({ data: new ArrayBuffer(4800) }); }
+    ready() { this.onopen!(); this.event("ready"); }
+  }
+  replace(globalThis, "WebSocket", FakeSocket);
+  const port = { onmessage: null as null | ((e: { data: { pcm: ArrayBuffer; rms: number } }) => void), close() {} };
+  const node = { connect(node) { return node; }, disconnect() {} };
+  const track = { readyState: "live", stop() {} };
+  replace(navigator, "mediaDevices", { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) });
+  replace(globalThis, "AudioWorkletNode", class { port = port; connect = node.connect; disconnect = node.disconnect; });
+  const sources: Array<{ stopped: boolean; onended(): void }> = [];
+  const volumes: number[] = [];
+  const context = {
+    state: "running", currentTime: 0, sampleRate: 48000,
+    async resume() {}, async close() {}, audioWorklet: { async addModule() {} },
+    createMediaStreamSource: () => node,
+    createAnalyser: () => node,
+    createGain: () => ({ ...node, gain: { cancelScheduledValues() {}, setTargetAtTime(value: number) { volumes.push(value); } } }),
+    createBuffer: (_n, count, rate) => ({ getChannelData: () => new Float32Array(count), duration: count / rate }),
+    createBufferSource: () => {
+      const source = { ...node, start() {}, stop() { this.stopped = true; }, stopped: false, onended() {} };
+      sources.push(source); return source;
+    },
+  } as unknown as AudioContext;
+  const answers: string[] = [];
+  const call = new InterviewConversation({ context, options: defaultSpeech, captions: false }, "test", question, "", text => {
+    answers.push(text); call.beginTurn();
+  });
+  restore.push(() => call.dispose());
+  call.start();
+  await Bun.sleep(0);
+  const mic = sockets[0];
+  mic.ready();
+  function frames(count: number, rms = 0) {
+    for (let i = 0; i < count; i++) {
+      now += 100;
+      port.onmessage?.({ data: { pcm: new ArrayBuffer(3200), rms } });
+      for (const fn of intervals.values()) fn();
+    }
+  }
+  return { call, mic, sockets, answers, frames, sources, volumes };
+}
+
+test("late recognition after an answer cannot cancel the next question while the interviewer is thinking", async () => {
+  const { call, mic, answers } = await conversationHarness();
+  mic.event("final", "我负责订单服务。");
+  call.send();
+  expect(mic.sent).toEqual(["listen", "finish"]);
+  mic.event("done");
+  expect(answers).toEqual(["我负责订单服务。"]);
+  mic.event("final", "上一句迟到的字幕");
+  call.token("你如何处理并发？");
+  call.completeTurn();
+  expect(call.snapshot().playback).toBe("preparing");
+  expect(call.draft).toBe("");
+});
+
+test("an empty follow-up reports an error instead of asking for another answer", async () => {
+  const { call, mic, answers } = await conversationHarness();
+  mic.event("final", "这是我的回答。");
+  call.send(); mic.event("done");
+  call.completeTurn();
+  expect(call.snapshot()).toMatchObject({ waiting: false, mic: "muted" });
+  expect(call.snapshot().audioError).toContain("未收到面试官的提问");
+  expect(answers).toEqual(["这是我的回答。"]);
+});
+
+test("stray partials and short sounds do not truncate a question even after stream completion", async () => {
+  const { call, mic, sockets, sources, frames } = await conversationHarness("你是如何处理并发请求的？");
+  const speech = sockets[1];
+  speech.ready(); speech.pcm();
+  frames(2, 0.06);
+  mic.event("interim", "嗯");
+  expect(call.snapshot().playback).toBe("playing");
+  speech.event("done");
+  expect(call.snapshot().playback).toBe("playing");
+  sources[0].onended();
+  expect(call.snapshot().playback).toBe("idle");
+  mic.event("final", "嗯。");
+  expect(call.draft).toBe("");
+  mic.event("final", "我的方案是加锁。");
+  expect(call.draft).toBe("我的方案是加锁。");
+});
+
+test("steady background noise does not keep postponing a finalized answer", async () => {
+  const { call, mic, answers, frames } = await conversationHarness();
+  mic.event("final", "我负责订单服务。");
+  frames(60, 0.055);
+  expect(mic.sent).toEqual(["listen", "finish"]);
+  mic.event("done");
+  expect(answers).toEqual(["我负责订单服务。"]);
+  expect(call.snapshot().waiting).toBeTrue();
+});
+
+test("manual finish during recognition requests the last words and submits once", async () => {
+  const { call, mic, answers } = await conversationHarness();
+  mic.event("final", "第一点。");
+  mic.event("interim", "第二");
+  call.send(); call.send();
+  expect(mic.sent).toEqual(["listen", "finish"]);
+  expect(answers).toEqual([]);
+  mic.event("interim", "");
+  mic.event("final", "第二点。");
+  mic.event("done");
+  expect(answers).toEqual(["第一点。第二点。"]);
+});
+
+test("keeps one mic device across turns but closes the previous recognizer before the next question", async () => {
+  const { call, mic, sockets, sources, frames, answers } = await conversationHarness();
+  mic.event("final", "回答一。");
+  const late = mic.onmessage!;
+  call.send(); mic.event("done");
+  call.token("接下来，");
+  const next = sockets[1];
+  next.ready();
+  const speech = sockets[2];
+  speech.ready();
+  next.event("interim", "准备阶段不应被打断");
+  speech.pcm();
+  late({ data: JSON.stringify({ type: "final", text: "之前的答案" }) });
+  frames(6, 0.05);
+  next.event("interim", "接下来");
+  sources[0].onended();
+  expect(call.snapshot().playback).toBe("preparing");
+  next.event("final", "一段背景音");
+  call.token("如何设计幂等？");
+  call.completeTurn();
+  speech.pcm(); speech.event("done");
+  expect(call.snapshot().playback).toBe("playing");
+  expect(call.draft).toBe("");
+  sources[1].onended();
+  expect(call.snapshot().playback).toBe("idle");
+  next.event("final", "回答二。");
+  frames(31);
+  expect(next.sent).toEqual(["listen", "finish"]);
+  next.event("done");
+  expect(answers).toEqual(["回答一。", "回答二。"]);
+});
+
+test("sustained voice needs a clear final phrase or growing non-echo words to interrupt", async () => {
+  const { call, mic, frames, sockets, sources } = await conversationHarness("请介绍你的工作内容。");
+  sockets[1].ready(); sockets[1].pcm();
+  mic.event("final", "没有对应音频的识别文字");
+  frames(5, 0.06);
+  mic.event("interim", "请介绍你的工作内容");
+  mic.event("final", "嗯嗯嗯嗯");
+  mic.event("interim", "我想先澄清");
+  mic.event("interim", "我想先澄清");
+  expect(call.snapshot().playback).toBe("playing");
+  mic.event("interim", "我想先澄清一点");
+  expect(sources[0].stopped).toBeTrue();
+  expect(call.snapshot().playback).toBe("idle");
+  mic.event("final", "我想先澄清一点。");
+  expect(call.draft).toBe("我想先澄清一点。");
+});
+
+test("an isolated hypothesis expires even with continuous noise, sustained speech can still interrupt", async () => {
+  const { call, mic, frames, sockets, sources, volumes } = await conversationHarness("请举个例子。");
+  sockets[1].ready(); sockets[1].pcm();
+  frames(5, 0.06);
+  mic.event("interim", "我可以补充");
+  frames(15, 0.06);
+  expect(volumes.at(-1)).toBe(1);
+  mic.event("interim", "我可以补充一点");
+  expect(call.snapshot().playback).toBe("playing");
+  mic.event("final", "我可以补充一点。");
+  expect(sources[0].stopped).toBeTrue();
+  expect(call.draft).toBe("我可以补充一点。");
+});
+
+test("manual interruption still stops playback instantly", async () => {
+  const { call, sockets, sources, mic } = await conversationHarness("请举一个例子。");
+  sockets[1].ready(); sockets[1].pcm();
+  call.interrupt();
+  expect(sources[0].stopped).toBeTrue();
+  mic.event("final", "好的。");
+  expect(call.draft).toBe("好的。");
+});
+
+test("speech progress resets the pause, duplicate interim updates do not stall auto finish", async () => {
+  const { call, mic, frames, answers } = await conversationHarness();
+  mic.event("final", "第一句。");
+  frames(28);
+  frames(4, 0.05);
+  expect(mic.sent).toEqual(["listen"]);
+  mic.event("interim", "然后");
+  frames(35);
+  expect(mic.sent).toEqual(["listen"]);
+  mic.event("interim", "然后优化接口");
+  for (let i = 0; i < 4; i++) {
+    frames(9);
+    mic.event("interim", "然后优化接口");
+  }
+  expect(call.snapshot().finalizing).toBeTrue();
+  mic.event("final", "然后优化接口耗时。");
+  mic.event("done");
+  expect(answers).toEqual(["第一句。然后优化接口耗时。"]);
+});
+
+test.each(["timeout", "disconnect", "unconfirmed"])("retains unconfirmed words for explicit review on %s", async reason => {
+  const { call, mic, frames, answers } = await conversationHarness();
+  mic.event("interim", "最后的内容");
+  call.send();
+  if (reason === "timeout") frames(81);
+  else if (reason === "disconnect") mic.event("error", "识别连接中断");
+  else mic.event("done");
+  expect(call.snapshot()).toMatchObject({ mic: "muted", confirmDraft: true, captions: true, finalizing: false });
+  if (reason === "disconnect") expect(call.snapshot().micError).toContain("识别连接中断");
+  expect(call.draft).toBe("最后的内容");
+  mic.event("final", "不应出现");
+  frames(60);
+  expect(answers).toEqual([]);
+  call.send(); call.send();
+  expect(answers).toEqual(["最后的内容"]);
+});
+
+test("a thinking request recognized during automatic finish keeps the answer open", async () => {
+  const { call, mic, frames, sockets, answers } = await conversationHarness();
+  mic.event("interim", "请让");
+  frames(31);
+  expect(mic.sent).toEqual(["listen", "finish"]);
+  mic.event("final", "请让我想一下。");
+  mic.event("done");
+  expect(answers).toEqual([]);
+  expect(call.snapshot()).toMatchObject({ mic: "connecting", finalizing: false });
+  const next = sockets[1];
+  next.ready();
+  frames(100);
+  expect(next.sent).toEqual(["listen"]);
+  next.event("final", "我会先排查慢查询。");
+  frames(31);
+  expect(next.sent).toEqual(["listen", "finish"]);
+  next.event("done");
+  expect(answers).toEqual(["请让我想一下。我会先排查慢查询。"]);
+});
+
+test("manual mode and explicit requests for thinking time suppress auto submission", async () => {
+  const { call, mic, frames } = await conversationHarness();
+  mic.event("final", "请让我想一下。");
+  frames(120);
+  call.setPause(0);
+  mic.event("interim", "我的答案");
+  frames(120);
+  expect(mic.sent).toEqual(["listen"]);
+  expect(call.draft).toBe("请让我想一下。我的答案");
+  call.send();
+  expect(mic.sent).toEqual(["listen", "finish"]);
 });

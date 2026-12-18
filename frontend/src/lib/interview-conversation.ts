@@ -35,6 +35,8 @@ type View = {
   question: string;
   answer: string;
   partial: string;
+  finalizing: boolean;
+  confirmDraft: boolean;
   waiting: boolean;
   closing: boolean;
   remaining: number | null;
@@ -52,10 +54,14 @@ export class InterviewConversation {
   private disposed = false;
   private interrupted = false;
   private playbackId = 0;
-  private lastSpeech = 0;
+  private lastProgress = 0;
+  private lastVoice = 0;
+  private finishStarted = 0;
+  private autoDelay?: number;
+  private sustainedAt = -Infinity;
+  private interruption?: { words: string; at: number };
   private echoUntil = 0;
   private loudFrames = 0;
-  private ducked = false;
   private noiseFloor = 0.002;
   private volume = 0;
   private opening = '';
@@ -70,7 +76,7 @@ export class InterviewConversation {
     this.opening = draft ? '' : question;
     this.view = {
       captions: setup.captions, mic: 'muted', playback: 'idle', question, answer: draft, partial: '',
-      waiting: false, closing: false, remaining: null, pause: draft ? 0 : 3, micError: '', audioError: '',
+      finalizing: false, confirmDraft: false, waiting: false, closing: false, remaining: null, pause: draft ? 0 : 3, micError: '', audioError: '',
     };
   }
 
@@ -85,7 +91,7 @@ export class InterviewConversation {
     this.view = { ...this.view, ...patch };
     const { playback, waiting, mic, micError } = this.view;
     this.clock?.setActivity(playback === 'playing' ? 'speaking' :
-      playback === 'preparing' || waiting || mic === 'connecting' || micError ? 'wait' : 'answer');
+      playback === 'preparing' || waiting || this.view.finalizing || mic === 'connecting' || micError ? 'wait' : 'answer');
     this.listeners.forEach(listener => listener());
   }
 
@@ -133,21 +139,26 @@ export class InterviewConversation {
   get level() { return this.view.playback === 'playing' ? this.speaker?.level() || 0 : this.volume; }
 
   setPause(seconds: number) {
-    this.lastSpeech = Date.now();
+    this.lastProgress = Date.now();
     this.update({ pause: seconds, remaining: null });
   }
 
   toggleCaptions() { this.update({ captions: !this.view.captions }); }
 
-  mute() {
-    if (this.ducked) this.speaker?.lowerVolume(false);
-    this.ducked = false;
+  private resetInterruption() {
+    if (this.interruption) this.speaker?.lowerVolume(false);
+    this.interruption = undefined;
     this.loudFrames = 0;
+    this.sustainedAt = -Infinity;
+  }
+
+  mute() {
+    this.resetInterruption();
     this.mic?.stop();
     this.mic = undefined;
     this.volume = 0;
-    this.update({ mic: 'muted', answer: this.draft, partial: '', remaining: null,
-      ...(this.view.partial ? { pause: 0, captions: true } : {}) });
+    this.update({ mic: 'muted', answer: this.draft, partial: '', finalizing: false, remaining: null,
+      ...(this.view.partial || this.view.finalizing ? { confirmDraft: true, captions: true } : {}) });
   }
 
   unmute() {
@@ -157,30 +168,31 @@ export class InterviewConversation {
     void this.setup.context.resume().catch(() => this.suspend());
     this.mic = new InterviewMic(this.setup.context, this.sessionId, {
       ready: () => {
-        this.lastSpeech = Date.now();
+        this.lastProgress = Date.now();
         this.update({ mic: 'live' });
         if (this.opening) this.replay();
       },
+      finished: () => this.finishAnswer(),
       level: rms => {
         this.volume = rms;
-        // Track steady background noise separately from near-field speech.
+        const now = Date.now();
         if (rms < 0.04) this.noiseFloor = 0.97 * this.noiseFloor + 0.03 * rms;
-        if (rms > Math.max(0.009, this.noiseFloor * 2.3)) {
-          this.lastSpeech = Date.now();
+        const voiced = rms > Math.max(0.009, this.noiseFloor * 2.3);
+        if (voiced && !this.view.waiting && this.view.playback === 'idle') {
+          this.lastVoice = now;
           this.clock?.voicedFrame();
         }
-        // Duck after two loud 100 ms frames. Only recognized non-echo speech
-        // cancels the turn, so a keystroke or a cough does not skip a question.
         if (this.view.playback === 'playing') {
-          this.loudFrames = rms > Math.max(0.025, this.noiseFloor * 3) ? this.loudFrames + 1 : 0;
-          if (this.ducked !== (this.loudFrames >= 2)) {
-            this.ducked = !this.ducked;
-            this.speaker?.lowerVolume(this.ducked);
-          }
+          // Frames are 100 ms. Require sustained input plus actual recognition,
+          // not a spike in mic level, before interrupting the audio queue.
+          this.loudFrames = voiced ? this.loudFrames + 1 : 0;
+          if (this.loudFrames >= 4) this.sustainedAt = now;
+          if (this.interruption && now - this.interruption.at > 900) this.resetInterruption();
         }
       },
       transcript: (text, final) => this.transcript(text, final),
       error: micError => {
+        if (this.view.finalizing) return this.unconfirmed(micError);
         this.mute();
         this.update({ micError });
         if (this.opening) this.replay();
@@ -190,15 +202,30 @@ export class InterviewConversation {
   }
 
   private transcript(text: string, final: boolean) {
-    if (this.view.mic !== 'live') return;
-    if (!normalize(text)) {
-      if (this.view.partial) this.update({ partial: '' });
-      return;
+    if (this.view.mic !== 'live' || this.disposed || this.view.closing || this.clock?.paused) return;
+    const { playback, waiting } = this.view;
+    const words = normalize(text);
+    // The provider clears interim text immediately before delivering a final.
+    // Never expose that gap to the submit timer or drop the last pending words.
+    if (!words) return;
+    const now = Date.now();
+    if (playback === 'preparing' || (waiting && playback === 'idle' && !this.interrupted)) return;
+    if ((playback === 'playing' || now < this.echoUntil) &&
+        (isPlaybackEcho(text, this.view.question) || /^[嗯啊呃额哦]+$/.test(words))) return;
+    if (playback === 'playing') {
+      if (now - this.sustainedAt > 900 || words.length < 4 || /^(?:嗯|啊|呃|额|哦|好|对)+$/.test(words)) return;
+      // A single provisional hypothesis is often revised into speaker echo.
+      // Accept a final phrase or two growing hypotheses from the same utterance.
+      const previous = this.interruption;
+      if (!final && (!previous || now - previous.at > 900 || words === previous.words || !words.startsWith(previous.words))) {
+        if (!previous) this.speaker?.lowerVolume(true);
+        if (!previous || words !== previous.words) this.interruption = { words, at: now };
+        return;
+      }
+      this.interrupt();
     }
-    if ((this.view.playback === 'playing' || Date.now() < this.echoUntil) &&
-        isPlaybackEcho(text, this.view.question)) return;
-    if (this.view.playback !== 'idle' || this.view.waiting) this.interrupt();
-    this.lastSpeech = Date.now();
+    if (!final && words === normalize(this.view.partial)) return;
+    this.lastProgress = now;
     this.update(final ? { answer: this.view.answer + text, partial: '', remaining: null } :
       { partial: text, remaining: null });
   }
@@ -206,27 +233,61 @@ export class InterviewConversation {
   private tick() {
     if (this.disposed || this.view.mic !== 'live') return;
     if (this.identity !== getAuthToken() || document.hidden) return this.suspend();
-    const { pause, answer, partial, waiting, playback } = this.view;
-    if (partial && Date.now() - this.lastSpeech > 10000) {
-      this.mute();
-      return this.update({ micError: '未收到完整识别结果，已保留临时字幕。请确认内容后再提交。', captions: true, pause: 0 });
+    const { pause, waiting, playback, finalizing, confirmDraft } = this.view;
+    const now = Date.now();
+    if (finalizing) {
+      if (now - this.finishStarted >= 8000) this.unconfirmed('等待最后一句识别超时');
+      return;
     }
-    const delay = pauseDuration(answer, pause);
-    const counting = !waiting && playback === 'idle' && !partial && Number.isFinite(delay);
-    const remaining = counting ? Math.ceil((delay - (Date.now() - this.lastSpeech)) / 1000) : null;
-    if (remaining !== null && remaining <= 0) return this.send();
+    const delay = pauseDuration(this.draft, pause);
+    const counting = !waiting && !confirmDraft && playback === 'idle' && Number.isFinite(delay);
+    // Give speech recognition time to catch up when the user resumes talking.
+    // Background audio alone must never postpone submission indefinitely.
+    const deadline = Math.max(this.lastProgress, Math.min(this.lastVoice, this.lastProgress + 1500)) + delay;
+    const remaining = counting ? Math.ceil((deadline - now) / 1000) : null;
+    if (remaining !== null && remaining <= 0) return this.send(delay);
     if (remaining !== this.view.remaining) this.update({ remaining });
   }
 
-  send() {
-    if (!this.draft || this.view.partial || this.view.waiting || this.disposed || this.clock?.paused || this.identity !== getAuthToken()) return;
+  private unconfirmed(message: string) {
+    this.mute();
+    this.update({ micError: message + '，已保留字幕。请核对后点击「回答完毕」或切换文字修改。', captions: true, confirmDraft: true });
+  }
+
+  private finishAnswer() {
+    if (!this.view.finalizing || this.disposed) return;
+    if (this.view.partial) return this.unconfirmed('未收到最后一句的完整识别结果');
+    // A corrected final can turn a complete phrase into a thinking pause.
+    if (this.autoDelay !== undefined && pauseDuration(this.draft, this.view.pause) > this.autoDelay) {
+      this.update({ finalizing: false, mic: 'connecting' });
+      this.mic?.listen();
+      return;
+    }
+    this.dispatchAnswer();
+  }
+
+  private dispatchAnswer() {
+    if (this.identity !== getAuthToken() || document.hidden || this.clock?.paused) return this.suspend();
     this.submit(this.draft);
+    // The page acknowledges a submission synchronously via beginTurn().
+    if (!this.view.waiting && !this.disposed) this.unconfirmed('当前无法提交回答');
+  }
+
+  send(autoDelay?: number) {
+    if (!this.draft || this.view.finalizing || this.view.waiting || this.view.closing || this.disposed ||
+        this.view.playback !== 'idle' || this.clock?.paused || this.identity !== getAuthToken()) return;
+    if (this.mic && this.view.mic === 'live') {
+      this.finishStarted = Date.now();
+      this.autoDelay = autoDelay;
+      this.volume = 0;
+      this.update({ finalizing: true, remaining: null });
+      this.mic.finish();
+    } else if (this.view.mic === 'muted') this.dispatchAnswer();
   }
 
   interrupt() {
     this.opening = '';
-    this.ducked = false;
-    this.loudFrames = 0;
+    this.resetInterruption();
     this.interrupted = true;
     this.playbackId++;
     this.speaker?.stop();
@@ -243,6 +304,7 @@ export class InterviewConversation {
       speaking: () => this.update({ playback: 'playing' }),
       buffering: () => {
         this.echoUntil = Date.now() + 900;
+        this.resetInterruption();
         this.update({ playback: 'preparing' });
       },
       done: () => this.interrupt(),
@@ -254,7 +316,7 @@ export class InterviewConversation {
   }
 
   replay() {
-    if (this.disposed || this.clock?.paused || this.view.waiting || !this.view.question || document.hidden || this.identity !== getAuthToken()) return;
+    if (this.disposed || this.clock?.paused || this.view.waiting || this.view.finalizing || !this.view.question || document.hidden || this.identity !== getAuthToken()) return;
     this.interrupt();
     const id = this.playbackId;
     const play = () => {
@@ -279,17 +341,21 @@ export class InterviewConversation {
   beginTurn() {
     this.interrupt();
     this.interrupted = false;
-    this.update({ waiting: true, answer: '', partial: '', question: '', audioError: '' });
+    this.lastVoice = 0;
+    this.update({ waiting: true, finalizing: false, confirmDraft: false, mic: this.mic ? 'connecting' : 'muted',
+      answer: '', partial: '', question: '', micError: '', audioError: '' });
   }
 
   token(text: string) {
     if (this.disposed) return;
+    if (!this.view.question) this.mic?.listen();
     this.update({ question: this.view.question + text });
     if (!this.interrupted && !this.clock?.paused) (this.speaker || this.newSpeaker()).append(text);
   }
 
   completeTurn() {
     if (this.disposed) return;
+    if (!this.view.question.trim()) return this.failTurn('未收到面试官的提问，请切换到文字核对面试记录。');
     this.speaker?.finish();
     this.update({ waiting: false });
   }
