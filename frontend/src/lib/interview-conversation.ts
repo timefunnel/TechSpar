@@ -1,6 +1,6 @@
 import type { InterviewClock } from './interview-clock';
 import { getAuthToken } from './authSession';
-import { InterviewMic, QuestionAudio, type VoiceSetup } from './interview-audio';
+import { InterviewMic, openAudio, QuestionAudio, type VoiceSetup } from './interview-audio';
 
 function normalize(text: string) {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -30,6 +30,7 @@ export function pauseDuration(text: string, seconds: number) {
 
 type View = {
   captions: boolean;
+  restoring: boolean;
   mic: 'muted' | 'connecting' | 'live';
   playback: 'idle' | 'preparing' | 'playing';
   question: string;
@@ -75,7 +76,7 @@ export class InterviewConversation {
     private readonly submit: (answer: string) => void, readonly clock?: InterviewClock) {
     this.opening = draft ? '' : question;
     this.view = {
-      captions: setup.captions, mic: 'muted', playback: 'idle', question, answer: draft, partial: '',
+      captions: setup.captions, restoring: false, mic: 'muted', playback: 'idle', question, answer: draft, partial: '',
       finalizing: false, confirmDraft: false, waiting: false, closing: false, remaining: null, pause: draft ? 0 : 3, micError: '', audioError: '',
     };
   }
@@ -91,7 +92,7 @@ export class InterviewConversation {
     this.view = { ...this.view, ...patch };
     const { playback, waiting, mic, micError } = this.view;
     this.clock?.setActivity(playback === 'playing' ? 'speaking' :
-      playback === 'preparing' || waiting || this.view.finalizing || mic === 'connecting' || micError ? 'wait' : 'answer');
+      this.view.restoring || playback === 'preparing' || waiting || this.view.finalizing || mic === 'connecting' || micError ? 'wait' : 'answer');
     this.listeners.forEach(listener => listener());
   }
 
@@ -102,23 +103,66 @@ export class InterviewConversation {
     window.addEventListener('pagehide', this.suspend);
     window.addEventListener('storage', this.checkAccount);
     if (this.clock) {
+      if (document.hidden) this.clock.setPaused(true);
       let held = this.clock.paused;
       this.unsubscribeClock = this.clock.subscribe(() => {
         if (!this.clock || held === this.clock.paused) return;
         held = this.clock.paused;
-        if (held) {
-          this.resumeMic = this.view.mic !== 'muted';
-          this.resumeQuestion = !!this.opening || this.view.waiting || this.view.playback !== 'idle';
-          this.interrupt();
-          this.mute();
-        } else if (this.resumeMic) {
-          if (this.resumeQuestion && !this.draft) this.opening = this.view.question;
-          this.unmute();
-        } else if (this.resumeQuestion) this.replay();
+        if (held) this.pauseAudio();
+        else void this.restoreAudio();
       });
+      // The clock may have seen a hidden page before the voice handoff.
+      if (held) {
+        this.pauseAudio();
+        this.resumeMic = true;
+        return;
+      }
     }
     if (document.hidden) this.suspend();
     else this.unmute();
+  }
+
+  private pauseAudio() {
+    if (!this.view.restoring) {
+      this.resumeMic = this.view.mic !== 'muted';
+      this.resumeQuestion = !!this.opening || this.view.waiting || this.view.playback !== 'idle';
+    }
+    this.releaseAudio();
+    this.update({ restoring: false });
+  }
+
+  private releaseAudio() {
+    this.interrupt();
+    this.mute();
+    if (this.setup.context.state !== 'closed') void this.setup.context.close();
+  }
+
+  // A running Web Audio clock does not guarantee that output survived a
+  // background interruption. Reopen the shared graph on the Continue gesture.
+  private async restoreAudio() {
+    const id = this.playbackId;
+    this.update({ restoring: true, audioError: '' });
+    if (document.hidden || this.identity !== getAuthToken()) return this.suspend();
+    let context: AudioContext;
+    try {
+      context = await openAudio();
+    } catch (error) {
+      if (this.disposed || id !== this.playbackId) return;
+      this.suspend();
+      this.update({ captions: true, audioError: '声音恢复失败，请点击「继续」重试。' + (error instanceof Error ? error.message : '') });
+      return;
+    }
+    if (this.disposed || id !== this.playbackId) {
+      void context.close();
+      return;
+    }
+    this.setup.context = context;
+    if (document.hidden || this.identity !== getAuthToken()) return this.suspend();
+    this.update({ restoring: false });
+    if (this.resumeMic) {
+      if (this.resumeQuestion && !this.draft) this.opening = this.view.question;
+      this.unmute();
+    } else if (this.resumeQuestion) this.replay();
   }
 
   private checkAccount = () => {
@@ -128,6 +172,7 @@ export class InterviewConversation {
   private suspend = () => {
     if (this.clock && !this.disposed) {
       this.clock.setPaused(true);
+      if (this.identity !== getAuthToken()) this.update({ micError: '登录已变更，请重新进入面试' });
       return;
     }
     this.interrupt();
@@ -162,11 +207,14 @@ export class InterviewConversation {
   }
 
   unmute() {
-    if (this.mic || this.disposed || document.hidden || this.view.closing || this.clock?.paused) return;
+    if (this.mic || this.disposed || document.hidden || this.view.closing || this.view.restoring || this.clock?.paused) return;
     if (!this.identity || this.identity !== getAuthToken()) return this.update({ micError: '登录已变更，请重新进入面试' });
     this.update({ mic: 'connecting', micError: '' });
-    void this.setup.context.resume().catch(() => this.suspend());
-    this.mic = new InterviewMic(this.setup.context, this.sessionId, {
+    const { context } = this.setup;
+    if (context.state !== 'running') void context.resume().catch(() => {
+      if (context === this.setup.context && !this.disposed) this.suspend();
+    });
+    this.mic = new InterviewMic(context, this.sessionId, {
       ready: () => {
         this.lastProgress = Date.now();
         this.update({ mic: 'live' });
@@ -274,7 +322,7 @@ export class InterviewConversation {
   }
 
   send(autoDelay?: number) {
-    if (!this.draft || this.view.finalizing || this.view.waiting || this.view.closing || this.disposed ||
+    if (!this.draft || this.view.finalizing || this.view.waiting || this.view.closing || this.view.restoring || this.disposed ||
         this.view.playback !== 'idle' || this.clock?.paused || this.identity !== getAuthToken()) return;
     if (this.mic && this.view.mic === 'live') {
       this.finishStarted = Date.now();
@@ -316,7 +364,7 @@ export class InterviewConversation {
   }
 
   replay() {
-    if (this.disposed || this.clock?.paused || this.view.waiting || this.view.finalizing || !this.view.question || document.hidden || this.identity !== getAuthToken()) return;
+    if (this.disposed || this.clock?.paused || this.view.restoring || this.view.waiting || this.view.finalizing || !this.view.question || document.hidden || this.identity !== getAuthToken()) return;
     this.interrupt();
     const id = this.playbackId;
     const play = () => {
@@ -387,8 +435,6 @@ export class InterviewConversation {
     document.removeEventListener('visibilitychange', this.visibility);
     window.removeEventListener('pagehide', this.suspend);
     window.removeEventListener('storage', this.checkAccount);
-    this.interrupt();
-    this.mute();
-    void this.setup.context.close();
+    this.releaseAudio();
   }
 }

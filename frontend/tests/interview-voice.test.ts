@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { defaultSpeech, handoffVoice, InterviewMic, QuestionAudio, spokenText, takeVoice } from "../src/lib/interview-audio";
 import { InterviewConversation, isPlaybackEcho, pauseDuration } from "../src/lib/interview-conversation";
+import { InterviewClock } from "../src/lib/interview-clock";
 import { SESSION_KEY } from "../src/lib/authSession";
 
 const restore: Array<() => void> = [];
@@ -167,7 +168,7 @@ test("an interrupted connection is an error and never a successful completion", 
 
 // Drive the real mic, player and conversation with independently scheduled ASR,
 // SSE and Web Audio events. No physical device, network, or wall-clock sleeps.
-async function conversationHarness(question = "") {
+async function conversationHarness(question = "", clock?: InterviewClock) {
   let now = 10000;
   const intervals = new Map<number, () => void>();
   let seq = 0;
@@ -198,27 +199,37 @@ async function conversationHarness(question = "") {
   replace(globalThis, "AudioWorkletNode", class { port = port; connect = node.connect; disconnect = node.disconnect; });
   const sources: Array<{ stopped: boolean; onended(): void }> = [];
   const volumes: number[] = [];
-  const context = {
-    state: "running", currentTime: 0, sampleRate: 48000,
-    async resume() {}, async close() {}, audioWorklet: { async addModule() {} },
-    createMediaStreamSource: () => node,
-    createAnalyser: () => node,
-    createGain: () => ({ ...node, gain: { cancelScheduledValues() {}, setTargetAtTime(value: number) { volumes.push(value); } } }),
-    createBuffer: (_n, count, rate) => ({ getChannelData: () => new Float32Array(count), duration: count / rate }),
-    createBufferSource: () => {
+  const contexts: FakeContext[] = [];
+  class FakeContext {
+    state = "running";
+    currentTime = 0;
+    sampleRate = 48000;
+    audioWorklet = { async addModule() {} };
+    constructor() { contexts.push(this); }
+    async resume() {}
+    async close() { this.state = "closed"; }
+    createMediaStreamSource() { expect(this.state).toBe("running"); return node; }
+    createAnalyser() { return node; }
+    createGain() { return { ...node, gain: { cancelScheduledValues() {}, setTargetAtTime(value: number) { volumes.push(value); } } }; }
+    createBuffer(_n: number, count: number, rate: number) { return { getChannelData: () => new Float32Array(count), duration: count / rate }; }
+    createBufferSource() {
+      expect(this.state).toBe("running");
       const source = { ...node, start() {}, stop() { this.stopped = true; }, stopped: false, onended() {} };
       sources.push(source); return source;
-    },
-  } as unknown as AudioContext;
+    }
+  }
+  replace(window, "AudioContext", FakeContext);
+  replace(globalThis, "AudioContext", FakeContext);
+  const context = new FakeContext() as unknown as AudioContext;
   const answers: string[] = [];
   const call = new InterviewConversation({ context, options: defaultSpeech, captions: false }, "test", question, "", text => {
     answers.push(text); call.beginTurn();
-  });
+  }, clock);
   restore.push(() => call.dispose());
   call.start();
   await Bun.sleep(0);
   const mic = sockets[0];
-  mic.ready();
+  if (!clock?.paused) mic.ready();
   function frames(count: number, rms = 0) {
     for (let i = 0; i < count; i++) {
       now += 100;
@@ -226,8 +237,128 @@ async function conversationHarness(question = "") {
       for (const fn of intervals.values()) fn();
     }
   }
-  return { call, mic, sockets, answers, frames, sources, volumes };
+  const visibility = (hidden: boolean) => {
+    replace(document, "hidden", hidden);
+    document.dispatchEvent(new window.Event("visibilitychange"));
+  };
+  return { call, mic, sockets, answers, frames, sources, volumes, contexts, FakeContext, visibility };
 }
+
+test("a paused voice handoff releases the original audio and waits for Continue before opening the mic", async () => {
+  const clock = new InterviewClock(45);
+  clock.setPaused(true);
+  const { call, contexts, sockets } = await conversationHarness("介绍一下项目？", clock);
+  expect(contexts[0].state).toBe("closed");
+  expect(sockets).toHaveLength(0);
+  clock.setPaused(false);
+  await Bun.sleep(0);
+  sockets[0].ready(); sockets[1].ready(); sockets[1].pcm();
+  expect(call.snapshot()).toMatchObject({ mic: "live", playback: "playing" });
+});
+
+test("returning from a hidden tab waits for Continue, then restarts the interrupted question on fresh audio", async () => {
+  const clock = new InterviewClock(45);
+  const { call, contexts, visibility, sockets, answers, sources } = await conversationHarness("介绍一下项目？", clock);
+  sockets[1].ready(); sockets[1].pcm();
+  visibility(true);
+  expect(clock.paused).toBeTrue();
+  expect(sources[0].stopped).toBeTrue();
+  expect(contexts[0].state).toBe("closed");
+  visibility(false);
+  expect(call.snapshot()).toMatchObject({ mic: "muted", playback: "idle" });
+  expect(contexts).toHaveLength(1);
+  expect(sockets).toHaveLength(2);
+  clock.setPaused(false);
+  await Bun.sleep(0);
+  expect(contexts).toHaveLength(2);
+  expect(call.setup.context).toBe(contexts[1]);
+  sockets[2].ready(); sockets[3].ready(); sockets[3].pcm();
+  expect(sockets[3].sent).toEqual(["speak", "text", "finish"]);
+  expect(call.snapshot()).toMatchObject({ mic: "live", playback: "playing" });
+  sockets[3].event("done"); sources[1].onended();
+  sockets[2].event("final", "我负责订单服务。");
+  call.send(); sockets[2].event("done");
+  call.token("你如何处理并发？"); call.completeTurn();
+  sockets[4].ready(); sockets[5].ready(); sockets[5].pcm();
+  expect(call.snapshot().playback).toBe("playing");
+  expect(contexts).toHaveLength(2);
+  expect(answers).toEqual(["我负责订单服务。"]);
+});
+
+test("resuming during an answer keeps the partial draft without replay or automatic submission", async () => {
+  const clock = new InterviewClock(45);
+  const { call, mic, visibility, sockets, answers, frames } = await conversationHarness("", clock);
+  mic.event("interim", "我想补充一点");
+  visibility(true); visibility(false);
+  clock.setPaused(false);
+  await Bun.sleep(0);
+  sockets[1].ready();
+  frames(60);
+  expect(call.snapshot()).toMatchObject({ mic: "live", answer: "我想补充一点", confirmDraft: true, playback: "idle" });
+  expect(sockets).toHaveLength(2);
+  expect(answers).toEqual([]);
+});
+
+test("returning to a muted call restores only the interrupted interviewer", async () => {
+  const clock = new InterviewClock(45);
+  const { call, visibility, sockets } = await conversationHarness("请继续。", clock);
+  sockets[1].ready(); sockets[1].pcm();
+  call.mute();
+  visibility(true); visibility(false);
+  clock.setPaused(false);
+  await Bun.sleep(0);
+  sockets[2].ready(); sockets[2].pcm();
+  expect(sockets[2].sent).toEqual(["speak", "text", "finish"]);
+  expect(call.snapshot()).toMatchObject({ mic: "muted", playback: "playing" });
+  expect(sockets).toHaveLength(3);
+});
+
+test("a second pause cancels pending audio and preserves the original mic and question", async () => {
+  const clock = new InterviewClock(45);
+  const { call, visibility, contexts, sockets } = await conversationHarness("请继续。", clock);
+  visibility(true); visibility(false);
+  clock.setPaused(false);
+  expect(call.snapshot().restoring).toBeTrue();
+  call.unmute(); call.replay();
+  visibility(true); visibility(false);
+  clock.setPaused(false);
+  await Bun.sleep(0);
+  expect(contexts[1].state).toBe("closed");
+  expect(call.setup.context).toBe(contexts[2]);
+  expect(sockets).toHaveLength(3);
+  sockets[2].ready(); sockets[3].ready(); sockets[3].pcm();
+  expect(call.snapshot()).toMatchObject({ restoring: false, mic: "live", playback: "playing" });
+});
+
+test("failed audio restoration pauses visibly and a user retry retains the interrupted question", async () => {
+  const clock = new InterviewClock(45);
+  const { call, contexts, FakeContext, sockets } = await conversationHarness("请继续。", clock);
+  clock.setPaused(true);
+  FakeContext.prototype.resume = async function () { this.state = "suspended"; };
+  clock.setPaused(false);
+  await Bun.sleep(0);
+  expect(clock.paused).toBeTrue();
+  expect(contexts[1].state).toBe("closed");
+  expect(call.snapshot()).toMatchObject({ restoring: false, mic: "muted", playback: "idle", captions: true });
+  expect(call.snapshot().audioError).toContain("声音恢复失败");
+  expect(sockets).toHaveLength(2);
+  FakeContext.prototype.resume = async function () { this.state = "running"; };
+  clock.setPaused(false);
+  await Bun.sleep(0);
+  sockets[2].ready(); sockets[3].ready(); sockets[3].pcm();
+  expect(call.snapshot()).toMatchObject({ mic: "live", playback: "playing", audioError: "" });
+});
+
+test("leaving while audio opens closes the late context without reconnecting", async () => {
+  const clock = new InterviewClock(45);
+  const { call, contexts, sockets } = await conversationHarness("请继续。", clock);
+  clock.setPaused(true);
+  clock.setPaused(false);
+  call.dispose();
+  await Bun.sleep(0);
+  expect(contexts.map(context => context.state)).toEqual(["closed", "closed"]);
+  expect(sockets).toHaveLength(2);
+});
 
 test("late recognition after an answer cannot cancel the next question while the interviewer is thinking", async () => {
   const { call, mic, answers } = await conversationHarness();

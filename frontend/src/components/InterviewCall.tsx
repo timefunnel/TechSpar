@@ -50,7 +50,7 @@ function LegacyElapsed() {
 export default function InterviewCall({ call, paused, role, onLeave, onEnd }: {
   call: InterviewConversation; paused: boolean; role?: string; onLeave(): void; onEnd(): void;
 }) {
-  const { captions, question, answer, partial, mic, playback, finalizing, confirmDraft, waiting, closing, remaining, pause, micError, audioError } =
+  const { captions, question, answer, partial, mic, playback, restoring, finalizing, confirmDraft, waiting, closing, remaining, pause, micError, audioError } =
     useSyncExternalStore(call.subscribe, call.snapshot);
   const transcript = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -60,11 +60,12 @@ export default function InterviewCall({ call, paused, role, onLeave, onEnd }: {
   const speaking = playback !== "idle";
   const active = mic === "live";
   const muted = mic === "muted";
+  const audioLocked = paused || restoring || finalizing;
   const draft = answer + partial;
-  const title = paused ? "面试已暂停" : finalizing ? "正在确认最后一句" : closing ? "面试官正在收尾" : playback === "playing" ? "面试官正在提问" : playback === "preparing" ? "面试官准备开口" :
+  const title = paused ? "面试已暂停" : restoring ? "正在恢复声音" : finalizing ? "正在确认最后一句" : closing ? "面试官正在收尾" : playback === "playing" ? "面试官正在提问" : playback === "preparing" ? "面试官准备开口" :
     waiting ? "面试官正在思考" : confirmDraft ? "请核对回答" : muted ? "麦克风已关闭" : !active ? "正在连接麦克风" :
       draft ? "正在听你回答" : "请开始回答";
-  const hint = paused ? "已停止计时和收音，点击继续即可恢复" : finalizing ? "收到完整字幕后会自动提交，无需重复点击" : closing ? "播放完毕后将生成复盘" : speaking ? (active && playback === "playing" ? "持续说话或点击「打断」即可接话" : "可以点击「打断」提前回答") :
+  const hint = paused ? "已停止计时和收音，点击继续即可恢复" : restoring ? "恢复期间不计时、不收音" : finalizing ? "收到完整字幕后会自动提交，无需重复点击" : closing ? "播放完毕后将生成复盘" : speaking ? (active && playback === "playing" ? "持续说话或点击「打断」即可接话" : "可以点击「打断」提前回答") :
     waiting ? "正在根据你的回答准备追问" : confirmDraft ? "点击「回答完毕」提交，或切换文字修改" :
       muted ? "开麦后继续，或切换到文字交流" : !active ? "请允许使用麦克风" :
         remaining !== null ? remaining + " 秒后发送，继续说话可延长" :
@@ -119,15 +120,15 @@ export default function InterviewCall({ call, paused, role, onLeave, onEnd }: {
       <footer className="flex flex-col items-center gap-4 px-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-10">
         <div className="flex w-full max-w-lg items-center justify-evenly gap-1 rounded-[24px] border border-border/75 bg-card px-1 py-3 shadow-lg shadow-black/5 sm:gap-4 sm:px-5">
           <button type="button" className="flex min-w-14 cursor-pointer flex-col items-center gap-2 rounded-xl p-1 text-xs text-dim hover:text-text"
-            disabled={paused || closing || finalizing} onClick={() => muted ? call.unmute() : call.mute()}>
+            disabled={audioLocked || closing} onClick={() => muted ? call.unmute() : call.mute()}>
             {muted ? <MicOff size={20} className="text-red" /> : <Mic size={20} className="text-teal" />}
             {muted ? "开麦" : active ? "静音" : "取消开麦"}
           </button>
           <button type="button" className="flex min-w-14 cursor-pointer flex-col items-center gap-2 rounded-xl p-1 text-xs text-dim hover:text-text disabled:opacity-40"
-            disabled={paused || finalizing || (!speaking && (waiting || !question))} onClick={() => speaking ? call.interrupt() : call.replay()}>
+            disabled={audioLocked || (!speaking && (waiting || !question))} onClick={() => speaking ? call.interrupt() : call.replay()}>
             {speaking ? <Square size={20} /> : <RotateCcw size={20} />}{speaking ? "打断" : "重播"}
           </button>
-          <Button className="h-11 rounded-full px-4 font-semibold text-zinc-950 sm:px-6" disabled={paused || waiting || finalizing || closing || speaking || mic === "connecting" || !draft.trim()} onClick={() => call.send()}>
+          <Button className="h-11 rounded-full px-4 font-semibold text-zinc-950 sm:px-6" disabled={audioLocked || waiting || closing || speaking || mic === "connecting" || !draft.trim()} onClick={() => call.send()}>
             <Check />{finalizing ? "确认中…" : "回答完毕"}
           </Button>
           <button type="button" className="flex min-w-14 cursor-pointer flex-col items-center gap-2 rounded-xl p-1 text-xs text-dim hover:text-text" onClick={onLeave}>

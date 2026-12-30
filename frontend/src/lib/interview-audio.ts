@@ -36,6 +36,7 @@ export async function openAudio() {
     await Promise.race([context.resume(), new Promise<never>((_, reject) => {
       timer = window.setTimeout(() => reject(new Error('播放被浏览器暂停，请允许声音后重试')), 4000);
     })]);
+    if (context.state !== 'running') throw new Error('浏览器未启动声音，请允许播放后重试');
     return context;
   } catch (error) {
     void context.close();
